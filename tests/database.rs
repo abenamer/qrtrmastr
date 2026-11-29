@@ -12,7 +12,7 @@ async fn migrating_twice_applies_everything_once(pool: PgPool) {
 
     let first = migrate.run().await.expect("first migration run");
     assert_eq!(first.already_applied, 0);
-    assert_eq!(first.applied.len(), 6, "{:?}", first.applied);
+    assert_eq!(first.applied.len(), 7, "{:?}", first.applied);
     assert!(
         first.applied[0].ends_with("raw mail"),
         "{:?}",
@@ -21,7 +21,7 @@ async fn migrating_twice_applies_everything_once(pool: PgPool) {
 
     let second = migrate.run().await.expect("second migration run");
     assert!(second.applied.is_empty(), "{:?}", second.applied);
-    assert_eq!(second.already_applied, 6);
+    assert_eq!(second.already_applied, 7);
 }
 
 #[sqlx::test(migrations = false)]
@@ -1763,4 +1763,149 @@ async fn a_text_with_the_characters_of_sql_is_stored_and_read_back_as_that_text(
     let open = store.open_additions().await.expect("open additions");
     let read_back: Vec<&str> = open.iter().map(|a| a.item.as_str()).collect();
     assert_eq!(read_back, [hostile, plain]);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_merge_makes_two_names_one_product_and_can_be_taken_apart(pool: PgPool) {
+    use qrtrmastr::application::merge::{ApplyError, MergeProducts};
+    use qrtrmastr::application::ports::{AliasRequest, Catalog};
+    use qrtrmastr::domain::identity::normalize;
+    use qrtrmastr::domain::merge::{MergeError, Wanted};
+    use qrtrmastr::domain::states::SoldBy;
+
+    let store = PostgresStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let mut made = Vec::new();
+    for raw_name in [
+        "Homestyle Waffles - (24 ct)",
+        "Waffles, Homestyle - (24 ct)",
+        "Homestyle Waffles - (10 ct)",
+    ] {
+        let alias = store
+            .resolve_alias(&AliasRequest {
+                normalized: &normalize(raw_name),
+                raw_name,
+                sold_by: SoldBy::Each,
+                department: None,
+                product_url_path: None,
+            })
+            .await
+            .expect("alias");
+        made.push(alias);
+    }
+    let [first, renamed, smaller] = made.as_slice() else {
+        panic!("three aliases");
+    };
+    let products = |pool: PgPool| async move {
+        let rows: Vec<(i64, i64, i64)> = sqlx::query_as(
+            "select id, product_id, home_product_id from product_aliases order by id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("aliases");
+        rows
+    };
+    // A new alias is at its home.
+    let before = products(pool.clone()).await;
+    assert!(before.iter().all(|(_, product, home)| product == home));
+
+    let merge = MergeProducts::new(store.clone());
+    let overview = merge.overview().await.expect("overview");
+    assert_eq!(overview.aliases.len(), 3);
+    // The two names of one size with the same words are the one suggestion.
+    assert_eq!(overview.suggestions.len(), 1);
+    assert_eq!(overview.suggestions[0].aliases, vec![*first, *renamed]);
+
+    let applied = merge
+        .apply(&Wanted {
+            items: vec![vec![*first, *renamed]],
+            apart: vec![],
+        })
+        .await
+        .expect("merge");
+    assert_eq!((applied.items, applied.apart, applied.moved), (1, 0, 1));
+    let after = products(pool.clone()).await;
+    assert_eq!(after[0].1, after[1].1, "the two names are one product");
+    assert_eq!(
+        after[0].1, after[0].2,
+        "the product is the home of the first"
+    );
+    assert_eq!(after[2], before[2], "the third name is as it was");
+    // The homes do not change.
+    assert!(after.iter().zip(&before).all(|(a, b)| a.2 == b.2));
+    // The merged names are no suggestion any more.
+    assert!(
+        merge
+            .overview()
+            .await
+            .expect("overview")
+            .suggestions
+            .is_empty()
+    );
+
+    // Two sizes are refused, and nothing changes.
+    let refused = merge
+        .apply(&Wanted {
+            items: vec![vec![*first, *smaller]],
+            apart: vec![*renamed],
+        })
+        .await;
+    assert!(matches!(
+        refused,
+        Err(ApplyError::Refused(MergeError::DifferentSizes(_, _)))
+    ));
+    assert_eq!(products(pool.clone()).await, after);
+
+    // To take the name out puts it at its home again.
+    let applied = merge
+        .apply(&Wanted {
+            items: vec![],
+            apart: vec![*renamed],
+        })
+        .await
+        .expect("apart");
+    assert_eq!(applied.moved, 1);
+    assert_eq!(products(pool.clone()).await, before);
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_move_to_a_product_that_is_not_there_changes_nothing(pool: PgPool) {
+    use qrtrmastr::application::ports::{AliasRequest, Catalog, StoreError};
+    use qrtrmastr::domain::identity::normalize;
+    use qrtrmastr::domain::ids::ProductId;
+    use qrtrmastr::domain::merge::Move;
+    use qrtrmastr::domain::states::SoldBy;
+
+    let store = PostgresStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let mut made = Vec::new();
+    for raw_name in ["Oat Milk - (1 qt)", "Milk, Oat - (1 qt)"] {
+        let normalized = normalize(raw_name);
+        let request = AliasRequest {
+            normalized: &normalized,
+            raw_name,
+            sold_by: SoldBy::Each,
+            department: None,
+            product_url_path: None,
+        };
+        made.push(store.resolve_alias(&request).await.expect("alias"));
+    }
+    let overview = store.alias_overviews().await.expect("aliases");
+    let home_of_second = overview[1].facts.home;
+    // The first move is good; the second names a product that the store does not have
+    // (REAS-DATA-002: the first write is rolled back).
+    let result = store
+        .move_aliases(&[
+            Move {
+                alias: made[0],
+                to: home_of_second,
+            },
+            Move {
+                alias: made[1],
+                to: ProductId::new(999_999).expect("positive"),
+            },
+        ])
+        .await;
+    assert!(matches!(result, Err(StoreError::Database { .. })));
+    assert_eq!(store.alias_overviews().await.expect("aliases"), overview);
 }

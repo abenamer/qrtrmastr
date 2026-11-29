@@ -16,6 +16,7 @@ use crate::domain::identity::Normalized;
 pub use crate::domain::ids::AliasId;
 use crate::domain::ids::{AdditionId, MessageKey, ProductId, RawMessageId};
 use crate::domain::list::{Addition, ItemText};
+use crate::domain::merge::{AliasFacts, Move};
 use crate::domain::receipt::Receipt;
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
@@ -526,6 +527,37 @@ pub trait Catalog {
     /// - [`StoreError::InvalidRow`] when a stored identity is not positive, or a stored
     ///   `sold_by` is not a value that the domain knows.
     async fn product_labels(&self) -> Result<Vec<ProductLabel>, StoreError>;
+    /// Every alias, with what the merge page shows of it, in the order of their numbers.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored identity is not positive, or a stored
+    ///   `sold_by` is not a value that the domain knows.
+    async fn alias_overviews(&self) -> Result<Vec<AliasOverview>, StoreError>;
+    /// Points each alias at its new product, all of them or none.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or a statement fails, also when a
+    ///   product of a move is not in the store.
+    /// - [`StoreError::InvalidRow`] when an alias of a move is not in the store.
+    async fn move_aliases(&self, moves: &[Move]) -> Result<(), StoreError>;
+}
+
+/// An alias with what the merge page shows of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AliasOverview {
+    /// What the merge rules read of the alias.
+    pub facts: AliasFacts,
+    /// The name, with its size, as the receipt printed it when the alias was made.
+    pub printed_name: String,
+    /// On how many orders a line has this alias.
+    pub orders: u64,
+    /// The delivery date of the first such order; `None` when no line has the alias.
+    pub first: Option<Date>,
+    /// The delivery date of the last such order.
+    pub last: Option<Date>,
 }
 
 /// Runs the receipt parsers over one HTML body. The registry of format adapters implements it;
