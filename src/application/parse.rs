@@ -17,6 +17,20 @@ const REFUSED: ParserTag = ParserTag {
     version: 1,
 };
 
+/// A row of the item table of a receipt that no parser rule read: where it is, why, and the
+/// shape of its cells ([`Anomaly::shape`]). The shape holds no letter and no digit of the row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadRow {
+    /// The order number of the receipt.
+    pub order_number: String,
+    /// The position of the row among the rows of the item table, from 0.
+    pub row_index: usize,
+    /// The reason of the anomaly, without a cell that it quotes.
+    pub reason: String,
+    /// Each cell of the row as its shape.
+    pub shape: Vec<String>,
+}
+
 /// What one parse run did, as counts of messages. After a run that ends without an error,
 /// `pending` is the sum of `not_in_this_run`, `left_for_later`, `parsed`, `partial`, `failed`
 /// and `unsupported`.
@@ -47,6 +61,9 @@ pub struct ParseReport {
     /// read their mail, and the store holds no page. Nothing is written for them. An import
     /// that reads the mail again gives them a new attempt.
     pub not_in_this_run: usize,
+    /// Each row of the receipts of this run that no parser rule read, as its shape. No text
+    /// of a row is in it.
+    pub unread_rows: Vec<UnreadRow>,
     /// The anomalies of all the receipts counted in `parsed` and `partial`: the rows that no
     /// parser rule classified and the mismatches of the reconciliation.
     pub anomalies: usize,
@@ -251,6 +268,16 @@ where
                     ParseOutcome::Partial
                 };
                 report.anomalies = report.anomalies.saturating_add(receipt.anomalies.len());
+                // A row that no rule read, as its shape: the command can show it, and the
+                // store keeps no cell of it. A mismatch of the amounts has no cells.
+                for anomaly in receipt.anomalies.iter().filter(|a| !a.cells.is_empty()) {
+                    report.unread_rows.push(UnreadRow {
+                        order_number: receipt.order_number.to_string(),
+                        row_index: anomaly.row_index,
+                        reason: anomaly.reason_kind().to_owned(),
+                        shape: anomaly.shape(),
+                    });
+                }
 
                 let alias_ids = self.resolve_aliases(&receipt).await?;
                 let order = OrderWrite {

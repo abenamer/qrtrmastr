@@ -32,7 +32,9 @@ pub struct FreshDirect2026;
 pub const NAME: &str = "fd_receipt_2026";
 /// The version of this parser's rules, stored beside the name, so that an attempt and an
 /// order say which rules read the receipt. Version 2 reads the real layout (ADR 0008).
-pub const VERSION: i32 = 2;
+/// Version 3 reads three more rows (ADR 0022): a quantity with a unit, a substitution and a
+/// free item.
+pub const VERSION: i32 = 3;
 
 static ORDER_NUMBER: LazyLock<Regex> =
     LazyLock::new(|| fixed(r"(?i)order\s*(?:number|#|no\.?)?\s*:?\s*(\d{11,13})\b"));
@@ -53,8 +55,20 @@ static DELIVERY_WINDOW: LazyLock<Regex> = LazyLock::new(|| {
         r"(?i)delivery\s+(?:window|time)\s*:?\s*(\d{1,2}(?::\d{2})?\s*(?:am|pm)?\s*[-\u{2013}]\s*\d{1,2}(?::\d{2})?\s*(?:am|pm)?)",
     )
 });
-static QTY_CELL: LazyLock<Regex> =
-    LazyLock::new(|| fixed(r"^\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*$"));
+static QTY_CELL: LazyLock<Regex> = LazyLock::new(|| {
+    fixed(r"(?i)^\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)(?:\s*(?:lb|lbs|oz|kg|g)\.?)?\s*$")
+});
+/// The first cell of a substitution row: one number, not a pair.
+static SINGLE_QTY_CELL: LazyLock<Regex> = LazyLock::new(|| fixed(r"^\s*(\d+(?:\.\d+)?)\s*$"));
+/// The label that a substitution row prints before the name of the product that arrived.
+static SUBSTITUTION_NAME: LazyLock<Regex> =
+    LazyLock::new(|| fixed(r"(?i)^\s*substitution\s*:\s*(.*)$"));
+/// The price cell of a substitution row: an amount, then the unit price with no parentheses.
+static SUBSTITUTION_PRICE_CELL: LazyLock<Regex> = LazyLock::new(|| {
+    fixed(r"(?i)^\s*(\d+(?:\.\d+)?)\s+(\$\s*[\d,]+\.\d{2})\s*/\s*(ea|each|lb|pound)\.?\s*$")
+});
+/// The final price of an item that the store gave away.
+static FREE_CELL: LazyLock<Regex> = LazyLock::new(|| fixed(r"(?i)^\s*\$?\s*free\s*$"));
 static WEIGHT_CELL: LazyLock<Regex> =
     LazyLock::new(|| fixed(r"(?i)^\s*(\d+(?:\.\d+)?)\s*(lb|lbs|oz|kg|g)\.?\s*$"));
 static UNIT_PRICE_CELL: LazyLock<Regex> = LazyLock::new(|| {
@@ -176,6 +190,86 @@ fn own_rows(table: ElementRef<'_>) -> Vec<ElementRef<'_>> {
 
 fn money(cell: &str) -> Option<Money> {
     Money::parse(cell.trim()).ok()
+}
+
+fn price_per(unit: &str) -> PricePer {
+    match unit.to_lowercase().as_str() {
+        "ea" | "each" => PricePer::Each,
+        _ => PricePer::Pound,
+    }
+}
+
+/// A substitution row: the store sent another product in place of the one ordered. The row
+/// has one quantity and not a pair, the label `Substitution:` before the name, and the
+/// amount with the unit price in one cell. The line is stored as a purchase of the product
+/// that arrived, under its name without the label (ADR 0022).
+fn substitution(row: &Row, line_no: u32, department: Option<&str>) -> Option<Classified> {
+    let [qty_cell, name_cell, _, price_cell, _, final_price_cell, ..] = row.cells.as_slice() else {
+        return None;
+    };
+    let qty = SINGLE_QTY_CELL.captures(qty_cell)?;
+    let name = SUBSTITUTION_NAME.captures(name_cell)?;
+    let raw_name = name[1].trim().to_owned();
+    if raw_name.is_empty() {
+        return Some(Classified::Unknown(
+            "substitution row without a product name".to_owned(),
+        ));
+    }
+    if !normalize(&raw_name).fits_an_alias() {
+        return Some(Classified::Unknown(format!(
+            "product name longer than {ALIAS_KEY_MAX_BYTES} bytes"
+        )));
+    }
+    let Ok(quantity) = Quantity::parse(&qty[1]) else {
+        return Some(Classified::Unknown(
+            "substitution row whose quantity is not a positive number".to_owned(),
+        ));
+    };
+    let Some(final_price) = money(final_price_cell) else {
+        return Some(Classified::Unknown(
+            "substitution row whose price is not an amount".to_owned(),
+        ));
+    };
+    // The price cell holds the amount that was charged for, then the unit price: a weight
+    // for a price by the pound, a count for a price by the piece.
+    let priced = SUBSTITUTION_PRICE_CELL.captures(price_cell).and_then(|u| {
+        let billed = Quantity::parse(&u[1]).ok()?;
+        let amount = Money::parse(&u[2].replace(' ', "")).ok()?;
+        Some((
+            billed,
+            UnitPrice {
+                amount,
+                per: price_per(&u[3]),
+            },
+        ))
+    });
+    let unit_price = priced.map(|(_, unit)| unit);
+    let (qty_second, weight) = match priced {
+        Some((billed, unit)) => match unit.per {
+            PricePer::Pound => (
+                quantity,
+                Some(Weight {
+                    value: billed,
+                    unit: "lb".to_owned(),
+                }),
+            ),
+            PricePer::Each => (billed, None),
+        },
+        None => (quantity, None),
+    };
+    Some(Classified::Item(Box::new(LineItem {
+        line_no,
+        department: department.map(str::to_owned),
+        raw_name,
+        product_url_path: row.link_path.clone(),
+        qty_first: quantity,
+        qty_second,
+        weight,
+        unit_price,
+        options_price: None,
+        final_price,
+        flags: Flags::default(),
+    })))
 }
 
 /// The totals rows of a receipt as they are read. An order from two stores (groceries and wine)
@@ -306,16 +400,21 @@ fn classify(row: &Row, line_no: u32, department: Option<&str>) -> Classified {
         });
         let unit_price = UNIT_PRICE_CELL.captures(unit_price_cell).and_then(|u| {
             let amount = Money::parse(&u[1].replace(' ', "")).ok()?;
-            let per = match u[2].to_lowercase().as_str() {
-                "ea" | "each" => PricePer::Each,
-                _ => PricePer::Pound,
-            };
-            Some(UnitPrice { amount, per })
+            Some(UnitPrice {
+                amount,
+                per: price_per(&u[2]),
+            })
         });
         let options_price = (!options_cell.is_empty())
             .then(|| money(options_cell))
             .flatten();
-        let Some(final_price) = money(final_price_cell) else {
+        // An item that the store gave away prints the word in place of the amount. The line
+        // is stored with a price of zero.
+        let final_price = if FREE_CELL.is_match(final_price_cell) {
+            Money::ZERO
+        } else if let Some(amount) = money(final_price_cell) {
+            amount
+        } else {
             return Classified::Unknown(format!(
                 "price cell {final_price_cell:?} is not an amount"
             ));
@@ -342,6 +441,9 @@ fn classify(row: &Row, line_no: u32, department: Option<&str>) -> Classified {
             final_price,
             flags,
         }));
+    }
+    if let Some(classified) = substitution(row, line_no, department) {
+        return classified;
     }
     // A totals row is a label and an amount; a taxable fee carries a flag letter after them.
     let label_and_amount = match non_empty {
@@ -713,6 +815,138 @@ mod tests {
         }
     }
 
+    fn item(cells: &[&str]) -> LineItem {
+        match classify(&row(cells), 1, Some("Meat")) {
+            Classified::Item(line) => *line,
+            Classified::Unknown(reason) => panic!("not read: {reason}"),
+            Classified::Department(_)
+            | Classified::Footer(..)
+            | Classified::Header
+            | Classified::Blank => panic!("no item"),
+        }
+    }
+
+    #[test]
+    fn a_quantity_with_a_unit_is_a_line() {
+        // An item sold by weight can print the unit after the pair of quantities.
+        let line = item(&[
+            "1.5/1.47 lb",
+            "Chicken Thighs",
+            "1.47 lb",
+            "($4.99/lb)",
+            "",
+            "$7.34",
+            "",
+            "",
+            "",
+        ]);
+        assert_eq!(line.raw_name, "Chicken Thighs");
+        assert_eq!(line.qty_first, Quantity::parse("1.5").unwrap());
+        assert_eq!(line.qty_second, Quantity::parse("1.47").unwrap());
+        assert_eq!(line.final_price, Money::parse("7.34").unwrap());
+        assert_eq!(
+            item(&["2/1 LB", "Cod", "", "", "", "$9.00"]).raw_name,
+            "Cod"
+        );
+        // The control: a word that is no unit of weight stays a row that is not read.
+        assert!(matches!(
+            classify(&row(&["1.5/1.47 xx", "Cod", "", "", "", "$9.00"]), 1, None),
+            Classified::Unknown(_)
+        ));
+    }
+
+    #[test]
+    fn a_substitution_is_a_line_of_the_product_that_arrived() {
+        let cells = [
+            "1",
+            "Substitution: Organic Whole Milk",
+            "",
+            "1.0 $5.49/ea",
+            "",
+            "$5.49",
+            "",
+            "",
+            "",
+        ];
+        let line = item(&cells);
+        // The label is not a part of the name: the same product has the same name on a
+        // receipt where it was ordered.
+        assert_eq!(line.raw_name, "Organic Whole Milk");
+        assert_eq!(line.qty_first, Quantity::parse("1").unwrap());
+        assert_eq!(line.qty_second, line.qty_first);
+        assert_eq!(line.final_price, Money::parse("5.49").unwrap());
+        let unit_price = line.unit_price.expect("the unit price is read");
+        assert_eq!(unit_price.amount, Money::parse("5.49").unwrap());
+        assert_eq!(unit_price.per, PricePer::Each);
+        assert_eq!(line.department.as_deref(), Some("Meat"));
+        // A price by the pound: the number before it is the weight that was charged for.
+        let mut by_weight = cells;
+        by_weight[3] = "1.24 $3.99/lb";
+        by_weight[5] = "$4.95";
+        let weighed = item(&by_weight);
+        let weight = weighed.weight.clone().expect("the weight is read");
+        assert_eq!(weight.value, Quantity::parse("1.24").unwrap());
+        assert_eq!(weight.unit, "lb");
+        assert_eq!(weighed.billed_qty(), Quantity::parse("1.24").unwrap());
+        // The controls: without the label the row is not read, and a row with the label
+        // and no amount is not read.
+        let mut no_label = cells;
+        no_label[1] = "Organic Whole Milk";
+        assert!(matches!(
+            classify(&row(&no_label), 1, None),
+            Classified::Unknown(_)
+        ));
+        let mut no_amount = cells;
+        no_amount[5] = "soon";
+        assert!(matches!(
+            classify(&row(&no_amount), 1, None),
+            Classified::Unknown(_)
+        ));
+        let mut no_name = cells;
+        no_name[1] = "Substitution:";
+        assert!(matches!(
+            classify(&row(&no_name), 1, None),
+            Classified::Unknown(_)
+        ));
+        let mut zero = cells;
+        zero[0] = "0";
+        assert!(matches!(
+            classify(&row(&zero), 1, None),
+            Classified::Unknown(_)
+        ));
+    }
+
+    #[test]
+    fn a_free_item_is_a_line_with_a_price_of_zero() {
+        let line = item(&[
+            "1/1",
+            "Sample Granola - (2oz)",
+            "",
+            "",
+            "",
+            "$ FREE",
+            "",
+            "",
+            "",
+        ]);
+        assert_eq!(line.raw_name, "Sample Granola - (2oz)");
+        assert_eq!(line.final_price, Money::ZERO);
+        // The control: another word in the price cell is still refused.
+        assert!(matches!(
+            classify(&row(&["1/1", "Granola", "", "", "", "$ SOON"]), 1, None),
+            Classified::Unknown(_)
+        ));
+    }
+
+    #[test]
+    fn a_row_with_a_quantity_of_zero_is_not_read() {
+        // Ordered and not delivered: nothing arrived, so the row is no purchase (ADR 0022).
+        assert!(matches!(
+            classify(&row(&["1/0", "Cod", "", "", "", "$0.00"]), 1, None),
+            Classified::Unknown(_)
+        ));
+    }
+
     #[test]
     fn a_lone_cell_with_four_digits_in_a_row_is_no_department() {
         // The line of the payment card can stand alone in a cell. A department is stored
@@ -982,6 +1216,9 @@ mod tests {
             ("WEIGHT_CELL", &*WEIGHT_CELL),
             ("UNIT_PRICE_CELL", &*UNIT_PRICE_CELL),
             ("FOOTER_LABEL", &*FOOTER_LABEL),
+            ("SINGLE_QTY_CELL", &*SINGLE_QTY_CELL),
+            ("SUBSTITUTION_NAME", &*SUBSTITUTION_NAME),
+            ("SUBSTITUTION_PRICE_CELL", &*SUBSTITUTION_PRICE_CELL),
         ] {
             assert_eq!(
                 pattern.static_captures_len(),

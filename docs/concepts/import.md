@@ -4,7 +4,7 @@ title: Import
 description: How a mail export becomes stored messages and parsed orders, what each message state means, and why nothing is dropped.
 tags: [import, parsing, states]
 generated: { by: "process:claude-code", at: "2026-11-13T21:00:00Z" }
-updated: 2026-11-24
+updated: 2026-11-28
 sources:
   - id: import
     resource: ../../src/application/import.rs
@@ -56,7 +56,7 @@ The second half reads every FreshDirect message in state `fetched`, oldest first
 
 ## What a row of the item table can be
 
-The parser classifies every row of the item table by its content, never by a class name: a header row, a department name, an item, a totals line, or unknown. An unknown row becomes a row of `order_line_anomalies` with its raw cells and the order is still stored. The compiler enforces the rule: the row is an enum and every variant is matched.
+The parser classifies every row of the item table by its content, never by a class name: a header row, a department name, an item, a totals line, or unknown. An unknown row becomes a row of `order_line_anomalies` with its place and its reason, and with no cell, and the order is still stored. An item row can have a unit of weight after its quantity, can be a substitution, and can have the word `FREE` as its price; a row with a quantity of zero is an item that did not arrive, and it is an unknown row ([ADR 0022](/decisions/0022-three-more-rows-of-a-freshdirect-receipt.md)). The compiler enforces the rule: the row is an enum and every variant is matched.
 
 ## States
 

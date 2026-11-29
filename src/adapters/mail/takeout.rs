@@ -254,7 +254,16 @@ mod tests {
         "From a@mail.example Tue Mar  3 06:15:00 2026\r\nSubject: one\r\n\r\nbody one\r\n";
     const TWO_AND_THREE: &str = "From b@mail.example Tue Mar  3 07:15:00 2026\r\nSubject: two\r\n\r\nbody two\r\n\r\nFrom c@mail.example Tue Mar  3 08:15:00 2026\r\nSubject: three\r\n\r\nbody three\r\n";
 
+    /// One test of this module reads at a time. Two tests read the log lines of the reader.
+    /// The log library decides one time for each log statement whether a reader of the log
+    /// is there, and keeps the answer. When a test without a reader of the log reaches a
+    /// statement for the first time in the moment in which a log test starts, the kept
+    /// answer can be "none", and the log test does not get the line. With one test at a
+    /// time that moment does not occur.
+    static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     async fn subjects(source: &TakeoutExport) -> Result<Vec<String>, MailError> {
+        let _turn = ONE_AT_A_TIME.lock().await;
         let mut stream = source.messages();
         let mut subjects = Vec::new();
         while let Some(mail) = stream.recv().await {
@@ -313,6 +322,7 @@ mod tests {
             .with_ansi(false)
             .finish();
         let (tx, mut rx) = mpsc::channel(8);
+        let _turn = ONE_AT_A_TIME.blocking_lock();
         tracing::subscriber::with_default(subscriber, || {
             TakeoutExport::send_all(&path, &tx).expect("read");
         });
@@ -342,6 +352,7 @@ mod tests {
             .with_ansi(false)
             .finish();
         let (tx, mut rx) = mpsc::channel(8);
+        let _turn = ONE_AT_A_TIME.blocking_lock();
         tracing::subscriber::with_default(subscriber, || {
             TakeoutExport::send_all(&path, &tx).expect("read");
         });
@@ -441,6 +452,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.mbox"), ONE).expect("write");
         std::fs::write(dir.path().join("broken.zip"), "not a zip").expect("write");
+        let _turn = ONE_AT_A_TIME.lock().await;
         let mut stream = TakeoutExport::new(dir.path()).messages();
         let mut good = 0;
         let mut failed = false;
