@@ -1,13 +1,16 @@
 //! Fuzz target for the receipt parser (REAS-TEST-003): `Registry::parse`, which reads the
-//! stored HTML body of a receipt, and the checks of the domain that read its result.
+//! stored HTML body of a receipt, and the checks of the domain that read its result; and
+//! `page_outline`, which reads the same page for `qm outline`.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use qrtrmastr::adapters::receipts::outline::{LINES_MAX, page_outline};
 use qrtrmastr::adapters::receipts::registry::Registry;
 use qrtrmastr::application::ports::{ParseAttempt, ReceiptParsing};
 use qrtrmastr::domain::identity::normalize;
 use qrtrmastr::domain::money::MoneyError;
+use qrtrmastr::domain::outline::{CELL_MAX_CHARS, KEPT_WORDS};
 use qrtrmastr::domain::receipt::reconcile;
 
 thread_local! {
@@ -15,8 +18,56 @@ thread_local! {
     static REGISTRY: Registry = Registry::default();
 }
 
+/// Property of an outline: it holds no digit and no letter of the page. A character is `a`,
+/// `A`, `9`, `?`, a space or a sign of ASCII, or it is in a kept word. A word is a kept word,
+/// or the start of one at the end of a cell that was cut, or is made of `a` and `A` only.
+fn check_outline(html: &str) {
+    let is_kept = |word: &str| KEPT_WORDS.contains(&word.to_lowercase().as_str());
+    let outline = page_outline(html);
+    assert!(outline.len() <= LINES_MAX);
+    for line in &outline {
+        for cell in &line.cells {
+            let length = cell.text.chars().count();
+            assert!(length <= CELL_MAX_CHARS);
+            assert!(
+                cell.text
+                    .chars()
+                    .all(|c| c.is_ascii_alphabetic() || c == '9' || c == '?' || c == ' '
+                        || c.is_ascii_punctuation()),
+                "a character of the page is in the outline"
+            );
+            let words: Vec<&str> = cell
+                .text
+                .split(|c: char| !c.is_ascii_alphabetic())
+                .filter(|word| !word.is_empty())
+                .collect();
+            for (place, word) in words.iter().enumerate() {
+                let masked = word.chars().all(|c| c == 'a' || c == 'A');
+                let cut = length == CELL_MAX_CHARS
+                    && place + 1 == words.len()
+                    && cell.text.ends_with(word)
+                    && KEPT_WORDS
+                        .iter()
+                        .any(|kept| kept.starts_with(&word.to_lowercase()));
+                assert!(masked || is_kept(word) || cut, "a word of the page is in the outline");
+            }
+            // The pattern holds kept words, `a`, `9`, four signs and spaces.
+            for word in cell.pattern.split(|c: char| !c.is_ascii_alphabetic()) {
+                assert!(word.is_empty() || word == "a" || is_kept(word));
+            }
+            assert!(
+                cell.pattern
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || "9$:#% ".contains(c)),
+                "a sign of the page is in the pattern"
+            );
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let html = String::from_utf8_lossy(data);
+    check_outline(&html);
     let attempt = REGISTRY.with(|registry| registry.parse(&html));
     // Property: one text gives one result.
     assert_eq!(attempt, REGISTRY.with(|registry| registry.parse(&html)));

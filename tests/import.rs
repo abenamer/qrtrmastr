@@ -219,3 +219,100 @@ async fn a_source_that_cannot_be_read_is_an_error_not_an_empty_report() {
         .collect();
     assert_eq!(keys, vec!["b@mail.example".to_owned()]);
 }
+
+#[tokio::test]
+async fn an_outline_run_groups_the_pages_by_layout_and_prints_no_word_of_a_mail() {
+    use qrtrmastr::adapters::cli::render_outline;
+    use qrtrmastr::adapters::receipts::outline::page_outline;
+    use qrtrmastr::application::outline::{OutlineMail, PageLine};
+
+    let receipt = |dishes: &[&str], discount: bool| {
+        let rows: String = dishes
+            .iter()
+            .map(|dish| format!("<tr><td>1</td><td>{dish}</td><td>$12.50</td></tr>"))
+            .collect();
+        let discount = if discount {
+            "<tr><td>Promo</td><td>-$2.00</td></tr>"
+        } else {
+            ""
+        };
+        format!(
+            "<html><body><p>Thanks, Pat Example!</p><table>{rows}{discount}\
+             <tr><td>Subtotal</td><td>$25.00</td></tr></table></body></html>"
+        )
+    };
+    let sender = "service@freshdirect.com";
+    let source = Source(vec![
+        mail(sender, "a", &receipt(&["Pad Thai", "Green Curry"], false)),
+        mail(sender, "b", &receipt(&["Massaman, Extra-Hot"], false)),
+        mail(sender, "c", &receipt(&["Tom Yum"], true)),
+        mail("offers@other.example", "d", "<p>Hello</p>"),
+    ]);
+    let outline = |html: &str| -> Vec<PageLine> {
+        page_outline(html)
+            .iter()
+            .map(|line| PageLine {
+                text: line.text(),
+                pattern: line.pattern(),
+            })
+            .collect()
+    };
+    let report = OutlineMail::new(source, reader(), outline)
+        .run(Platform::Freshdirect, MessageKind::Receipt)
+        .await
+        .expect("the run");
+    assert_eq!(
+        (report.read, report.matched, report.without_page),
+        (4, 3, 0)
+    );
+    // Two receipts differ in the number of dishes and in a sign of a name only: one layout.
+    // The receipt with a discount line is another.
+    let sizes: Vec<u64> = report
+        .layouts
+        .iter()
+        .map(|layout| layout.messages)
+        .collect();
+    assert_eq!(sizes, [2, 1]);
+    assert_eq!(
+        report.layouts[0].example,
+        [
+            "Aaaaaa, Aaa Aaaaaaa!",
+            "9 | Aaa Aaaa | $99.99",
+            "9 | Aaaaa Aaaaa | $99.99",
+            "Subtotal | $99.99",
+        ]
+    );
+    // Each pattern with the messages that have it: the dish line and the subtotal in each
+    // receipt, the discount in one.
+    let messages_of = |pattern: &str| {
+        report
+            .patterns
+            .iter()
+            .find(|(found, _)| found == pattern)
+            .map(|(_, messages)| *messages)
+    };
+    assert_eq!(messages_of("9 | a | $9"), Some(3));
+    assert_eq!(messages_of("subtotal | $9"), Some(3));
+    assert_eq!(messages_of("promo | a$9"), Some(1));
+
+    let text = render_outline(&report, 1);
+    assert!(text.starts_with(
+        "messages read 4, of this platform and kind 3, without a page 0, not readable as mail 0\n2 layout(s)\n"
+    ));
+    assert!(text.contains("layout 1: 2 message(s), 2026-03-03 to 2026-03-03, 4 line(s)\n"));
+    assert!(text.contains("     3  9 | a | $9\n"));
+    assert!(text.contains("1 more layout(s) with 1 message(s)"));
+    // The positive control is above: the kept word is printed. No other word of a mail is.
+    for word in [
+        "Pat", "Example", "Thai", "Curry", "Massaman", "Yum", "12.50", "25.00",
+    ] {
+        assert!(!text.contains(word), "{word}");
+    }
+    // The run of another kind finds no message.
+    let source = Source(vec![mail(sender, "a", &receipt(&["Pad Thai"], false))]);
+    let none = OutlineMail::new(source, reader(), outline)
+        .run(Platform::Freshdirect, MessageKind::Unknown)
+        .await
+        .expect("the run");
+    assert_eq!((none.read, none.matched, none.layouts.len()), (1, 0, 0));
+}

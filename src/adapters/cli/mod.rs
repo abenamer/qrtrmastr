@@ -11,10 +11,11 @@ use jiff::civil::Date;
 
 use crate::application::import::ImportReport;
 use crate::application::list::Added;
+use crate::application::outline::OutlineReport;
 use crate::application::parse::ParseReport;
 use crate::application::recommend::{DueReport, HabitReport, SimpleReport};
 use crate::domain::recommend::Status;
-use crate::domain::states::AddReason;
+use crate::domain::states::{AddReason, MessageKind, Platform};
 
 /// The arguments of one run of `qm`, as `clap` parses them. The help text of the program is
 /// in the `about` and `long_about` of the attribute below, not in this comment.
@@ -140,6 +141,24 @@ pub enum Command {
         #[arg(value_name = "NUMBER")]
         id: i64,
     },
+    /// Show what the mail of one platform looks like, with each letter and digit masked:
+    /// `qm outline --takeout ~/Takeout --platform seamless`. For the person who writes the
+    /// parser of a platform. It reads the mail and stores nothing; only words that any
+    /// receipt prints, such as Subtotal and Tip, stay readable.
+    Outline {
+        /// A Takeout mailbox, archive or folder to read.
+        #[arg(long, value_name = "PATH")]
+        takeout: PathBuf,
+        /// The platform: seamless, grubhub, doordash, toast, square, clover or freshdirect.
+        #[arg(long, value_name = "PLATFORM")]
+        platform: Platform,
+        /// The kind of mail: receipt, placed, updated or unknown.
+        #[arg(long, value_name = "KIND", default_value = "receipt")]
+        kind: MessageKind,
+        /// How many layouts to print in full, the one with the most messages first.
+        #[arg(long, default_value_t = 3, value_name = "N")]
+        top: usize,
+    },
     /// Empty the mail text that an earlier version stored: the redacted subject and body of
     /// each message. Your orders and their items stay. Without --yes it only counts the rows.
     /// The subject and the body cannot be read back afterwards; the mail stays in Gmail and
@@ -229,6 +248,61 @@ pub fn render_unread_rows(parse: &ParseReport) -> String {
             row.row_index,
             terminal_text(&row.reason),
             cells.join(" | ")
+        ));
+    }
+    out
+}
+
+/// What `qm outline` prints: the counts, then each of the first `top` layouts with the masked
+/// lines of one message, then the line patterns that more than one message of a hundred
+/// has, each with its number of messages, then how many layouts are left. A masked line has no letter and no
+/// digit of the mail apart from the kept words; its other characters are outside data and go
+/// through [`terminal_text`].
+pub fn render_outline(report: &OutlineReport, top: usize) -> String {
+    let day = |at: jiff::Timestamp| at.to_zoned_datetime(jiff::tz::TimeZone::UTC).date();
+    let mut out = format!(
+        "messages read {}, of this platform and kind {}, without a page {}, not readable as mail {}\n{} layout(s)\n",
+        report.read,
+        report.matched,
+        report.without_page,
+        report.malformed,
+        report.layouts.len()
+    );
+    for (number, layout) in (1..).zip(report.layouts.iter().take(top)) {
+        out.push_str(&format!(
+            "\nlayout {number}: {} message(s), {} to {}, {} line(s)\n",
+            layout.messages,
+            day(layout.first),
+            day(layout.last),
+            layout.example.len()
+        ));
+        for line in &layout.example {
+            out.push_str(&format!("  {}\n", terminal_text(line)));
+        }
+    }
+    // A pattern of one message in a hundred or fewer is the text of one order, not the design.
+    let floor = report.matched.saturating_sub(report.without_page) / 100;
+    let common: Vec<_> = report
+        .patterns
+        .iter()
+        .filter(|(_, messages)| *messages > floor)
+        .collect();
+    out.push_str(&format!(
+        "\n{} line pattern(s), {} of them in more than one message of a hundred:\n",
+        report.patterns.len(),
+        common.len()
+    ));
+    for (pattern, messages) in common {
+        out.push_str(&format!("{messages:6}  {}\n", terminal_text(pattern)));
+    }
+    let rest: Vec<_> = report.layouts.iter().skip(top).collect();
+    if !rest.is_empty() {
+        let messages = rest
+            .iter()
+            .fold(0_u64, |sum, layout| sum.saturating_add(layout.messages));
+        out.push_str(&format!(
+            "\n{} more layout(s) with {messages} message(s); see them with a larger --top\n",
+            rest.len()
         ));
     }
     out

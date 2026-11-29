@@ -8,6 +8,7 @@ pub mod identity;
 pub mod ids;
 pub mod list;
 pub mod money;
+pub mod outline;
 pub mod pack;
 pub(crate) mod pattern;
 pub mod receipt;

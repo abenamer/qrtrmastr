@@ -3,6 +3,7 @@
 //! registry picks the one that recognizes the layout best.
 
 pub mod freshdirect_2026;
+pub mod outline;
 pub mod registry;
 
 use scraper::Html;

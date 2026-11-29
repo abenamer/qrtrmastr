@@ -15,17 +15,20 @@ use qrtrmastr::adapters::cli::page::render_habit_page;
 use qrtrmastr::adapters::cli::wire::{DueReportJson, HabitReportJson, SimpleReportJson};
 use qrtrmastr::adapters::cli::{
     Cli, Command, GmailAction, ask_reason, json_text, log_line_is_safe, render_added, render_due,
-    render_habit, render_import, render_simple, render_unread_rows, terminal_lines, terminal_text,
+    render_habit, render_import, render_outline, render_simple, render_unread_rows, terminal_lines,
+    terminal_text,
 };
 use qrtrmastr::adapters::config::{ConfigError, Settings};
 use qrtrmastr::adapters::mail::PlatformMail;
 use qrtrmastr::adapters::mail::gmail::{self, Endpoints, GmailApi, GmailError, SignIn, TokenFile};
 use qrtrmastr::adapters::mail::takeout::TakeoutExport;
 use qrtrmastr::adapters::postgres::PostgresStore;
+use qrtrmastr::adapters::receipts::outline::page_outline;
 use qrtrmastr::adapters::receipts::registry::Registry;
 use qrtrmastr::application::import::ImportMail;
 use qrtrmastr::application::list::ManageList;
 use qrtrmastr::application::migrate::Migrate;
+use qrtrmastr::application::outline::{OutlineMail, PageLine};
 use qrtrmastr::application::parse::ParsePending;
 use qrtrmastr::application::ports::{MailSource, RawMessageStore};
 use qrtrmastr::application::recommend::{Due, DueOptions, HabitOptions};
@@ -187,6 +190,28 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             takeout,
             show_unread_rows,
         } => import_from(TakeoutExport::new(takeout), &settings, show_unread_rows).await,
+        Command::Outline {
+            takeout,
+            platform,
+            kind,
+            top,
+        } => {
+            let reader = PlatformMail::new(settings.file.import.sender_platforms());
+            let outline = |html: &str| {
+                page_outline(html)
+                    .iter()
+                    .map(|line| PageLine {
+                        text: line.text(),
+                        pattern: line.pattern(),
+                    })
+                    .collect()
+            };
+            let report = OutlineMail::new(TakeoutExport::new(takeout), reader, outline)
+                .run(platform, kind)
+                .await?;
+            print!("{}", render_outline(&report, top));
+            Ok(())
+        }
         Command::Gmail {
             action: GmailAction::Login,
         } => gmail_login(&settings).await,
