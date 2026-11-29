@@ -12,6 +12,7 @@ use jiff::civil::Date;
 
 use crate::application::import::ImportReport;
 use crate::application::list::Added;
+use crate::application::meals::MealReport;
 use crate::application::outline::OutlineReport;
 use crate::application::parse::ParseReport;
 use crate::application::recommend::{DueReport, HabitReport, SimpleReport};
@@ -274,6 +275,28 @@ pub fn render_unread_rows(parse: &ParseReport) -> String {
             row.row_index,
             terminal_text(&row.reason),
             cells.join(" | ")
+        ));
+    }
+    out
+}
+
+/// The line of `qm import` and `qm fetch` for the receipts of one restaurant platform, and a
+/// second line when receipts wait whose mail the run did not read.
+pub fn render_meals(platform: Platform, report: &MealReport) -> String {
+    let mut out = format!(
+        "{platform} receipts parsed {}, partial {}, failed {}, unsupported {}, dish rows not read {}\n",
+        report.parsed, report.partial, report.failed, report.unsupported, report.unread_rows
+    );
+    if report.not_in_this_run > 0 {
+        out.push_str(&format!(
+            "{} earlier {platform} receipt(s) wait for a parser and were not in this run; import their mail again to give them a new attempt\n",
+            report.not_in_this_run
+        ));
+    }
+    if report.conflicts > 0 {
+        out.push_str(&format!(
+            "{} {platform} attempt(s) wrote nothing: the message changed meanwhile\n",
+            report.conflicts
         ));
     }
     out

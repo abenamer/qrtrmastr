@@ -159,6 +159,17 @@ def seeds() -> dict[str, bytes]:
         "receipt/two-stores-2024": two_stores.encode("utf-8"),
         # A product name above the limit of an alias key: a row that the parser does not read.
         "receipt/name-longer-than-its-limit": basic.replace("Beefsteak Tomatoes, Large", "tomato " * 150).encode("utf-8"),
+        # The parser of a restaurant receipt reads the same page: a made-up Seamless receipt.
+        "receipt/seamless-2026": (
+            "<html><body><div>ASAP 6:15 PM - 6:45 PM to 12 Example St, Sampletown, NY</div>"
+            "<div>Thai Example Kitchen</div><div>Total: $41.47</div>"
+            "<div>Ordered: Mar 3, 2026 6:15:00pm</div>"
+            "<div>Order number: #12345678-1234567</div>"
+            "<table><tr><td>1</td><td>Pad Thai</td><td>$14.50</td></tr>"
+            "<tr><td>2</td><td>Spring Rolls • Peanut sauce $1.00</td><td>$13.00 $1.00</td></tr>"
+            "<tr><td>Items subtotal</td><td>$27.50</td></tr><tr><td>Tip</td><td>$7.54</td></tr>"
+            "<tr><td>Total charged</td><td>$41.47</td></tr></table></body></html>"
+        ).encode("utf-8"),
         # The JSON of the Gmail adapter: a page of the list, the last page, a message.
         "gmail_json/list-page": b'{"messages":[{"id":"18c2a9f0e1","threadId":"18c2a9f0e1"},{"id":"18c2a9f0e2","threadId":"t"}],"nextPageToken":"0123","resultSizeEstimate":2}',
         "gmail_json/list-last-page": b'{"resultSizeEstimate":0}',

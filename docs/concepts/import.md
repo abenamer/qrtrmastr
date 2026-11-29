@@ -4,7 +4,7 @@ title: Import
 description: How a mail export becomes stored messages and parsed orders, what each message state means, and why nothing is dropped.
 tags: [import, parsing, states]
 generated: { by: "process:claude-code", at: "2026-11-13T21:00:00Z" }
-updated: 2026-11-28
+updated: 2026-11-29
 sources:
   - id: import
     resource: ../../src/application/import.rs
@@ -22,7 +22,7 @@ sources:
 
 # Import
 
-`qm import` has two halves. The first reads the export and stores each message of a platform once: FreshDirect and six restaurant platforms ([ADR 0007](/decisions/0007-restaurant-mail-is-stored-at-import-and-parsed-later.md)). The second parses every stored FreshDirect receipt that waits. No parser reads restaurant mail yet.
+`qm import` has two halves. The first reads the export and stores each message of a platform once: FreshDirect and six restaurant platforms ([ADR 0007](/decisions/0007-restaurant-mail-is-stored-at-import-and-parsed-later.md)). The second parses every stored FreshDirect receipt that waits, and then every Seamless and Grubhub receipt that waits ([ADR 0024](/decisions/0024-the-dishes-of-a-seamless-receipt.md)). No parser reads the mail of the four other restaurant platforms yet.
 
 New mail arrives in one of two ways, and both end in the same steps. `qm import` reads a Takeout export: the way to load the history. `qm fetch` reads the Gmail API with read-only access: the way new receipts arrive ([ADR 0013](/decisions/0013-new-receipts-are-fetched-from-the-gmail-api.md)). Both hand the use case the raw bytes of a message; the sender rule, the redaction, the key and the parse do not know which source it came from, and a message that both deliver is stored once.
 
@@ -45,7 +45,9 @@ The parse step then reads each message that waits and whose mail this command re
 
 ## Parsing receipts
 
-The second half reads every FreshDirect message in state `fetched`, oldest first. Restaurant messages stay in `fetched` until a parser exists for their platform.
+The second half reads every FreshDirect message in state `fetched`, oldest first. The messages of a restaurant platform without a parser stay in `fetched` until a parser exists for their platform.
+
+A receipt of Seamless or Grubhub gives a restaurant order: the restaurant, the day of the order, and each dish with its count, its name, its options and its price. The fees, the tax and the tip are not read. The attempt is `ok` when the prices of the dishes sum to the subtotal of the receipt, to the cent; else `partial`. A page without the row of the items subtotal is `unsupported`, and a page with that row and no dish, or with no name of a restaurant, is `failed`. The attempt, the transition of the message and the order are one transaction, as for a grocery receipt.
 
 * A placed, updated or unknown message is left for later; no parser reads those kinds yet.
 * A receipt without a DKIM pass is parsed like any other, and its order is tagged `non-verified` in `grocery_orders.sender_check` ([ADR 0008](/decisions/0008-receipts-without-a-dkim-pass-are-parsed-and-tagged.md)). A receipt with no stored HTML body is refused (the mail library makes an HTML body from a text part, so that is a mail with neither part): outcome `failed`, reason recorded, nothing parsed.

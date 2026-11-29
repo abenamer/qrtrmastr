@@ -16,6 +16,7 @@ use crate::domain::identity::Normalized;
 pub use crate::domain::ids::AliasId;
 use crate::domain::ids::{AdditionId, MessageKey, ProductId, RawMessageId};
 use crate::domain::list::{Addition, ItemText};
+use crate::domain::meal::MealReceipt;
 use crate::domain::merge::{AliasFacts, Move};
 use crate::domain::receipt::Receipt;
 use crate::domain::recommend::Purchase;
@@ -567,6 +568,88 @@ pub trait ReceiptParsing {
     /// call does not fail: an unknown layout and an error of the parser are variants of the
     /// result.
     fn parse(&self, html: &str) -> ParseAttempt;
+}
+
+/// Runs the parser of a restaurant platform over one page. It is a trait so that a use-case
+/// test can use a fixed double.
+pub trait MealParsing {
+    /// Parses the page of one receipt of the platform. The call does not fail: a platform
+    /// without a parser, a form that the parser does not know and an error of the parser are
+    /// variants of the result.
+    fn parse(&self, platform: Platform, html: &str) -> MealAttempt;
+}
+
+/// What the parser of a restaurant platform made of one page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MealAttempt {
+    /// The platform has no parser, or the page has not the form that its parser reads.
+    Unsupported,
+    /// The page has the form and the parser could not read it.
+    Failed {
+        /// The parser that knew the form.
+        parser: ParserTag,
+        /// What the parser did not find, as a fixed text of the parser. It holds no text of
+        /// the page.
+        error: String,
+    },
+    /// The parser read the receipt.
+    Parsed {
+        /// The parser that read the page.
+        parser: ParserTag,
+        /// What the receipt says.
+        receipt: Box<MealReceipt>,
+    },
+}
+
+/// A restaurant order to write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MealWrite<'a> {
+    /// What the parser read.
+    pub receipt: &'a MealReceipt,
+    /// The platform of the mail.
+    pub platform: Platform,
+    /// The day of the order: the day that the receipt prints, or else the day of the mail.
+    pub ordered_on: Date,
+    /// Whether the prices of the dishes sum to the subtotal of the receipt.
+    pub reconciled: bool,
+}
+
+/// Everything that one parse attempt over a restaurant receipt changes, written in one
+/// transaction (REAS-DATA-002), as [`ParseFinish`] does for a grocery receipt: the attempt
+/// row, the conditional state transition, and the order with its dishes when the attempt
+/// made one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MealFinish<'a> {
+    /// The message that the attempt ran over.
+    pub message: RawMessageId,
+    /// The parse state that the message had when it was read.
+    pub expected_state: ParseState,
+    /// The value of `raw_messages.version` when the message was read.
+    pub expected_version: i32,
+    /// The parse state after the attempt.
+    pub next_state: ParseState,
+    /// The row of `parse_attempts` to add.
+    pub attempt: AttemptRecord,
+    /// The order that the attempt made. It replaces a stored order of the same message.
+    /// `None` when the attempt made no order; no order row changes then.
+    pub order: Option<MealWrite<'a>>,
+}
+
+/// The restaurant orders.
+#[expect(
+    async_fn_in_trait,
+    reason = "a native async fn in a port (REAS-ARCH-006); each use case runs on the task of the composition root, so no caller needs the future to be Send"
+)]
+pub trait MealStore {
+    /// Writes an attempt, the transition of its message and its order, all of them or none.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Conflict`] when the state or the version of the message is not the
+    ///   expected one; nothing is written then.
+    /// - [`StoreError::Database`] when the connection or a statement fails; nothing is
+    ///   written then.
+    async fn finish_meal_parse(&self, finish: &MealFinish<'_>) -> Result<(), StoreError>;
 }
 
 /// What the parsers made of one body.

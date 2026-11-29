@@ -16,8 +16,8 @@ use qrtrmastr::adapters::cli::page::render_habit_page;
 use qrtrmastr::adapters::cli::wire::{DueReportJson, HabitReportJson, SimpleReportJson};
 use qrtrmastr::adapters::cli::{
     Cli, Command, GmailAction, MergeAction, ask_reason, json_text, log_line_is_safe, render_added,
-    render_due, render_habit, render_import, render_outline, render_simple, render_unread_rows,
-    terminal_lines, terminal_text,
+    render_due, render_habit, render_import, render_meals, render_outline, render_simple,
+    render_unread_rows, terminal_lines, terminal_text,
 };
 use qrtrmastr::adapters::config::{ConfigError, Settings};
 use qrtrmastr::adapters::mail::PlatformMail;
@@ -26,8 +26,10 @@ use qrtrmastr::adapters::mail::takeout::TakeoutExport;
 use qrtrmastr::adapters::postgres::PostgresStore;
 use qrtrmastr::adapters::receipts::outline::page_outline;
 use qrtrmastr::adapters::receipts::registry::Registry;
+use qrtrmastr::adapters::receipts::seamless::MealParsers;
 use qrtrmastr::application::import::ImportMail;
 use qrtrmastr::application::list::ManageList;
+use qrtrmastr::application::meals::ParseMeals;
 use qrtrmastr::application::merge::MergeProducts;
 use qrtrmastr::application::migrate::Migrate;
 use qrtrmastr::application::outline::{OutlineMail, PageLine};
@@ -112,14 +114,20 @@ async fn import_from(
     // The pages of the receipts stay in memory from the import to the parse run and are not
     // stored: the store keeps what a parser extracts, not the mail (ADR 0021).
     let import = ImportMail::new(source, reader, store.clone())
-        .keeping_pages_of(&[Platform::Freshdirect])
+        .keeping_pages_of(&[Platform::Freshdirect, Platform::Seamless, Platform::Grubhub])
         .run()
         .await?;
-    // The restaurant platforms have no parser yet (ADR 0007).
-    let parse = ParsePending::new(store, Registry::default())
+    let parse = ParsePending::new(store.clone(), Registry::default())
         .run(Platform::Freshdirect, &import.pages)
         .await?;
     print!("{}", render_import(&import, &parse));
+    // Seamless and Grubhub have a parser (ADR 0024); the other restaurant platforms have
+    // none yet, and their receipts wait.
+    let meals = ParseMeals::new(store, MealParsers);
+    for platform in [Platform::Seamless, Platform::Grubhub] {
+        let report = meals.run(platform, &import.pages).await?;
+        print!("{}", render_meals(platform, &report));
+    }
     if show_unread_rows {
         print!("{}", render_unread_rows(&parse));
     }

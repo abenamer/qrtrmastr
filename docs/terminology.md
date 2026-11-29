@@ -24,6 +24,7 @@ These are project-specific technical terms. They are not a reproduction of the A
 | Composition root | `src/main.rs`. The one place that creates the concrete adapters and wires them to the use cases. |
 | Consequential component | A part of the program in which one defect can expose sensitive data, misuse a credential that can change or spend, lose money, or cause physical, legal or safety harm, through a failure path that the maintainer can name (REAS-FOUND-004). The maintainer records which parts are consequential; [ADR 0020](/decisions/0020-reas-1-9-0-draft-and-what-it-changes-in-the-open-gaps.md) holds a proposal. |
 | DKIM pass | The mail's `Authentication-Results` header says the sender's signature verified. Stored as `dkim_pass`. An order from a receipt without it is tagged `non-verified`. |
+| Dish | One line of a restaurant order: a count, a name, its options and the price of the line. Stored in `restaurant_order_lines` ([ADR 0024](/decisions/0024-the-dishes-of-a-seamless-receipt.md)). |
 | Essential | A product in at least a quarter of the latest 20 orders. The other products of the habit rule are extras. |
 | Failure path | One sentence for a consequential component: the defect, what it travels through, and the party that it reaches. |
 | Fuzz target | A small program in `fuzz/fuzz_targets/` that calls one reader of outside bytes with bytes that a fuzzer makes, and that fails on a stop and on a property that does not hold. [ADR 0017](/decisions/0017-fuzz-targets-with-cargo-fuzz-and-a-budget-for-each-stage.md). |
@@ -43,6 +44,7 @@ These are project-specific technical terms. They are not a reproduction of the A
 | Reconciled | The receipt of an order agrees with itself within one cent in three checks: the line prices sum to the subtotal; the subtotal, tax, bottle deposit, delivery fee, service fee and tip sum to the total; each line with a unit price is that price times its billed quantity, except a line with an options price or the special-price flag, which is not checked. Stored as `reconciled` on the order. |
 | Redaction term | Until 2026-11-24: a text that the redactor removed before storage. The program has no redactor now ([ADR 0021](/decisions/0021-store-the-extracted-items-and-not-the-mail.md)). The local privacy canary still reads your terms from `canary-terms.txt`. |
 | Reminder | A product in at least 3 orders of the history and in none of the latest 20, shown under "remember this?". Picked by a shuffle with a seed. |
+| Restaurant order | What a parser read from the receipt of a restaurant platform: the restaurant, the day and the dishes. Stored in `restaurant_orders`. |
 | Restore drill | A run of `scripts/restore_drill.sh`: a new backup is restored into a PostgreSQL container that is thrown away, and each table is compared with the database. Its record goes into the log. |
 | Seed | A committed input of a fuzz target, in `fuzz/seeds/`, written by `scripts/fuzz_seeds.py` from the synthetic fixtures. A fuzz run starts from the seeds. |
 | Simple rule | `qm due --simple`: products present in at least half of all orders and absent from the most recent one. No dates. |

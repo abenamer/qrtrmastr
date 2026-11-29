@@ -7,6 +7,9 @@
 use libfuzzer_sys::fuzz_target;
 use qrtrmastr::adapters::receipts::outline::{LINES_MAX, page_outline};
 use qrtrmastr::adapters::receipts::registry::Registry;
+use qrtrmastr::adapters::receipts::seamless::parse_page;
+use qrtrmastr::application::ports::MealAttempt;
+use qrtrmastr::domain::meal::NAME_MAX_BYTES;
 use qrtrmastr::application::ports::{ParseAttempt, ReceiptParsing};
 use qrtrmastr::domain::identity::normalize;
 use qrtrmastr::domain::money::MoneyError;
@@ -65,9 +68,40 @@ fn check_outline(html: &str) {
     }
 }
 
+/// Properties of the parser of a restaurant receipt: one page gives one result; a failure
+/// says what failed; a receipt has dishes, numbered from 1 without a gap, each with a name
+/// that the store holds, and its sum is a result or the typed error of a sum out of range.
+fn check_meal(html: &str) {
+    let attempt = parse_page(html);
+    assert_eq!(attempt, parse_page(html));
+    match attempt {
+        MealAttempt::Unsupported => {}
+        MealAttempt::Failed { error, .. } => assert!(!error.is_empty()),
+        MealAttempt::Parsed { receipt, .. } => {
+            assert!(!receipt.dishes.is_empty());
+            for (expected, dish) in (1..).zip(&receipt.dishes) {
+                assert_eq!(dish.line_no, expected);
+                for text in [Some(dish.name.as_str()), dish.detail.as_deref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    assert!(!text.is_empty() && text.len() <= NAME_MAX_BYTES);
+                    assert!(!text.chars().any(char::is_control), "dish {expected}");
+                }
+            }
+            assert!(!receipt.restaurant.as_str().chars().any(char::is_control));
+            match receipt.dishes_sum_to_subtotal() {
+                Ok(_) | Err(MoneyError::Overflow) => {}
+                Err(error) => panic!("the amounts of a parsed receipt: {error}"),
+            }
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let html = String::from_utf8_lossy(data);
     check_outline(&html);
+    check_meal(&html);
     let attempt = REGISTRY.with(|registry| registry.parse(&html));
     // Property: one text gives one result.
     assert_eq!(attempt, REGISTRY.with(|registry| registry.parse(&html)));
