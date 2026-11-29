@@ -117,8 +117,8 @@ use rust_decimal::Decimal;
 
 use crate::application::ports::{
     AliasOverview, AliasRequest, Catalog, GroceryStore, InsertOutcome, MealFinish, MealStore,
-    NewAddition, NewRawMessage, ParseFinish, PendingMessage, ProductLabel, RawMessageStore,
-    ShoppingList,
+    MealWritten, NewAddition, NewRawMessage, ParseFinish, PendingMessage, ProductLabel,
+    RawMessageStore, ShoppingList,
 };
 use crate::domain::ids::{AdditionId, AliasId, MessageKey, OrderNumber, ProductId, RawMessageId};
 use crate::domain::list::{Addition, ItemText};
@@ -620,7 +620,7 @@ impl ShoppingList for PostgresStore {
 }
 
 impl MealStore for PostgresStore {
-    async fn finish_meal_parse(&self, finish: &MealFinish<'_>) -> Result<(), StoreError> {
+    async fn finish_meal_parse(&self, finish: &MealFinish<'_>) -> Result<MealWritten, StoreError> {
         let mut tx = self
             .pool
             .begin()
@@ -641,6 +641,7 @@ impl MealStore for PostgresStore {
         .await
         .map_err(|e| database_error("insert parse attempt", e))?;
 
+        let mut written = MealWritten::NoOrder;
         if let Some(order) = &finish.order {
             let receipt = order.receipt;
             // The order of a message is replaced: its dishes go with it.
@@ -649,11 +650,15 @@ impl MealStore for PostgresStore {
                 .execute(&mut *tx)
                 .await
                 .map_err(|e| database_error("delete restaurant order", e))?;
-            let (order_id,): (i64,) = sqlx::query_as(
+            // One order number of a platform is one order: when another message has it, no
+            // row comes back, and this mail is a second mail of that order.
+            let inserted: Option<(i64,)> = sqlx::query_as(
                 "insert into restaurant_orders \
                    (receipt_raw_message_id, platform, order_ref, restaurant_name, ordered_on, subtotal, total, \
                     reconciled, parser_name, parser_version) \
-                 values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id",
+                 values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+                 on conflict (platform, order_ref) where order_ref is not null do nothing \
+                 returning id",
             )
             .bind(message_id)
             .bind(order.platform.as_str())
@@ -665,23 +670,29 @@ impl MealStore for PostgresStore {
             .bind(order.reconciled)
             .bind(finish.attempt.parser.name)
             .bind(finish.attempt.parser.version)
-            .fetch_one(&mut *tx)
+            .fetch_optional(&mut *tx)
             .await
             .map_err(|e| database_error("insert restaurant order", e))?;
-            for dish in &receipt.dishes {
-                sqlx::query(
-                    "insert into restaurant_order_lines (order_id, line_no, dish_name, detail, quantity, price) \
-                     values ($1, $2, $3, $4, $5, $6)",
-                )
-                .bind(order_id)
-                .bind(i32::try_from(dish.line_no).unwrap_or(i32::MAX))
-                .bind(dish.name.as_str())
-                .bind(&dish.detail)
-                .bind(dish.quantity.as_decimal())
-                .bind(dish.price.as_decimal())
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| database_error("insert restaurant order line", e))?;
+            // The dishes go with the order: a second mail of an order writes none.
+            if let Some((order_id,)) = inserted {
+                written = MealWritten::Order;
+                for dish in &receipt.dishes {
+                    sqlx::query(
+                        "insert into restaurant_order_lines (order_id, line_no, dish_name, detail, quantity, price) \
+                         values ($1, $2, $3, $4, $5, $6)",
+                    )
+                    .bind(order_id)
+                    .bind(i32::try_from(dish.line_no).unwrap_or(i32::MAX))
+                    .bind(dish.name.as_str())
+                    .bind(&dish.detail)
+                    .bind(dish.quantity.as_decimal())
+                    .bind(dish.price.as_decimal())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| database_error("insert restaurant order line", e))?;
+                }
+            } else {
+                written = MealWritten::SecondMail;
             }
         }
 
@@ -705,7 +716,8 @@ impl MealStore for PostgresStore {
                 version: finish.expected_version,
             });
         }
-        tx.commit().await.map_err(|e| database_error("commit", e))
+        tx.commit().await.map_err(|e| database_error("commit", e))?;
+        Ok(written)
     }
 }
 

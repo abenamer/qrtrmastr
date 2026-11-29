@@ -304,6 +304,12 @@ pub fn render_meals(platform: Platform, report: &MealReport) -> String {
             "{platform} receipts parsed {}, partial {}, failed {}, unsupported {}, dish rows not read {}",
             report.parsed, report.partial, report.failed, report.unsupported, report.unread_rows
         ));
+        if report.second_mails > 0 {
+            out.push_str(&format!(
+                ", second mails of a stored order {}",
+                report.second_mails
+            ));
+        }
         if report.conflicts > 0 {
             out.push_str(&format!(", conflicts {}", report.conflicts));
         }

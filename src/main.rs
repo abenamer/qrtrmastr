@@ -115,6 +115,7 @@ async fn import_from(
     // stored: the store keeps what a parser extracts, not the mail (ADR 0021).
     let import = ImportMail::new(source, reader, store.clone())
         .keeping_pages_of(&[Platform::Freshdirect, Platform::Seamless, Platform::Grubhub])
+        .keeping_unsorted_pages_of(&[Platform::Seamless, Platform::Grubhub])
         .run()
         .await?;
     let parse = ParsePending::new(store.clone(), Registry::default())

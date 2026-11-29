@@ -47,6 +47,8 @@ The parse step then reads each message that waits and whose mail this command re
 
 The second half reads every FreshDirect message in state `fetched`, oldest first. The messages of a restaurant platform without a parser stay in `fetched` until a parser exists for their platform.
 
+A mail of Seamless or Grubhub whose subject matched no rule has the kind `unknown`. Its page goes to the parser too: the mail that confirms an order holds the same dishes as the receipt. When the page is no order, nothing is written for the mail. One order number is one order: a second mail of a stored order writes no second order.
+
 A receipt of Seamless or Grubhub gives a restaurant order: the restaurant, the day of the order, and each dish with its count, its name, its options and its price. The fees, the tax and the tip are not read. The attempt is `ok` when the prices of the dishes sum to the subtotal of the receipt, to the cent; else `partial`. A page without the row of the items subtotal is `unsupported`, and a page with that row and no dish, or with no name of a restaurant, is `failed`. The attempt, the transition of the message and the order are one transaction, as for a grocery receipt.
 
 * A placed, updated or unknown message is left for later; no parser reads those kinds yet.

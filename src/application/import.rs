@@ -59,6 +59,9 @@ pub struct ImportMail<M: MailSource, R: MailReader, S: RawMessageStore> {
     /// The platforms whose receipts a parser reads, when the caller says so: the page of a
     /// receipt of another platform is not kept. `None` keeps the page of each receipt.
     pages_of: Option<Vec<Platform>>,
+    /// The platforms whose parser also reads a mail of the kind `unknown`: the subject of
+    /// such a mail matched no rule, and the parser tells by the page whether it is an order.
+    unsorted_pages_of: Vec<Platform>,
 }
 
 impl<M: MailSource, R: MailReader, S: RawMessageStore> ImportMail<M, R, S> {
@@ -70,7 +73,17 @@ impl<M: MailSource, R: MailReader, S: RawMessageStore> ImportMail<M, R, S> {
             reader,
             store,
             pages_of: None,
+            unsorted_pages_of: Vec::new(),
         }
+    }
+
+    /// Keeps also the pages of the mails of these platforms whose kind is `unknown`. A
+    /// platform sends more than one mail with the dishes of an order, and the subject rules
+    /// know one of them (ADR 0024).
+    #[must_use]
+    pub fn keeping_unsorted_pages_of(mut self, platforms: &[Platform]) -> Self {
+        self.unsorted_pages_of = platforms.to_vec();
+        self
     }
 
     /// Keeps the pages of the receipts of these platforms only. A page is the whole mail in
@@ -109,12 +122,14 @@ impl<M: MailSource, R: MailReader, S: RawMessageStore> ImportMail<M, R, S> {
                     // The page of a receipt waits in memory for the parse run, also when the
                     // message is a known one: a receipt that a parser could not read before
                     // is read again from the mail. No other kind has a parser.
-                    if record.kind == MessageKind::Receipt
+                    let a_receipt = record.kind == MessageKind::Receipt
                         && self
                             .pages_of
                             .as_ref()
-                            .is_none_or(|platforms| platforms.contains(&record.platform))
-                    {
+                            .is_none_or(|platforms| platforms.contains(&record.platform));
+                    let unsorted = record.kind == MessageKind::Unknown
+                        && self.unsorted_pages_of.contains(&record.platform);
+                    if a_receipt || unsorted {
                         report.pages.insert(record.key.clone(), message.html);
                     }
                     if known.contains(&record.key) {

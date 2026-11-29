@@ -239,13 +239,13 @@ async fn the_commands_reach_a_database_and_each_rule_of_due_prints_its_own_repor
     let first = run(&["migrate"]).await.expect("the task");
     assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
     assert!(
-        stdout(&first).ends_with("8 applied now, 0 already applied\n"),
+        stdout(&first).ends_with("9 applied now, 0 already applied\n"),
         "{}",
         stdout(&first)
     );
-    assert_eq!(stdout(&first).lines().count(), 9);
+    assert_eq!(stdout(&first).lines().count(), 10);
     let second = run(&["migrate"]).await.expect("the task");
-    assert_eq!(stdout(&second), "0 applied now, 8 already applied\n");
+    assert_eq!(stdout(&second), "0 applied now, 9 already applied\n");
 
     // The default is the habit rule; each of the two flags gives its own rule.
     let habit = run(&["due", "--as-of", "2026-03-27"])
