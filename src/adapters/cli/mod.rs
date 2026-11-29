@@ -1,6 +1,7 @@
 //! The command line, an inbound adapter: it turns arguments into use-case calls in `main.rs`
 //! and renders the reports the use cases return.
 
+pub mod merge;
 pub mod page;
 pub mod wire;
 
@@ -167,6 +168,31 @@ pub enum Command {
         /// Do it. Without this flag the command counts the rows and changes nothing.
         #[arg(long)]
         yes: bool,
+    },
+    /// Say which receipt names are one item to you. A store renames a product, and you
+    /// switch from one product to another that you use the same way; `qm due` then counts
+    /// them as one. Two sizes are never one item.
+    Merge {
+        /// What to do.
+        #[command(subcommand)]
+        action: MergeAction,
+    },
+}
+
+/// The actions of `qm merge`.
+#[derive(Debug, Subcommand)]
+pub enum MergeAction {
+    /// Print a web page with your receipt names: `qm merge page > ~/merge.html`, then open
+    /// the file in a browser. Choose on the page, then save your choices to a file. The page
+    /// changes nothing.
+    Page,
+    /// Apply the file of choices that the page saved: `qm merge apply qm-merges.json`. All
+    /// of the file is applied or nothing. Each merge can be taken apart again on the page.
+    Apply {
+        /// The file that the page saved. Without it the command reads standard input:
+        /// `qm merge apply < qm-merges.json`.
+        #[arg(value_name = "FILE")]
+        file: Option<PathBuf>,
     },
 }
 

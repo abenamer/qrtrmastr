@@ -4,7 +4,7 @@ title: Database schema
 description: Every table of the store, its purpose, and the migration that made it.
 tags: [database, schema, postgresql]
 generated: { by: "process:claude-code", at: "2026-11-13T18:00:00Z" }
-updated: 2026-11-24
+updated: 2026-11-29
 sources:
   - id: m0001
     resource: ../../migrations/0001_raw_mail.sql
@@ -36,7 +36,7 @@ Migrations live in `migrations/` and only add. `qm migrate` applies them; SQLx r
 | `parse_attempts` | One row per parser run over a message: parser, version, outcome, error, anomaly count. | identity | 0001 |
 | `grocery_orders` | One order as the receipt states it, with its totals and whether it reconciled. | `order_number` | 0002 |
 | `products` | One product identity: display name, size, sold by each or weight, department. | identity | 0002 |
-| `product_aliases` | One normalized name and size pointing at a product. | identity; `(name_norm, size_norm)` unique | 0002 |
+| `product_aliases` | One normalized name and size pointing at a product. | identity; `(name_norm, size_norm)` unique | 0002 `home_product_id` is the product that the import made for the alias; `product_id` differs from it while the alias is merged into another item (ADR 0023). |
 | `grocery_order_lines` | One line of one order, with the quantity cell verbatim, weight, prices, flags, and the alias it matched. | identity; `(order_number, line_no)` unique | 0002 |
 | `order_line_anomalies` | A receipt row no rule classified, with its raw cells. | identity | 0002 |
 | `product_preferences` | Per product: muted, note. | `product_id` | 0002 |

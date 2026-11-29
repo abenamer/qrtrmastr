@@ -7,6 +7,7 @@
 pub mod identity;
 pub mod ids;
 pub mod list;
+pub mod merge;
 pub mod money;
 pub mod outline;
 pub mod pack;

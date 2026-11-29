@@ -5,6 +5,7 @@
 
 pub mod import;
 pub mod list;
+pub mod merge;
 pub mod migrate;
 pub mod outline;
 pub mod parse;

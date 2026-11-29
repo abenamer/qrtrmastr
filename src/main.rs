@@ -11,12 +11,13 @@ use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
+use qrtrmastr::adapters::cli::merge::{read_choices, render_merge_page};
 use qrtrmastr::adapters::cli::page::render_habit_page;
 use qrtrmastr::adapters::cli::wire::{DueReportJson, HabitReportJson, SimpleReportJson};
 use qrtrmastr::adapters::cli::{
-    Cli, Command, GmailAction, ask_reason, json_text, log_line_is_safe, render_added, render_due,
-    render_habit, render_import, render_outline, render_simple, render_unread_rows, terminal_lines,
-    terminal_text,
+    Cli, Command, GmailAction, MergeAction, ask_reason, json_text, log_line_is_safe, render_added,
+    render_due, render_habit, render_import, render_outline, render_simple, render_unread_rows,
+    terminal_lines, terminal_text,
 };
 use qrtrmastr::adapters::config::{ConfigError, Settings};
 use qrtrmastr::adapters::mail::PlatformMail;
@@ -27,6 +28,7 @@ use qrtrmastr::adapters::receipts::outline::page_outline;
 use qrtrmastr::adapters::receipts::registry::Registry;
 use qrtrmastr::application::import::ImportMail;
 use qrtrmastr::application::list::ManageList;
+use qrtrmastr::application::merge::MergeProducts;
 use qrtrmastr::application::migrate::Migrate;
 use qrtrmastr::application::outline::{OutlineMail, PageLine};
 use qrtrmastr::application::parse::ParsePending;
@@ -350,6 +352,27 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             } else {
                 anyhow::bail!("no addition has the number {id}")
             }
+        }
+        Command::Merge { action } => {
+            let merge = MergeProducts::new(connect(&settings).await?);
+            match action {
+                MergeAction::Page => print!("{}", render_merge_page(&merge.overview().await?)?),
+                MergeAction::Apply { file } => {
+                    let wanted = match file {
+                        Some(path) => read_choices(std::fs::File::open(&path).map_err(|e| {
+                            anyhow::anyhow!("cannot open {}: {}", path.display(), e.kind())
+                        })?)?,
+                        None => read_choices(std::io::stdin().lock())?,
+                    };
+                    let applied = merge.apply(&wanted).await?;
+                    println!(
+                        "{} merged item(s) in the file, {} receipt name(s) set apart; {} receipt \
+                         name(s) changed their item",
+                        applied.items, applied.apart, applied.moved
+                    );
+                }
+            }
+            Ok(())
         }
         Command::EraseStoredMail { yes } => {
             let store = connect(&settings).await?;
