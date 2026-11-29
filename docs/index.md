@@ -61,6 +61,7 @@ This project follows the [REAS engineering standard](https://github.com/abenamer
 * [ADR 0019](decisions/0019-the-gaps-that-remain-after-the-ten-steps.md) - The plan for the rules that are still partly met: the work in its order, and the maintainer's answer of 2026-11-22 to each proposed limit.
 * [ADR 0020](decisions/0020-reas-1-9-0-draft-and-what-it-changes-in-the-open-gaps.md) - REAS 1.9.0-draft, what it moves in the plan of ADR 0019, and which components the maintainer recorded as consequential.
 * [ADR 0021](decisions/0021-store-the-extracted-items-and-not-the-mail.md) - The store keeps the items of a receipt and not the mail; it replaces ADR 0004, and the plan of ADR 0019 is paused.
+* [ADR 0022](decisions/0022-three-more-rows-of-a-freshdirect-receipt.md) - Version 3 of the FreshDirect parser reads a quantity with a unit, a substitution and a free item.
 
 # Log
 
