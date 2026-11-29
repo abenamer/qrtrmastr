@@ -1,0 +1,249 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Merge products</title>
+<style>
+:root { --bg:#f6f5f1; --card:#fff; --ink:#1d1d1b; --soft:#6b6a65; --line:#dedcd3; --accent:#2f6f4f; --accent-ink:#fff; --warn:#a4541a; --pick:#e7f2ea; }
+@media (prefers-color-scheme: dark) { :root { --bg:#181816; --card:#232320; --ink:#ecebe6; --soft:#a3a29b; --line:#3a3a35; --accent:#6fbf93; --accent-ink:#10231a; --warn:#e0a070; --pick:#22352b; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui, sans-serif; }
+header { position:sticky; top:0; z-index:5; background:var(--bg); border-bottom:1px solid var(--line); padding:12px 20px; display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+h1 { font-size:18px; margin:0; }
+.note { color:var(--warn); font-size:13px; }
+.grow { flex:1; }
+main { display:grid; grid-template-columns:minmax(0,1fr) 340px; gap:20px; padding:20px; max-width:1300px; margin:0 auto; }
+@media (max-width: 900px) { main { grid-template-columns:1fr; } }
+h2 { font-size:15px; margin:22px 0 8px; }
+h2:first-child { margin-top:0; }
+h2 small { color:var(--soft); font-weight:normal; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-bottom:10px; }
+.card.merged { border-color:var(--accent); }
+.row { display:grid; grid-template-columns:22px minmax(0,1fr) 62px 96px 96px auto; gap:8px; align-items:center; padding:5px 4px; border-radius:6px; }
+.row.picked { background:var(--pick); }
+.row .name { overflow-wrap:anywhere; }
+.row .size { color:var(--soft); font-size:13px; }
+.row .num, .row .date { font-variant-numeric:tabular-nums; font-size:13px; color:var(--soft); text-align:right; }
+.head { font-size:12px; color:var(--soft); text-transform:uppercase; letter-spacing:.04em; }
+.tag { font-size:12px; color:var(--soft); border:1px solid var(--line); border-radius:99px; padding:1px 8px; }
+.bar { display:flex; gap:8px; align-items:center; margin-top:8px; flex-wrap:wrap; }
+button { font:inherit; border:1px solid var(--line); background:var(--card); color:var(--ink); border-radius:7px; padding:5px 11px; cursor:pointer; }
+button.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-ink); font-weight:600; }
+button.small { padding:1px 8px; font-size:12px; }
+button:disabled { opacity:.45; cursor:default; }
+input[type=search] { font:inherit; width:100%; padding:7px 10px; border:1px solid var(--line); border-radius:7px; background:var(--card); color:var(--ink); }
+.filters { display:flex; gap:6px; flex-wrap:wrap; margin-bottom:10px; }
+.filters button.on { border-color:var(--accent); color:var(--accent); font-weight:600; }
+aside .card { position:sticky; top:74px; max-height:calc(100vh - 94px); overflow:auto; }
+.hit { display:flex; gap:8px; align-items:baseline; padding:4px 0; border-bottom:1px solid var(--line); }
+.hit .name { flex:1; overflow-wrap:anywhere; }
+.empty { color:var(--soft); padding:6px 2px; }
+.keep { color:var(--accent); font-weight:600; font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Merge products</h1>
+  <span class="note" id="note">Nothing changes until you apply the saved file.</span>
+  <span class="grow"></span>
+  <span id="count"></span>
+  <button id="download" class="primary">Save my choices to a file</button>
+  <button id="reset">Start over</button>
+</header>
+<main>
+  <section>
+    <h2>Your merged items <small id="mergedCount"></small></h2>
+    <div id="merged"></div>
+    <h2>Suggestions <small id="suggCount"></small></h2>
+    <div class="filters" id="filters"></div>
+    <div id="suggestions"></div>
+    <div class="bar"><button id="more">Show more</button></div>
+  </section>
+  <aside>
+    <div class="card">
+      <h2>Find any product</h2>
+      <input type="search" id="q" placeholder="Type part of a name, like milk">
+      <div id="hits"></div>
+      <h2>Tray <small>items you picked to merge by hand</small></h2>
+      <div id="tray"></div>
+      <div class="bar"><button id="mergeTray" class="primary">Merge the tray into one item</button><button id="clearTray">Empty</button></div>
+    </div>
+  </aside>
+</main>
+<script>
+const DATA = /*DATA*/null;
+const P = new Map(DATA.names.map(p => [p.id, p]));
+const KEY = 'qm-merge-v1', KEY_NOT = 'qm-merge-not-the-same-v1';
+const KINDS = { all: 'All', renamed: 'Same words, new order', similar: 'Similar name' };
+// The items of the store when the page was written: the names that share a product.
+const byItem = new Map();
+for (const p of DATA.names) { if (!byItem.has(p.item)) byItem.set(p.item, []); byItem.get(p.item).push(p.id); }
+const BASE = [...byItem.values()].filter(ids => ids.length > 1);
+const BASE_TEXT = JSON.stringify(BASE);
+const fresh = () => ({ base: BASE_TEXT, groups: BASE.map(ids => ids.slice()), ticks: {}, tray: [] });
+let state = fresh();
+let notSame = [];
+// Choices made on a page of an older state of the store are dropped.
+try { const saved = JSON.parse(localStorage.getItem(KEY)); if (saved && saved.base === BASE_TEXT) state = Object.assign(state, saved); } catch (e) {}
+try { const saved = JSON.parse(localStorage.getItem(KEY_NOT)); if (Array.isArray(saved)) notSame = saved; } catch (e) {}
+let filter = 'all', shown = 30;
+
+function save() { try { localStorage.setItem(KEY, JSON.stringify(state)); localStorage.setItem(KEY_NOT, JSON.stringify(notSame)); } catch (e) {} }
+function el(tag, attrs, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (k === 'class') node.className = v; else if (k.startsWith('on')) node.addEventListener(k.slice(2), v); else if (v !== false && v != null) node.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids) node.append(kid);
+  return node;
+}
+const groupOf = id => state.groups.findIndex(g => g.includes(id));
+const sameSet = (a, b) => a.length === b.length && a.every(x => b.includes(x));
+// The name of an item is the name bought last: the one to order now.
+const byLast = ids => ids.slice().sort((a, b) => (P.get(b).last || '').localeCompare(P.get(a).last || '') || P.get(b).orders - P.get(a).orders);
+const oneSize = ids => new Set(ids.map(id => P.get(id).size + '|' + P.get(id).by)).size === 1;
+
+// What the storage of the browser gave back is checked like any other input: a number that is
+// no name of this page is dropped, and so is a group of two sizes or of fewer than two names.
+const known = ids => Array.isArray(ids) ? [...new Set(ids.filter(id => P.has(id)))] : [];
+state.groups = (Array.isArray(state.groups) ? state.groups : []).map(known).filter(g => g.length >= 2 && oneSize(g));
+state.tray = known(state.tray);
+if (typeof state.ticks !== 'object' || state.ticks === null) state.ticks = {};
+notSame = notSame.map(known).filter(g => g.length >= 2);
+
+function mergeIds(ids) {
+  const touched = new Set(ids.map(groupOf).filter(i => i >= 0));
+  const members = new Set(ids);
+  for (const i of touched) state.groups[i].forEach(m => members.add(m));
+  if (!oneSize([...members])) { alert('These names have different sizes. Two sizes are never merged.'); return false; }
+  state.groups = state.groups.filter((_, i) => !touched.has(i));
+  if (members.size >= 2) state.groups.unshift([...members]);
+  return true;
+}
+function takeOut(index, id) {
+  state.groups[index] = state.groups[index].filter(x => x !== id);
+  if (state.groups[index].length < 2) state.groups.splice(index, 1);
+}
+function changes() {
+  const now = JSON.stringify(state.groups.map(g => g.slice().sort((a, b) => a - b)).sort());
+  const was = JSON.stringify(BASE.map(g => g.slice().sort((a, b) => a - b)).sort());
+  return now !== was;
+}
+
+function row(id, opts) {
+  const p = P.get(id);
+  const first = opts.check !== undefined
+    ? el('input', { type: 'checkbox', checked: opts.check, 'aria-label': 'Pick ' + p.name, onchange: opts.onCheck })
+    : el('span');
+  const name = el('div', { class: 'name' }, p.name);
+  if (opts.shown) name.append(' ', el('span', { class: 'keep' }, 'bought last'));
+  return el('div', { class: 'row' + (opts.check ? ' picked' : '') }, first, name,
+    el('div', { class: 'num' }, String(p.orders)), el('div', { class: 'date' }, p.first || ''), el('div', { class: 'date' }, p.last || ''), opts.action || el('span'));
+}
+function headRow() {
+  return el('div', { class: 'row head' }, el('span'), el('div', {}, 'Name on the receipt'), el('div', { class: 'num' }, 'Orders'), el('div', { class: 'date' }, 'First'), el('div', { class: 'date' }, 'Last'), el('span'));
+}
+// A group of the same words starts ticked. A group of similar names starts empty: it can hold two products.
+const isOn = (s, ticks, id) => ticks[id] !== undefined ? ticks[id] : s.kind === 'renamed';
+function pendingSuggestions() {
+  const out = [];
+  DATA.suggestions.forEach((s, index) => {
+    const ids = s.ids.filter(id => groupOf(id) < 0);
+    if (ids.length < 2) return;
+    if (notSame.some(n => sameSet(n, ids))) return;
+    out.push({ index, kind: s.same_words ? 'renamed' : 'similar', ids: byLast(ids) });
+  });
+  const weight = s => s.ids.reduce((n, id) => n + P.get(id).orders, 0);
+  return out.sort((a, b) => weight(b) - weight(a));
+}
+
+function render() {
+  const merged = document.getElementById('merged');
+  merged.replaceChildren();
+  if (!state.groups.length) merged.append(el('div', { class: 'empty' }, 'None yet. Tick the names that are interchangeable to you, then merge them into one item. A suggestion holds one size only.'));
+  state.groups.forEach((members, index) => {
+    const card = el('div', { class: 'card merged' }, headRow());
+    const sorted = byLast(members);
+    sorted.forEach((id, place) => {
+      card.append(row(id, { shown: place === 0, action: el('button', { class: 'small', onclick: () => { takeOut(index, id); save(); render(); } }, 'Take out') }));
+    });
+    const orders = members.reduce((n, id) => n + P.get(id).orders, 0);
+    card.append(el('div', { class: 'bar' }, el('span', { class: 'tag' }, members.length + ' names as one item'), el('span', { class: 'tag' }, 'about ' + orders + ' orders, last ' + (P.get(sorted[0]).last || 'never')),
+      el('span', { class: 'grow' }), el('button', { onclick: () => { state.groups.splice(index, 1); save(); render(); } }, 'Take all apart')));
+    merged.append(card);
+  });
+  document.getElementById('mergedCount').textContent = state.groups.length ? '(' + state.groups.length + ')' : '';
+
+  const pending = pendingSuggestions();
+  const filters = document.getElementById('filters');
+  filters.replaceChildren();
+  for (const [kind, label] of Object.entries(KINDS)) {
+    const n = kind === 'all' ? pending.length : pending.filter(s => s.kind === kind).length;
+    filters.append(el('button', { class: filter === kind ? 'on' : '', onclick: () => { filter = kind; shown = 30; render(); } }, label + ' ' + n));
+  }
+  const list = pending.filter(s => filter === 'all' || s.kind === filter);
+  const box = document.getElementById('suggestions');
+  box.replaceChildren();
+  if (!list.length) box.append(el('div', { class: 'empty' }, 'No suggestions left here.'));
+  for (const s of list.slice(0, shown)) {
+    const ticks = state.ticks[s.index] || (state.ticks[s.index] = {});
+    const card = el('div', { class: 'card' }, headRow());
+    for (const id of s.ids) {
+      card.append(row(id, { check: isOn(s, ticks, id), onCheck: e => { ticks[id] = e.target.checked; save(); render(); } }));
+    }
+    const picked = s.ids.filter(id => isOn(s, ticks, id));
+    card.append(el('div', { class: 'bar' }, el('span', { class: 'tag' }, KINDS[s.kind]),
+      el('span', { class: 'grow' }),
+      el('button', { onclick: () => { notSame.push(s.ids); save(); render(); } }, 'Not the same'),
+      el('button', { class: 'primary', disabled: picked.length < 2, onclick: () => { mergeIds(picked); save(); render(); } }, 'Merge the ' + picked.length + ' ticked')));
+    box.append(card);
+  }
+  document.getElementById('more').hidden = list.length <= shown;
+  document.getElementById('suggCount').textContent = '(' + pending.length + ' left)';
+  document.getElementById('count').textContent = state.groups.length + ' merged items, ' + pending.length + ' suggestions' + (changes() ? ', not saved yet' : '');
+
+  const tray = document.getElementById('tray');
+  tray.replaceChildren();
+  if (!state.tray.length) tray.append(el('div', { class: 'empty' }, 'Empty.'));
+  for (const id of state.tray) {
+    tray.append(el('div', { class: 'hit' }, el('span', { class: 'name' }, P.get(id).name),
+      el('button', { class: 'small', onclick: () => { state.tray = state.tray.filter(x => x !== id); save(); render(); } }, 'Remove')));
+  }
+  document.getElementById('mergeTray').disabled = state.tray.length < 2;
+  renderHits();
+}
+
+function renderHits() {
+  const q = document.getElementById('q').value.trim().toLowerCase();
+  const hits = document.getElementById('hits');
+  hits.replaceChildren();
+  if (q.length < 2) return;
+  const terms = q.split(/\s+/);
+  const found = DATA.names.filter(p => terms.every(t => p.name.toLowerCase().includes(t))).sort((a, b) => b.orders - a.orders);
+  if (!found.length) hits.append(el('div', { class: 'empty' }, 'Nothing found.'));
+  for (const p of found.slice(0, 40)) {
+    const inTray = state.tray.includes(p.id), inGroup = groupOf(p.id) >= 0;
+    hits.append(el('div', { class: 'hit' }, el('span', { class: 'name' }, p.name), el('span', { class: 'size' }, p.orders + '×'),
+      el('button', { class: 'small', disabled: inTray, onclick: () => { state.tray.push(p.id); save(); render(); } }, inTray ? 'In tray' : inGroup ? 'Add (merged)' : 'Add')));
+  }
+  if (found.length > 40) hits.append(el('div', { class: 'empty' }, (found.length - 40) + ' more; type more letters.'));
+}
+
+document.getElementById('q').addEventListener('input', renderHits);
+document.getElementById('more').addEventListener('click', () => { shown += 30; render(); });
+document.getElementById('mergeTray').addEventListener('click', () => { if (mergeIds(state.tray)) state.tray = []; save(); render(); });
+document.getElementById('clearTray').addEventListener('click', () => { state.tray = []; save(); render(); });
+document.getElementById('reset').addEventListener('click', () => { if (confirm('Forget the choices made on this page since it was written?')) { state = fresh(); save(); render(); } });
+document.getElementById('download').addEventListener('click', () => {
+  const inGroup = new Set(state.groups.flat());
+  const apart = BASE.flat().filter(id => !inGroup.has(id));
+  const body = JSON.stringify({ version: 1, items: state.groups, apart }, null, 2);
+  const a = el('a', { href: URL.createObjectURL(new Blob([body], { type: 'application/json' })), download: 'qm-merges.json' });
+  document.body.append(a); a.click(); a.remove();
+  document.getElementById('note').textContent = 'Saved qm-merges.json. Now run: qm merge apply qm-merges.json  Then write this page again.';
+});
+render();
+</script>
+</body>
+</html>

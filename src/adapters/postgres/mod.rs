@@ -116,11 +116,12 @@ use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 
 use crate::application::ports::{
-    AliasRequest, Catalog, GroceryStore, InsertOutcome, NewAddition, NewRawMessage, ParseFinish,
-    PendingMessage, ProductLabel, RawMessageStore, ShoppingList,
+    AliasOverview, AliasRequest, Catalog, GroceryStore, InsertOutcome, NewAddition, NewRawMessage,
+    ParseFinish, PendingMessage, ProductLabel, RawMessageStore, ShoppingList,
 };
 use crate::domain::ids::{AdditionId, AliasId, MessageKey, OrderNumber, ProductId, RawMessageId};
 use crate::domain::list::{Addition, ItemText};
+use crate::domain::merge::{AliasFacts, Move};
 use crate::domain::money::{Money, Quantity};
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{AddReason, KeyKind, MessageKind, ParseState, Platform, SoldBy};
@@ -542,6 +543,20 @@ impl GroceryStore for PostgresStore {
 }
 
 #[derive(sqlx::FromRow)]
+struct AliasRow {
+    id: i64,
+    product_id: i64,
+    home_product_id: i64,
+    name_norm: String,
+    size_norm: String,
+    first_seen_raw_name: String,
+    sold_by: String,
+    orders: i64,
+    first: Option<jiff_sqlx::Date>,
+    last: Option<jiff_sqlx::Date>,
+}
+
+#[derive(sqlx::FromRow)]
 struct LabelRow {
     id: i64,
     display_name: String,
@@ -635,8 +650,8 @@ impl Catalog for PostgresStore {
         .await
         .map_err(|e| database_error("insert product", e))?;
         let inserted: Option<(i64,)> = sqlx::query_as(
-            "insert into product_aliases (name_norm, size_norm, product_url_path, product_id, source, first_seen_raw_name) \
-             values ($1, $2, $3, $4, 'auto', $5) on conflict (name_norm, size_norm) do nothing returning id",
+            "insert into product_aliases (name_norm, size_norm, product_url_path, product_id, home_product_id, source, first_seen_raw_name) \
+             values ($1, $2, $3, $4, $4, 'auto', $5) on conflict (name_norm, size_norm) do nothing returning id",
         )
         .bind(name_norm)
         .bind(size_norm)
@@ -697,5 +712,68 @@ impl Catalog for PostgresStore {
                 })
             })
             .collect()
+    }
+
+    async fn alias_overviews(&self) -> Result<Vec<AliasOverview>, StoreError> {
+        let rows: Vec<AliasRow> = sqlx::query_as(
+            "select a.id, a.product_id, a.home_product_id, a.name_norm, a.size_norm, \
+                    a.first_seen_raw_name, h.sold_by, \
+                    count(distinct l.order_number) as orders, \
+                    min(o.delivery_date) as first, max(o.delivery_date) as last \
+             from product_aliases a \
+             join products h on h.id = a.home_product_id \
+             left join grocery_order_lines l on l.alias_id = a.id \
+             left join grocery_orders o on o.order_number = l.order_number \
+             group by a.id, h.sold_by order by a.id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list aliases", e))?;
+        rows.into_iter()
+            .map(|row| {
+                let id = row.id;
+                let invalid = |e: &dyn std::fmt::Display| invalid_row("product_aliases", id, e);
+                Ok(AliasOverview {
+                    facts: AliasFacts {
+                        alias: AliasId::new(id).map_err(|e| invalid(&e))?,
+                        product: ProductId::new(row.product_id).map_err(|e| invalid(&e))?,
+                        home: ProductId::new(row.home_product_id).map_err(|e| invalid(&e))?,
+                        name_norm: row.name_norm,
+                        size_norm: row.size_norm,
+                        sold_by: row.sold_by.parse::<SoldBy>().map_err(|e| invalid(&e))?,
+                    },
+                    printed_name: row.first_seen_raw_name,
+                    orders: u64::try_from(row.orders).unwrap_or(0),
+                    first: row.first.map(jiff_sqlx::Date::to_jiff),
+                    last: row.last.map(jiff_sqlx::Date::to_jiff),
+                })
+            })
+            .collect()
+    }
+
+    async fn move_aliases(&self, moves: &[Move]) -> Result<(), StoreError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| database_error("begin", e))?;
+        for change in moves {
+            let done = sqlx::query("update product_aliases set product_id = $2 where id = $1")
+                .bind(change.alias.get())
+                .bind(change.to.get())
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| database_error("move alias", e))?
+                .rows_affected();
+            if done != 1 {
+                // The alias was there when the plan was made. Nothing is committed.
+                return Err(StoreError::InvalidRow {
+                    table: "product_aliases",
+                    id: change.alias.get(),
+                    reason: "the alias to move is not in the store".to_owned(),
+                });
+            }
+        }
+        tx.commit().await.map_err(|e| database_error("commit", e))
     }
 }
