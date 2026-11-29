@@ -894,6 +894,21 @@ async fn importing_the_same_export_twice_stores_everything_once(pool: PgPool) {
         (3, 3, 0, 0)
     );
     assert_eq!(parsed.anomalies, 3, "one thank-you row per receipt");
+    // Each of those rows is in the report as its shape, with the order of its receipt, and
+    // no letter and no digit of the row is in the shape.
+    assert_eq!(parsed.unread_rows.len(), 3);
+    for row in &parsed.unread_rows {
+        assert_eq!(row.reason, "no rule matched");
+        assert!(row.order_number.starts_with("1234567890"), "{row:?}");
+        assert!(!row.shape.is_empty() && row.shape.iter().any(|cell| cell.contains('a')));
+        for cell in &row.shape {
+            assert!(
+                cell.chars()
+                    .all(|c| !c.is_alphanumeric() || matches!(c, 'a' | 'A' | '9')),
+                "{cell}"
+            );
+        }
+    }
 
     assert_eq!(count(&pool, "select count(*) from raw_messages").await, 3);
     assert_eq!(count(&pool, "select count(*) from grocery_orders").await, 3);

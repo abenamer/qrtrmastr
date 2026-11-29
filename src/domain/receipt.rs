@@ -171,6 +171,48 @@ pub struct Anomaly {
     pub reason: String,
 }
 
+impl Anomaly {
+    /// The shape of the row without its text: each cell with `a` for a lowercase letter, `A`
+    /// for an uppercase one and `9` for a digit; each other character stays, and a cell is cut
+    /// after 60 characters. `Organic Milk 1/2 gal` is `Aaaaaaa Aaaa 9/9 aaa`.
+    ///
+    /// A row that no rule read is text of the mail as it came. Its shape is what a new rule
+    /// of the parser needs. It has no letter and no digit of the row; it keeps the length of
+    /// each word, the capitals, the spaces and the punctuation, and a sign that is no letter
+    /// and no digit stays as it is.
+    pub fn shape(&self) -> Vec<String> {
+        self.cells
+            .iter()
+            .map(|cell| {
+                cell.chars()
+                    .take(60)
+                    .map(|c| {
+                        if c.is_numeric() {
+                            '9'
+                        } else if c.is_uppercase() {
+                            'A'
+                        } else if c.is_alphabetic() {
+                            'a'
+                        } else {
+                            c
+                        }
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The reason without a text that it quotes: what stands before the first quote sign.
+    /// A reason can quote one cell of the row.
+    pub fn reason_kind(&self) -> &str {
+        self.reason
+            .split('"')
+            .next()
+            .unwrap_or(&self.reason)
+            .trim_end()
+    }
+}
+
 /// The totals rows of a receipt, in dollars. [`reconcile`] checks that the subtotal and the
 /// five amounts after it sum to the total. One of the five is `None` when the receipt prints
 /// no such row, and then adds nothing.
@@ -345,6 +387,46 @@ pub fn reconcile(receipt: &Receipt) -> Result<Reconciliation, MoneyError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shape_of_an_unread_row_holds_no_letter_and_no_digit_of_it() {
+        let anomaly = Anomaly {
+            row_index: 3,
+            cells: vec![
+                "1/1".to_owned(),
+                "Organic Milk 1/2 gal (Pat's)".to_owned(),
+                "$4.99/ea".to_owned(),
+                "Credit Card MC # xxxx4242".to_owned(),
+                "Cr\u{e8}me \u{ff11}2".to_owned(),
+                "x".repeat(80),
+                String::new(),
+            ],
+            reason: "price cell \"$4.9x\" is not an amount".to_owned(),
+        };
+        assert_eq!(
+            anomaly.shape(),
+            vec![
+                "9/9".to_owned(),
+                "Aaaaaaa Aaaa 9/9 aaa (Aaa'a)".to_owned(),
+                "$9.99/aa".to_owned(),
+                "Aaaaaa Aaaa AA # aaaa9999".to_owned(),
+                // A letter with an accent is a letter, and a full-width digit is a digit.
+                "Aaaaa 99".to_owned(),
+                // A cell is cut after 60 characters.
+                "a".repeat(60),
+                String::new(),
+            ]
+        );
+        // The reason loses the cell that it quotes.
+        assert_eq!(anomaly.reason_kind(), "price cell");
+        let plain = Anomaly {
+            row_index: 0,
+            cells: Vec::new(),
+            reason: "no rule matched".to_owned(),
+        };
+        assert_eq!(plain.reason_kind(), "no rule matched");
+        assert!(plain.shape().is_empty());
+    }
 
     #[test]
     fn a_unit_price_is_stored_as_ea_or_lb_and_says_how_the_product_is_sold() {

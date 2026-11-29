@@ -57,6 +57,10 @@ pub enum Command {
         /// A folder of Takeout archives, one archive, or one mailbox file.
         #[arg(long, visible_alias = "mbox", value_name = "PATH")]
         takeout: PathBuf,
+        /// Also print each row of a receipt that the parser could not read, as its shape:
+        /// a for a letter, 9 for a digit. No text of the row is printed.
+        #[arg(long)]
+        show_unread_rows: bool,
     },
     /// Read the new receipts straight from Gmail, then store and parse them as `qm import`
     /// does. Needs `qm gmail login` once. Reads the mail of the configured senders received
@@ -68,6 +72,10 @@ pub enum Command {
         /// The most messages one run reads.
         #[arg(long, default_value_t = 500, value_name = "N")]
         max: usize,
+        /// Also print each row of a receipt that the parser could not read, as its shape:
+        /// a for a letter, 9 for a digit. No text of the row is printed.
+        #[arg(long)]
+        show_unread_rows: bool,
     },
     /// Sign in to Gmail for `qm fetch`.
     Gmail {
@@ -202,6 +210,25 @@ pub fn render_import(import: &ImportReport, parse: &ParseReport) -> String {
             "{} earlier message(s) wait for a parser and were not in this run; \
              import their mail again to give them a new attempt\n",
             parse.not_in_this_run
+        ));
+    }
+    out
+}
+
+/// The rows that the parser could not read, one line for each: the order number, the position
+/// of the row, the reason, and the shape of each cell between `|` signs. A shape has `a`, `A`
+/// and `9` in place of each letter and digit, so the lines hold no text of a receipt; the
+/// other characters of a cell are outside data and go through [`terminal_text`].
+pub fn render_unread_rows(parse: &ParseReport) -> String {
+    let mut out = String::new();
+    for row in &parse.unread_rows {
+        let cells: Vec<String> = row.shape.iter().map(|cell| terminal_text(cell)).collect();
+        out.push_str(&format!(
+            "unread row: order {} row {} ({}): {}\n",
+            terminal_text(&row.order_number),
+            row.row_index,
+            terminal_text(&row.reason),
+            cells.join(" | ")
         ));
     }
     out
@@ -564,9 +591,27 @@ mod tests {
         for flag in ["--takeout", "--mbox"] {
             let cli = Cli::try_parse_from(["qm", "import", flag, "/tmp/export"]).expect("valid");
             assert!(
-                matches!(cli.command, Command::Import { takeout } if takeout == *"/tmp/export")
+                matches!(cli.command, Command::Import { takeout, show_unread_rows: false } if takeout == *"/tmp/export")
             );
         }
+        // The option that shows the rows that the parser could not read, for both sources.
+        let cli = Cli::try_parse_from(["qm", "import", "--takeout", "/x", "--show-unread-rows"])
+            .expect("valid");
+        assert!(matches!(
+            cli.command,
+            Command::Import {
+                show_unread_rows: true,
+                ..
+            }
+        ));
+        let cli = Cli::try_parse_from(["qm", "fetch", "--show-unread-rows"]).expect("valid");
+        assert!(matches!(
+            cli.command,
+            Command::Fetch {
+                show_unread_rows: true,
+                ..
+            }
+        ));
         // The command that empties stored mail text does nothing without its flag.
         for (arguments, expected) in [
             (vec!["qm", "erase-stored-mail"], false),
@@ -589,7 +634,8 @@ mod tests {
             cli.command,
             Command::Fetch {
                 since: None,
-                max: 500
+                max: 500,
+                show_unread_rows: false
             }
         ));
         let cli = Cli::try_parse_from(["qm", "fetch", "--since", "2026-11-01", "--max", "20"])
@@ -598,7 +644,8 @@ mod tests {
             cli.command,
             Command::Fetch {
                 since: Some(_),
-                max: 20
+                max: 20,
+                show_unread_rows: false
             }
         ));
         let cli = Cli::try_parse_from(["qm", "due", "--as-of", "2026-03-03", "--simple", "--json"])
@@ -695,6 +742,30 @@ mod tests {
     }
 
     #[test]
+    fn an_unread_row_is_printed_as_one_line_of_shapes() {
+        use crate::application::parse::UnreadRow;
+        let parse = ParseReport {
+            unread_rows: vec![UnreadRow {
+                order_number: "12345678901".to_owned(),
+                row_index: 7,
+                reason: "no rule matched".to_owned(),
+                shape: vec![
+                    "9/9".to_owned(),
+                    "Aaaa\u{1b}[2J Aaaa".to_owned(),
+                    "$9.99".to_owned(),
+                ],
+            }],
+            ..ParseReport::default()
+        };
+        // One line for the row, with a control character of a cell shown as text.
+        assert_eq!(
+            render_unread_rows(&parse),
+            "unread row: order 12345678901 row 7 (no rule matched): 9/9 | Aaaa\\u{1b}[2J Aaaa | $9.99\n"
+        );
+        assert_eq!(render_unread_rows(&ParseReport::default()), "");
+    }
+
+    #[test]
     fn the_last_line_of_the_import_report_names_conflicts_only_when_there_are_some() {
         let parse = |conflicts| ParseReport {
             pending: 9,
@@ -704,6 +775,7 @@ mod tests {
             failed: 3,
             unsupported: 4,
             not_in_this_run: 0,
+            unread_rows: Vec::new(),
             anomalies: 6,
             conflicts,
         };

@@ -15,7 +15,7 @@ use qrtrmastr::adapters::cli::page::render_habit_page;
 use qrtrmastr::adapters::cli::wire::{DueReportJson, HabitReportJson, SimpleReportJson};
 use qrtrmastr::adapters::cli::{
     Cli, Command, GmailAction, ask_reason, json_text, log_line_is_safe, render_added, render_due,
-    render_habit, render_import, render_simple, terminal_lines, terminal_text,
+    render_habit, render_import, render_simple, render_unread_rows, terminal_lines, terminal_text,
 };
 use qrtrmastr::adapters::config::{ConfigError, Settings};
 use qrtrmastr::adapters::mail::PlatformMail;
@@ -97,7 +97,11 @@ fn token_file(settings: &Settings) -> anyhow::Result<TokenFile> {
 
 /// Stores the new messages of a source and parses the FreshDirect receipts that wait: what
 /// `qm import` and `qm fetch` share.
-async fn import_from(source: impl MailSource, settings: &Settings) -> anyhow::Result<()> {
+async fn import_from(
+    source: impl MailSource,
+    settings: &Settings,
+    show_unread_rows: bool,
+) -> anyhow::Result<()> {
     let reader = PlatformMail::new(settings.file.import.sender_platforms());
     let store = connect(settings).await?;
     // The pages of the receipts stay in memory from the import to the parse run and are not
@@ -111,6 +115,9 @@ async fn import_from(source: impl MailSource, settings: &Settings) -> anyhow::Re
         .run(Platform::Freshdirect, &import.pages)
         .await?;
     print!("{}", render_import(&import, &parse));
+    if show_unread_rows {
+        print!("{}", render_unread_rows(&parse));
+    }
     Ok(())
 }
 
@@ -176,11 +183,18 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             );
             Ok(())
         }
-        Command::Import { takeout } => import_from(TakeoutExport::new(takeout), &settings).await,
+        Command::Import {
+            takeout,
+            show_unread_rows,
+        } => import_from(TakeoutExport::new(takeout), &settings, show_unread_rows).await,
         Command::Gmail {
             action: GmailAction::Login,
         } => gmail_login(&settings).await,
-        Command::Fetch { since, max } => {
+        Command::Fetch {
+            since,
+            max,
+            show_unread_rows,
+        } => {
             let credentials = settings.gmail.clone().ok_or(GmailError::NoCredentials)?;
             let refresh = token_file(&settings)?.load()?;
             // A week of overlap costs a few known messages and covers a late delivery.
@@ -223,7 +237,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 gmail::search_query(&senders, after),
                 max,
             );
-            import_from(source, &settings).await
+            import_from(source, &settings, show_unread_rows).await
         }
         Command::Due {
             as_of,
