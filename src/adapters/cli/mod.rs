@@ -223,9 +223,12 @@ pub fn log_line_is_safe(target: &str, level: &tracing::Level) -> bool {
 
 /// The report of `qm import` and `qm fetch` as lines for the terminal: the counts of the
 /// messages read, the new messages by platform when there are new ones, one line for each
-/// malformed message, and the counts of the parse step. A message key is outside data and
-/// goes through [`terminal_text`]. The conflicts are printed only when there are some, and
-/// so is the line for the messages that wait for their mail.
+/// malformed message, and the counts of the parse step when the step read a receipt. A
+/// message key is outside data and goes through [`terminal_text`].
+///
+/// The report says what this run did. It does not print a count over all the mail of before,
+/// and it does not ask the user to do a thing that changes nothing: the line about receipts
+/// that wait is printed only for the receipts that no parser has read yet.
 pub fn render_import(import: &ImportReport, parse: &ParseReport) -> String {
     let mut out = String::new();
     out.push_str(&format!(
@@ -243,23 +246,34 @@ pub fn render_import(import: &ImportReport, parse: &ParseReport) -> String {
     for m in &import.malformed {
         out.push_str(&format!("malformed: {}\n", terminal_text(m)));
     }
-    out.push_str(&format!(
-        "freshdirect receipts parsed {}, partial {}, failed {}, unsupported {}, left for later {}, anomalies {}",
-        parse.parsed, parse.partial, parse.failed, parse.unsupported, parse.left_for_later, parse.anomalies
-    ));
-    if parse.conflicts > 0 {
-        out.push_str(&format!(", conflicts {}", parse.conflicts));
-    }
-    out.push('\n');
-    if parse.not_in_this_run > 0 {
+    if parse.attempts() > 0 || parse.conflicts > 0 {
         out.push_str(&format!(
-            "{} earlier message(s) wait for a parser and were not in this run; \
-             import their mail again to give them a new attempt\n",
-            parse.not_in_this_run
+            "freshdirect receipts parsed {}, partial {}, failed {}, unsupported {}, anomalies {}",
+            parse.parsed, parse.partial, parse.failed, parse.unsupported, parse.anomalies
         ));
+        if parse.conflicts > 0 {
+            out.push_str(&format!(", conflicts {}", parse.conflicts));
+        }
+        out.push('\n');
     }
+    out.push_str(&never_read_line("freshdirect", parse.never_read));
     out
 }
+
+/// The line for the receipts of a platform that no parser has read and whose mail was not
+/// in the run; empty when there are none.
+fn never_read_line(platform: &str, never_read: usize) -> String {
+    if never_read == 0 {
+        return String::new();
+    }
+    format!(
+        "{never_read} {platform} receipt(s) were never read: their mail was not in this run. \
+         Run `qm import` over the export that holds them, or `qm fetch --since` with an earlier day.\n"
+    )
+}
+
+/// The last line of a run that stored no new message and read no receipt.
+pub const NOTHING_NEW: &str = "nothing new: no new mail and no receipt to read\n";
 
 /// The rows that the parser could not read, one line for each: the order number, the position
 /// of the row, the reason, and the shape of each cell between `|` signs. A shape has `a`, `A`
@@ -280,25 +294,22 @@ pub fn render_unread_rows(parse: &ParseReport) -> String {
     out
 }
 
-/// The line of `qm import` and `qm fetch` for the receipts of one restaurant platform, and a
-/// second line when receipts wait whose mail the run did not read.
+/// The lines of `qm import` and `qm fetch` for the receipts of one restaurant platform: the
+/// counts when the run read a receipt of the platform, and the line for the receipts that
+/// were never read. Empty when the run read none and none waits for its first attempt.
 pub fn render_meals(platform: Platform, report: &MealReport) -> String {
-    let mut out = format!(
-        "{platform} receipts parsed {}, partial {}, failed {}, unsupported {}, dish rows not read {}\n",
-        report.parsed, report.partial, report.failed, report.unsupported, report.unread_rows
-    );
-    if report.not_in_this_run > 0 {
+    let mut out = String::new();
+    if report.attempts() > 0 || report.conflicts > 0 {
         out.push_str(&format!(
-            "{} earlier {platform} receipt(s) wait for a parser and were not in this run; import their mail again to give them a new attempt\n",
-            report.not_in_this_run
+            "{platform} receipts parsed {}, partial {}, failed {}, unsupported {}, dish rows not read {}",
+            report.parsed, report.partial, report.failed, report.unsupported, report.unread_rows
         ));
+        if report.conflicts > 0 {
+            out.push_str(&format!(", conflicts {}", report.conflicts));
+        }
+        out.push('\n');
     }
-    if report.conflicts > 0 {
-        out.push_str(&format!(
-            "{} {platform} attempt(s) wrote nothing: the message changed meanwhile\n",
-            report.conflicts
-        ));
-    }
+    out.push_str(&never_read_line(platform.as_str(), report.never_read));
     out
 }
 
@@ -847,21 +858,88 @@ mod tests {
     }
 
     #[test]
-    fn the_import_report_says_how_many_messages_wait_for_their_mail() {
-        let waiting = |not_in_this_run| ParseReport {
-            not_in_this_run,
+    fn the_import_report_names_only_the_receipts_that_were_never_read() {
+        // Receipts that had an attempt and whose mail was not in the run: no line. To
+        // import their mail again changes nothing while the parser is the same.
+        let read_before = ParseReport {
+            not_in_this_run: 287,
+            never_read: 0,
             ..ParseReport::default()
         };
-        let none = render_import(&ImportReport::default(), &waiting(0));
-        assert!(!none.contains("wait for a parser"), "{none}");
-        let some = render_import(&ImportReport::default(), &waiting(3));
+        let quiet = render_import(&ImportReport::default(), &read_before);
+        assert_eq!(quiet.lines().count(), 1, "{quiet}");
+        assert!(
+            !quiet.contains("never read") && !quiet.contains("287"),
+            "{quiet}"
+        );
+        // The control: receipts that no parser has read get the line, with their number.
+        let waiting = ParseReport {
+            not_in_this_run: 290,
+            never_read: 3,
+            ..ParseReport::default()
+        };
+        let some = render_import(&ImportReport::default(), &waiting);
         assert!(
             some.ends_with(
-                "3 earlier message(s) wait for a parser and were not in this run; \
-                 import their mail again to give them a new attempt\n"
+                "3 freshdirect receipt(s) were never read: their mail was not in this run. \
+                 Run `qm import` over the export that holds them, or `qm fetch --since` with an earlier day.\n"
             ),
             "{some}"
         );
+        assert!(!some.contains("290"), "{some}");
+    }
+
+    #[test]
+    fn a_run_that_read_no_receipt_prints_no_line_of_receipt_counts() {
+        // A count over the mail of before, such as the messages that are no receipt, is
+        // not in the report.
+        let idle = ParseReport {
+            pending: 1125,
+            left_for_later: 1125,
+            ..ParseReport::default()
+        };
+        let report = render_import(&ImportReport::default(), &idle);
+        assert_eq!(
+            report,
+            "messages read 0, new 0, already known 0, from other senders 0\n"
+        );
+        assert_eq!(idle.attempts(), 0);
+        // The control: one receipt read, and the line is there.
+        let one = ParseReport { parsed: 1, ..idle };
+        assert!(render_import(&ImportReport::default(), &one).ends_with(
+            "freshdirect receipts parsed 1, partial 0, failed 0, unsupported 0, anomalies 0\n"
+        ));
+    }
+
+    #[test]
+    fn the_lines_of_a_restaurant_platform_follow_the_same_rules() {
+        use crate::application::meals::MealReport;
+        let idle = MealReport {
+            pending: 13,
+            not_in_this_run: 13,
+            never_read: 0,
+            ..MealReport::default()
+        };
+        assert_eq!(render_meals(Platform::Seamless, &idle), "");
+        let read = MealReport {
+            parsed: 4,
+            failed: 1,
+            never_read: 1,
+            not_in_this_run: 13,
+            ..MealReport::default()
+        };
+        assert_eq!(
+            render_meals(Platform::Seamless, &read),
+            "seamless receipts parsed 4, partial 0, failed 1, unsupported 0, dish rows not read 0\n\
+             1 seamless receipt(s) were never read: their mail was not in this run. \
+             Run `qm import` over the export that holds them, or `qm fetch --since` with an earlier day.\n"
+        );
+        assert_eq!(read.attempts(), 5);
+        let conflict = MealReport {
+            conflicts: 2,
+            ..MealReport::default()
+        };
+        assert!(render_meals(Platform::Grubhub, &conflict).ends_with(", conflicts 2\n"));
     }
 
     #[test]
@@ -898,6 +976,7 @@ mod tests {
             failed: 3,
             unsupported: 4,
             not_in_this_run: 0,
+            never_read: 0,
             unread_rows: Vec::new(),
             anomalies: 6,
             conflicts,
@@ -909,7 +988,8 @@ mod tests {
                 .expect("a line")
                 .to_owned()
         };
-        let counts = "freshdirect receipts parsed 1, partial 2, failed 3, unsupported 4, left for later 5, anomalies 6";
+        let counts =
+            "freshdirect receipts parsed 1, partial 2, failed 3, unsupported 4, anomalies 6";
         assert_eq!(last_line(0), counts);
         assert_eq!(last_line(1), format!("{counts}, conflicts 1"));
         assert_eq!(last_line(2), format!("{counts}, conflicts 2"));
@@ -987,8 +1067,9 @@ mod tests {
             !report.contains(|c: char| c.is_control() && c != '\n'),
             "{report:?}"
         );
-        // The first line, one line for each of the two messages, the parse line.
-        assert_eq!(report.lines().count(), 4, "{report:?}");
+        // The first line and one line for each of the two messages. No receipt was read, so
+        // the report has no line of receipt counts.
+        assert_eq!(report.lines().count(), 3, "{report:?}");
         assert!(report.contains("malformed: a\\u{1b}[2J@x.example\n"));
         assert!(report.contains("malformed: b\\u{d}\\u{a} messages read 0, new 0@x.example\n"));
     }

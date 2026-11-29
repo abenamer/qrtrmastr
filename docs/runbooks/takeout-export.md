@@ -4,7 +4,7 @@ title: Export your FreshDirect mail and import it
 description: The one-time Google Takeout export of the receipts, and the import through Docker Compose.
 tags: [runbook, import, takeout]
 generated: { by: "process:claude-code", at: "2026-11-13T23:30:00Z" }
-updated: 2026-11-27
+updated: 2026-11-29
 sources:
   - id: reader
     resource: ../../src/adapters/mail/mod.rs
@@ -47,9 +47,9 @@ FreshDirect has no public API and the tool does not scrape its site, so the rece
 
        messages read 312, new 312, already known 0, from other senders 0
        new by platform: freshdirect 312
-       freshdirect receipts parsed 101, partial 2, failed 0, unsupported 3, left for later 206, anomalies 9
+       freshdirect receipts parsed 101, partial 2, failed 0, unsupported 3, anomalies 9
 
-   Restaurant mail is stored and waits: no parser reads it yet.
+   A line for Seamless and a line for Grubhub follow when the export holds receipts of them. The mail of the other restaurant platforms is stored and waits: no parser reads it yet. A later run over mail that the store knows prints `nothing new: no new mail and no receipt to read`.
 
    A path the command cannot open, a folder without an archive or a mailbox file, an archive without Mail in it, or a file that is not a readable archive is an error with status 1 that prints the path and these steps in short; check the path after `/data`. Messages read before the error are stored, and the next run skips them. A missing `[redaction]` section is an error that prints the section to add. "Left for later" are the placed and updated mails, which no parser reads yet. "Unsupported" receipts are in a layout the parser does not know; they are stored and wait for a parser version. A "REFUSED" line means personal data survived redaction in a message; above twenty refusals the lines are one per cause with a count (platform, message kind, part, kind of term, and the check that found it), never the text. The message was not stored, the command exits with status 1, and you add the surviving term to the configuration and import again.
 6. Check: `docker compose run --rm qm due` prints a plausible list. `docker compose run --rm qm due --json` gives the same as data.

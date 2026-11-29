@@ -38,8 +38,20 @@ pub struct MealReport {
     pub conflicts: usize,
     /// How many waiting receipts have no page in this run: the run did not read their mail.
     pub not_in_this_run: usize,
+    /// How many of them no parser has read yet: the state is `fetched`.
+    pub never_read: usize,
     /// How many rows in the form of a dish were not read, over all receipts of the run.
     pub unread_rows: usize,
+}
+
+impl MealReport {
+    /// How many receipts the run made an attempt over.
+    pub fn attempts(&self) -> usize {
+        self.parsed
+            .saturating_add(self.partial)
+            .saturating_add(self.failed)
+            .saturating_add(self.unsupported)
+    }
 }
 
 /// Parses the receipts of a restaurant platform that wait, from the pages of one import run.
@@ -89,6 +101,9 @@ impl<S: RawMessageStore + MealStore, P: MealParsing> ParseMeals<S, P> {
                 }
                 None => {
                     count(&mut report.not_in_this_run);
+                    if message.parse_state == ParseState::Fetched {
+                        count(&mut report.never_read);
+                    }
                     continue;
                 }
             };

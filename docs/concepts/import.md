@@ -41,7 +41,7 @@ A path that cannot be opened, a folder with no archive and no mailbox file, arch
 7. A `Message-ID` with a NUL character is no key, and the hash of the mail is the key. The key is the one text of a mail in the row of the message.
 8. One row of `raw_messages` is written, in state `fetched`: the key, the platform, the kind, the date, the DKIM result and the hash of the bytes. Its columns for a subject and a body stay empty.
 
-The parse step then reads each message that waits and whose mail this command read: a message that was never parsed, and a message whose last attempt gave no order that reconciles. A receipt that waits and whose mail was not read gets no attempt; the command prints how many there are. To give them one, import their mail again. A message of another kind than a receipt has no parser and is counted as left for later. What the parse step stores of a receipt is what the parser extracted; of a row that no rule read it stores the place and the reason, and no cell.
+The parse step then reads each message that waits and whose mail this command read: a message that was never parsed, and a message whose last attempt gave no order that reconciles. A receipt that waits and whose mail was not read gets no attempt. The command prints how many of them no parser has read yet, because to import their mail gives them their first attempt. It prints no line for a receipt that had an attempt: a new attempt changes its order only when the parser has changed. A message of another kind than a receipt has no parser; the report does not count it. What the parse step stores of a receipt is what the parser extracted; of a row that no rule read it stores the place and the reason, and no cell.
 
 ## Parsing receipts
 

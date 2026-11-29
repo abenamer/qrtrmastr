@@ -523,6 +523,8 @@ async fn a_name_too_long_for_an_alias_from_any_parser_is_a_failed_attempt(pool: 
     // The two messages of the first run failed and wait for their mail; this run has the
     // page of the third only.
     assert_eq!((real.pending, real.not_in_this_run, real.parsed), (3, 2, 1));
+    // The two had an attempt, so they are not among the receipts that were never read.
+    assert_eq!(real.never_read, 0);
 }
 
 #[sqlx::test(migrations = false)]
@@ -756,6 +758,8 @@ async fn the_stored_text_of_older_rows_is_emptied_and_the_orders_stay(pool: PgPo
         (2, 0),
         "{waiting:?}"
     );
+    // No parser has read the two, so the report names them: their mail must be read.
+    assert_eq!(waiting.never_read, 2);
     assert_eq!(
         count(&pool, "select count(*) from parse_attempts").await,
         attempts
@@ -1962,6 +1966,22 @@ async fn a_seamless_receipt_becomes_an_order_with_its_dishes_and_is_parsed_again
         .expect("import");
     assert_eq!(report.inserted, 3);
     let meals = ParseMeals::new(store.clone(), MealParsers);
+    // Before the first attempt, a run without the mail: the three receipts were never read,
+    // and nothing is written for them.
+    let before = meals
+        .run(Platform::Seamless, &ReceivedPages::default())
+        .await
+        .expect("meals before");
+    assert_eq!(
+        (
+            before.pending,
+            before.not_in_this_run,
+            before.never_read,
+            before.attempts()
+        ),
+        (3, 3, 3, 0)
+    );
+    assert_eq!(count(&pool, "select count(*) from parse_attempts").await, 0);
     let first = meals
         .run(Platform::Seamless, &report.pages)
         .await
@@ -2099,6 +2119,10 @@ async fn a_seamless_receipt_becomes_an_order_with_its_dishes_and_is_parsed_again
         .run(Platform::Seamless, &ReceivedPages::default())
         .await
         .expect("meals without pages");
-    assert_eq!((none.pending, none.not_in_this_run), (2, 2));
+    // The two had an attempt: they wait, and they are not among the receipts never read.
+    assert_eq!(
+        (none.pending, none.not_in_this_run, none.never_read),
+        (2, 2, 0)
+    );
     assert_eq!(count(&pool, "select count(*) from parse_attempts").await, 5);
 }

@@ -61,12 +61,26 @@ pub struct ParseReport {
     /// read their mail, and the store holds no page. Nothing is written for them. An import
     /// that reads the mail again gives them a new attempt.
     pub not_in_this_run: usize,
+    /// How many of them no parser has read yet: the state is `fetched`. To import their mail
+    /// gives them their first attempt. The others had an attempt, and a new one changes
+    /// their order only when the parser has changed.
+    pub never_read: usize,
     /// Each row of the receipts of this run that no parser rule read, as its shape. No text
     /// of a row is in it.
     pub unread_rows: Vec<UnreadRow>,
     /// The anomalies of all the receipts counted in `parsed` and `partial`: the rows that no
     /// parser rule classified and the mismatches of the reconciliation.
     pub anomalies: usize,
+}
+
+impl ParseReport {
+    /// How many receipts the run made an attempt over.
+    pub fn attempts(&self) -> usize {
+        self.parsed
+            .saturating_add(self.partial)
+            .saturating_add(self.failed)
+            .saturating_add(self.unsupported)
+    }
 }
 
 /// The second half of an import: for each stored receipt that waits, it runs the parsers,
@@ -131,6 +145,9 @@ where
                 }
                 None => {
                     count(&mut report.not_in_this_run);
+                    if message.parse_state == ParseState::Fetched {
+                        count(&mut report.never_read);
+                    }
                     continue;
                 }
             };

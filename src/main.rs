@@ -15,9 +15,9 @@ use qrtrmastr::adapters::cli::merge::{read_choices, render_merge_page};
 use qrtrmastr::adapters::cli::page::render_habit_page;
 use qrtrmastr::adapters::cli::wire::{DueReportJson, HabitReportJson, SimpleReportJson};
 use qrtrmastr::adapters::cli::{
-    Cli, Command, GmailAction, MergeAction, ask_reason, json_text, log_line_is_safe, render_added,
-    render_due, render_habit, render_import, render_meals, render_outline, render_simple,
-    render_unread_rows, terminal_lines, terminal_text,
+    Cli, Command, GmailAction, MergeAction, NOTHING_NEW, ask_reason, json_text, log_line_is_safe,
+    render_added, render_due, render_habit, render_import, render_meals, render_outline,
+    render_simple, render_unread_rows, terminal_lines, terminal_text,
 };
 use qrtrmastr::adapters::config::{ConfigError, Settings};
 use qrtrmastr::adapters::mail::PlatformMail;
@@ -121,12 +121,17 @@ async fn import_from(
         .run(Platform::Freshdirect, &import.pages)
         .await?;
     print!("{}", render_import(&import, &parse));
+    let mut nothing_new = import.inserted == 0 && parse.attempts() == 0;
     // Seamless and Grubhub have a parser (ADR 0024); the other restaurant platforms have
     // none yet, and their receipts wait.
     let meals = ParseMeals::new(store, MealParsers);
     for platform in [Platform::Seamless, Platform::Grubhub] {
         let report = meals.run(platform, &import.pages).await?;
         print!("{}", render_meals(platform, &report));
+        nothing_new = nothing_new && report.attempts() == 0;
+    }
+    if nothing_new {
+        print!("{NOTHING_NEW}");
     }
     if show_unread_rows {
         print!("{}", render_unread_rows(&parse));
