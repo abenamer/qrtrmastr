@@ -12,7 +12,7 @@ async fn migrating_twice_applies_everything_once(pool: PgPool) {
 
     let first = migrate.run().await.expect("first migration run");
     assert_eq!(first.already_applied, 0);
-    assert_eq!(first.applied.len(), 7, "{:?}", first.applied);
+    assert_eq!(first.applied.len(), 8, "{:?}", first.applied);
     assert!(
         first.applied[0].ends_with("raw mail"),
         "{:?}",
@@ -21,7 +21,7 @@ async fn migrating_twice_applies_everything_once(pool: PgPool) {
 
     let second = migrate.run().await.expect("second migration run");
     assert!(second.applied.is_empty(), "{:?}", second.applied);
-    assert_eq!(second.already_applied, 7);
+    assert_eq!(second.already_applied, 8);
 }
 
 #[sqlx::test(migrations = false)]
@@ -52,6 +52,8 @@ async fn the_schema_has_the_tables_the_mvp_reads(pool: PgPool) {
             "product_preferences",
             "products",
             "raw_messages",
+            "restaurant_order_lines",
+            "restaurant_orders",
         ]
     );
 
@@ -1908,4 +1910,195 @@ async fn a_move_to_a_product_that_is_not_there_changes_nothing(pool: PgPool) {
         .await;
     assert!(matches!(result, Err(StoreError::Database { .. })));
     assert_eq!(store.alias_overviews().await.expect("aliases"), overview);
+}
+
+/// A made-up Seamless receipt in the form that the parser reads.
+fn seamless_mail(message_id: &str, restaurant: &str, dishes: &str, subtotal: &str) -> RawMail {
+    RawMail {
+        bytes: format!(
+            "From: Seamless <orders@eat.seamless.com>\r\nTo: pat.example@example.com\r\n\
+             Subject: Thanks for your {restaurant} order\r\n\
+             Date: Fri, 6 Mar 2026 19:05:00 -0500\r\nMessage-ID: <{message_id}@mail.example>\r\n\
+             Authentication-Results: mx.google.com; dkim=pass header.i=@eat.seamless.com\r\n\
+             Content-Type: text/html; charset=utf-8\r\n\r\n\
+             <html><body><div>Deliver to 123 Imaginary Street Apt 4B</div>\
+             <div>{restaurant}</div><div>Total: $30.00</div>\
+             <div>Ordered: Mar 5, 2026 7:01:02pm</div>\
+             <div>Order number: #12345678-7654321</div>\
+             <table>{dishes}<tr><td>Items subtotal</td><td>{subtotal}</td></tr>\
+             <tr><td>Tip</td><td>$2.00</td></tr></table></body></html>"
+        )
+        .into_bytes(),
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_seamless_receipt_becomes_an_order_with_its_dishes_and_is_parsed_again_when_partial(
+    pool: PgPool,
+) {
+    use qrtrmastr::adapters::receipts::seamless::MealParsers;
+    use qrtrmastr::application::meals::ParseMeals;
+
+    let store = PostgresStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let good = "<tr><td>1</td><td>Dan Dan Noodles</td><td>$14.50</td></tr>\
+                <tr><td>2</td><td>Dumplings \u{2022} Chili oil</td><td>$13.00</td></tr>";
+    let mails = Mails(vec![
+        seamless_mail("m1", "Example Noodle Bar", good, "$27.50"),
+        // The dishes of this receipt do not sum to its subtotal.
+        seamless_mail("m2", "Example Diner", good, "$30.00"),
+        // A page that the parser does not know.
+        RawMail {
+            bytes: b"From: Seamless <orders@eat.seamless.com>\r\n\
+                Subject: Thanks for your Example Cafe order\r\n\
+                Date: Fri, 6 Mar 2026 19:05:00 -0500\r\nMessage-ID: <m3@mail.example>\r\n\
+                Content-Type: text/html; charset=utf-8\r\n\r\n<p>Your order is on its way</p>"
+                .to_vec(),
+        },
+    ]);
+    let report = ImportMail::new(mails, reader(), store.clone())
+        .run()
+        .await
+        .expect("import");
+    assert_eq!(report.inserted, 3);
+    let meals = ParseMeals::new(store.clone(), MealParsers);
+    let first = meals
+        .run(Platform::Seamless, &report.pages)
+        .await
+        .expect("meals");
+    assert_eq!(
+        (
+            first.pending,
+            first.parsed,
+            first.partial,
+            first.failed,
+            first.unsupported
+        ),
+        (3, 1, 1, 0, 1)
+    );
+
+    let orders: Vec<(
+        String,
+        String,
+        jiff_sqlx::Date,
+        bool,
+        Option<String>,
+        String,
+    )> = sqlx::query_as(
+        "select platform, restaurant_name, ordered_on, reconciled, order_ref, parser_name \
+         from restaurant_orders order by restaurant_name",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("orders");
+    let orders: Vec<_> = orders
+        .into_iter()
+        .map(|(platform, name, day, reconciled, order_ref, parser)| {
+            (
+                platform,
+                name,
+                day.to_jiff().to_string(),
+                reconciled,
+                order_ref,
+                parser,
+            )
+        })
+        .collect();
+    let order_ref = Some("12345678-7654321".to_owned());
+    assert_eq!(
+        orders,
+        [
+            (
+                "seamless".to_owned(),
+                "Example Diner".to_owned(),
+                "2026-03-05".to_owned(),
+                false,
+                order_ref.clone(),
+                "seamless_receipt".to_owned()
+            ),
+            (
+                "seamless".to_owned(),
+                "Example Noodle Bar".to_owned(),
+                "2026-03-05".to_owned(),
+                true,
+                order_ref,
+                "seamless_receipt".to_owned()
+            ),
+        ]
+    );
+    let dishes: Vec<(i32, String, Option<String>, String, String)> = sqlx::query_as(
+        "select l.line_no, l.dish_name, l.detail, l.quantity::text, l.price::text \
+         from restaurant_order_lines l join restaurant_orders o on o.id = l.order_id \
+         where o.restaurant_name = 'Example Noodle Bar' order by l.line_no",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("dishes");
+    assert_eq!(
+        dishes,
+        [
+            (
+                1,
+                "Dan Dan Noodles".to_owned(),
+                None,
+                "1.000".to_owned(),
+                "14.50".to_owned()
+            ),
+            (
+                2,
+                "Dumplings".to_owned(),
+                Some("Chili oil".to_owned()),
+                "2.000".to_owned(),
+                "13.00".to_owned()
+            ),
+        ]
+    );
+    // No text of the mail is stored beside what the parser read.
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from raw_messages where subject <> '' or body_html is not null"
+        )
+        .await,
+        0
+    );
+    let states: Vec<(String,)> =
+        sqlx::query_as("select parse_state from raw_messages order by message_key")
+            .fetch_all(&pool)
+            .await
+            .expect("states");
+    let states: Vec<&str> = states.iter().map(|(state,)| state.as_str()).collect();
+    assert_eq!(states, ["parsed", "partial", "unsupported"]);
+
+    // A second run with the same mail: the parsed receipt waits no more; the two others get
+    // a new attempt, and each order is there one time.
+    let again = meals
+        .run(Platform::Seamless, &report.pages)
+        .await
+        .expect("meals again");
+    assert_eq!(
+        (
+            again.pending,
+            again.parsed,
+            again.partial,
+            again.unsupported
+        ),
+        (2, 0, 1, 1)
+    );
+    assert_eq!(
+        count(&pool, "select count(*) from restaurant_orders").await,
+        2
+    );
+    assert_eq!(
+        count(&pool, "select count(*) from restaurant_order_lines").await,
+        4
+    );
+    assert_eq!(count(&pool, "select count(*) from parse_attempts").await, 5);
+    // A run without the mail writes nothing.
+    let none = meals
+        .run(Platform::Seamless, &ReceivedPages::default())
+        .await
+        .expect("meals without pages");
+    assert_eq!((none.pending, none.not_in_this_run), (2, 2));
+    assert_eq!(count(&pool, "select count(*) from parse_attempts").await, 5);
 }

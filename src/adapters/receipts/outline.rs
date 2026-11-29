@@ -38,10 +38,22 @@ impl OutlineLine {
     }
 }
 
-/// The outline of an HTML page: at most [`LINES_MAX`] lines. A text in a table row is a cell
-/// of the line of that row; a text outside a table is a line of its block. No letter and no
-/// digit of the page is in the result, apart from the kept words of `domain::outline`.
+/// The outline of an HTML page: the lines of [`page_lines`], each cell masked. No letter and
+/// no digit of the page is in the result, apart from the kept words of `domain::outline`.
 pub fn page_outline(html: &str) -> Vec<OutlineLine> {
+    page_lines(html)
+        .iter()
+        .map(|cells| OutlineLine {
+            cells: cells.iter().map(|text| mask(text)).collect(),
+        })
+        .collect()
+}
+
+/// The text of an HTML page as lines of cells: at most [`LINES_MAX`] lines. A text in a table
+/// row is a cell of the line of that row; a text outside a table is a line of its block. The
+/// texts of one cell are joined with a space. The cells are text of the mail as it came: a
+/// parser reads them, and nothing prints or stores them as they are.
+pub fn page_lines(html: &str) -> Vec<Vec<String>> {
     let document = Html::parse_document(html);
     // Each text of the page with the row and the cell that it is in.
     let mut lines: Vec<(_, Vec<(_, String)>)> = Vec::new();
@@ -99,9 +111,7 @@ pub fn page_outline(html: &str) -> Vec<OutlineLine> {
     }
     lines
         .into_iter()
-        .map(|(_, cells)| OutlineLine {
-            cells: cells.iter().map(|(_, text)| mask(text)).collect(),
-        })
+        .map(|(_, cells)| cells.into_iter().map(|(_, text)| text).collect())
         .collect()
 }
 

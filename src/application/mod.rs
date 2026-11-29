@@ -5,6 +5,7 @@
 
 pub mod import;
 pub mod list;
+pub mod meals;
 pub mod merge;
 pub mod migrate;
 pub mod outline;

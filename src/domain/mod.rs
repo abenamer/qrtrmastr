@@ -7,6 +7,7 @@
 pub mod identity;
 pub mod ids;
 pub mod list;
+pub mod meal;
 pub mod merge;
 pub mod money;
 pub mod outline;

@@ -116,8 +116,9 @@ use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 
 use crate::application::ports::{
-    AliasOverview, AliasRequest, Catalog, GroceryStore, InsertOutcome, NewAddition, NewRawMessage,
-    ParseFinish, PendingMessage, ProductLabel, RawMessageStore, ShoppingList,
+    AliasOverview, AliasRequest, Catalog, GroceryStore, InsertOutcome, MealFinish, MealStore,
+    NewAddition, NewRawMessage, ParseFinish, PendingMessage, ProductLabel, RawMessageStore,
+    ShoppingList,
 };
 use crate::domain::ids::{AdditionId, AliasId, MessageKey, OrderNumber, ProductId, RawMessageId};
 use crate::domain::list::{Addition, ItemText};
@@ -615,6 +616,96 @@ impl ShoppingList for PostgresStore {
             .await
             .map_err(|e| database_error("drop an addition", e))?;
         Ok(done.rows_affected() == 1)
+    }
+}
+
+impl MealStore for PostgresStore {
+    async fn finish_meal_parse(&self, finish: &MealFinish<'_>) -> Result<(), StoreError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| database_error("begin", e))?;
+        let message_id = finish.message.get();
+        sqlx::query(
+            "insert into parse_attempts (raw_message_id, parser_name, parser_version, outcome, error, anomaly_count) \
+             values ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(message_id)
+        .bind(finish.attempt.parser.name)
+        .bind(finish.attempt.parser.version)
+        .bind(finish.attempt.outcome.as_str())
+        .bind(&finish.attempt.error)
+        .bind(finish.attempt.anomaly_count)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| database_error("insert parse attempt", e))?;
+
+        if let Some(order) = &finish.order {
+            let receipt = order.receipt;
+            // The order of a message is replaced: its dishes go with it.
+            sqlx::query("delete from restaurant_orders where receipt_raw_message_id = $1")
+                .bind(message_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| database_error("delete restaurant order", e))?;
+            let (order_id,): (i64,) = sqlx::query_as(
+                "insert into restaurant_orders \
+                   (receipt_raw_message_id, platform, order_ref, restaurant_name, ordered_on, subtotal, total, \
+                    reconciled, parser_name, parser_version) \
+                 values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id",
+            )
+            .bind(message_id)
+            .bind(order.platform.as_str())
+            .bind(&receipt.order_ref)
+            .bind(receipt.restaurant.as_str())
+            .bind(order.ordered_on.to_sqlx())
+            .bind(receipt.subtotal.as_decimal())
+            .bind(receipt.total.map(Money::as_decimal))
+            .bind(order.reconciled)
+            .bind(finish.attempt.parser.name)
+            .bind(finish.attempt.parser.version)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| database_error("insert restaurant order", e))?;
+            for dish in &receipt.dishes {
+                sqlx::query(
+                    "insert into restaurant_order_lines (order_id, line_no, dish_name, detail, quantity, price) \
+                     values ($1, $2, $3, $4, $5, $6)",
+                )
+                .bind(order_id)
+                .bind(i32::try_from(dish.line_no).unwrap_or(i32::MAX))
+                .bind(dish.name.as_str())
+                .bind(&dish.detail)
+                .bind(dish.quantity.as_decimal())
+                .bind(dish.price.as_decimal())
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| database_error("insert restaurant order line", e))?;
+            }
+        }
+
+        // The guarded transition (REAS-STATE-003): exactly one row, or nothing happened.
+        let result = sqlx::query(
+            "update raw_messages set parse_state = $1, version = version + 1 \
+             where id = $2 and parse_state = $3 and version = $4",
+        )
+        .bind(finish.next_state.as_str())
+        .bind(message_id)
+        .bind(finish.expected_state.as_str())
+        .bind(finish.expected_version)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| database_error("transition message", e))?;
+        if result.rows_affected() != 1 {
+            // Dropping the transaction rolls it back.
+            return Err(StoreError::Conflict {
+                message: finish.message,
+                expected: finish.expected_state,
+                version: finish.expected_version,
+            });
+        }
+        tx.commit().await.map_err(|e| database_error("commit", e))
     }
 }
 

@@ -5,6 +5,7 @@
 pub mod freshdirect_2026;
 pub mod outline;
 pub mod registry;
+pub mod seamless;
 
 use scraper::Html;
 
