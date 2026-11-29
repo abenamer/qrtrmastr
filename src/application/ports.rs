@@ -635,6 +635,17 @@ pub struct MealFinish<'a> {
     pub order: Option<MealWrite<'a>>,
 }
 
+/// What [`MealStore::finish_meal_parse`] did with the order of an attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MealWritten {
+    /// The attempt had no order.
+    NoOrder,
+    /// The order is stored, in place of an earlier order of the same message.
+    Order,
+    /// Another message has an order with the same number: no second order is stored.
+    SecondMail,
+}
+
 /// The restaurant orders.
 #[expect(
     async_fn_in_trait,
@@ -643,13 +654,17 @@ pub struct MealFinish<'a> {
 pub trait MealStore {
     /// Writes an attempt, the transition of its message and its order, all of them or none.
     ///
+    /// One order number of a platform is one order. When another message has an order with
+    /// the number of this one, the attempt and the transition are written and the order is
+    /// not: the result is [`MealWritten::SecondMail`].
+    ///
     /// # Errors
     ///
     /// - [`StoreError::Conflict`] when the state or the version of the message is not the
     ///   expected one; nothing is written then.
     /// - [`StoreError::Database`] when the connection or a statement fails; nothing is
     ///   written then.
-    async fn finish_meal_parse(&self, finish: &MealFinish<'_>) -> Result<(), StoreError>;
+    async fn finish_meal_parse(&self, finish: &MealFinish<'_>) -> Result<MealWritten, StoreError>;
 }
 
 /// What the parsers made of one body.

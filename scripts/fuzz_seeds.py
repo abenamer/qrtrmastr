@@ -170,6 +170,14 @@ def seeds() -> dict[str, bytes]:
             "<tr><td>Items subtotal</td><td>$27.50</td></tr><tr><td>Tip</td><td>$7.54</td></tr>"
             "<tr><td>Total charged</td><td>$41.47</td></tr></table></body></html>"
         ).encode("utf-8"),
+        # The mail that confirms an order names the restaurant in bold after "order from".
+        "receipt/seamless-confirmation-2020": (
+            "<html><body><table><tr><td><span><b>Hello Pat,</b></span>"
+            "<span>Your delivery order from <b>Thai Example Kitchen</b> is being prepared.</span></td></tr></table>"
+            "<div>Order placed Mar 3, 2020 6:15:00pm #12345678-1234567</div>"
+            "<table><tr><td>1</td><td>Pad Thai</td><td>$14.50</td></tr>"
+            "<tr><td>Items subtotal</td><td>$14.50</td></tr><tr><td>Tip</td><td>$3.00</td></tr></table></body></html>"
+        ).encode("utf-8"),
         # The JSON of the Gmail adapter: a page of the list, the last page, a message.
         "gmail_json/list-page": b'{"messages":[{"id":"18c2a9f0e1","threadId":"18c2a9f0e1"},{"id":"18c2a9f0e2","threadId":"t"}],"nextPageToken":"0123","resultSizeEstimate":2}',
         "gmail_json/list-last-page": b'{"resultSizeEstimate":0}',

@@ -20,6 +20,7 @@ use std::sync::LazyLock;
 
 use jiff::civil::Date;
 use regex::Regex;
+use scraper::{ElementRef, Html, Node, Selector};
 
 use super::outline::page_lines;
 use crate::application::ports::{MealAttempt, MealParsing, ParserTag};
@@ -32,7 +33,7 @@ use crate::domain::states::Platform;
 /// `restaurant_orders.parser_name` store it.
 pub const NAME: &str = "seamless_receipt";
 /// The version of the rules of this parser.
-pub const VERSION: i32 = 1;
+pub const VERSION: i32 = 2;
 
 const TAG: ParserTag = ParserTag {
     name: NAME,
@@ -62,6 +63,47 @@ fn day(text: &str) -> Option<Date> {
 fn starts_with_word(text: &str, word: &str) -> bool {
     text.get(..word.len())
         .is_some_and(|start| start.eq_ignore_ascii_case(word))
+}
+
+/// The words before the name of the restaurant in the mail that confirms an order: `Your
+/// delivery order from <b>Thai Place</b> is being prepared.`
+const BEFORE_THE_NAME: &str = "order from";
+
+/// The restaurant of a confirmation mail: the text of the first bold element that stands
+/// directly after the words `order from`. The name is found by the markup and not by the
+/// words after it, which differ between a delivery and a pickup.
+fn named_after_order_from(html: &str) -> Option<MealName> {
+    #[expect(
+        clippy::expect_used,
+        reason = "the selector is a constant of the source; an invalid one is a bug, found by the first test that uses it"
+    )]
+    let bold = Selector::parse("b, strong").expect("a selector written in the source is valid");
+    let document = Html::parse_document(html);
+    document.select(&bold).find_map(|element: ElementRef<'_>| {
+        let Node::Text(before) = element.prev_sibling()?.value() else {
+            return None;
+        };
+        let before = before.trim_end();
+        let start = before.len().checked_sub(BEFORE_THE_NAME.len())?;
+        if !before.get(start..)?.eq_ignore_ascii_case(BEFORE_THE_NAME) {
+            return None;
+        }
+        // The words stand alone: `reorder from` is not `order from`.
+        if before
+            .get(..start)?
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric)
+        {
+            return None;
+        }
+        let name: String = element.text().collect::<Vec<_>>().join(" ");
+        // A line with an amount or a day is no name, as for the line before the total.
+        if AMOUNT.is_match(&name) || DAY.is_match(&name) {
+            return None;
+        }
+        MealName::parse(&name).ok()
+    })
 }
 
 /// A dish row: a count, a name, and a cell with one amount or more.
@@ -150,8 +192,10 @@ pub fn parse_page(html: &str) -> MealAttempt {
             [only] if !AMOUNT.is_match(only) && !DAY.is_match(only) => MealName::parse(only).ok(),
             _ => None,
         });
-    let Some(restaurant) = restaurant else {
-        return failed("no restaurant name before the total");
+    // The mail that confirms an order has no such line: it names the restaurant in bold
+    // after the words `order from`.
+    let Some(restaurant) = restaurant.or_else(|| named_after_order_from(html)) else {
+        return failed("no restaurant name");
     };
     let total = total_line
         .and_then(|at| lines.get(at))
@@ -320,20 +364,71 @@ mod tests {
         };
         assert_eq!(error(&page("")), "no dish row");
         let no_total_line = page(TWO_DISHES).replace("<div>Total: $41.47</div>", "");
-        assert_eq!(error(&no_total_line), "no restaurant name before the total");
+        assert_eq!(error(&no_total_line), "no restaurant name");
         // The line before the total is a line of the order, with a day or with an amount.
         let a_day = page(TWO_DISHES).replace(
             "<div>Thai Example Kitchen</div>",
             "<div>Delivered Mar 3, 2026</div>",
         );
-        assert_eq!(error(&a_day), "no restaurant name before the total");
+        assert_eq!(error(&a_day), "no restaurant name");
         let an_amount =
             page(TWO_DISHES).replace("<div>Thai Example Kitchen</div>", "<div>Credit $5.00</div>");
-        assert_eq!(error(&an_amount), "no restaurant name before the total");
+        assert_eq!(error(&an_amount), "no restaurant name");
         // The total line is the first line of the page: no line is before it.
         let total_first = "<div>Total: $5.00</div><table><tr><td>1</td><td>Tea</td><td>$5.00</td></tr>\
             <tr><td>Items subtotal</td><td>$5.00</td></tr></table>";
-        assert_eq!(error(total_first), "no restaurant name before the total");
+        assert_eq!(error(total_first), "no restaurant name");
+    }
+
+    /// A made-up mail that confirms an order, in the form of the outlines of 2016 to 2021.
+    fn confirmation(sentence: &str) -> String {
+        format!(
+            "<html><body><table><tr><td><span><b>Hello Pat,</b></span><div>&nbsp;</div>\
+             <span>{sentence}</span></td></tr></table>\
+             <div>Order details</div>\
+             <table><tr><td>Example Card - 4242</td><td>$20.00</td></tr></table>\
+             <div>Order placed Mar 3, 2020 6:15:00pm #12345678-1234567</div>\
+             <table><tr><td>1</td><td>Pad Thai</td><td>$14.50</td></tr>\
+             <tr><td>Items subtotal</td><td>$14.50</td></tr>\
+             <tr><td>Tip</td><td>$3.00</td></tr></table></body></html>"
+        )
+    }
+
+    #[test]
+    fn a_confirmation_names_the_restaurant_in_bold_after_the_words_order_from() {
+        let delivery = "Your delivery order from <b>Thai Example Kitchen</b> is being prepared. \
+                        Your food should arrive between <b>6:45pm \u{2013} 6:55pm.</b>";
+        let receipt = parsed(&confirmation(delivery));
+        assert_eq!(receipt.restaurant.as_str(), "Thai Example Kitchen");
+        assert_eq!(receipt.ordered_on, Some(jiff::civil::date(2020, 3, 3)));
+        assert_eq!(receipt.order_ref.as_deref(), Some("12345678-1234567"));
+        assert_eq!(receipt.dishes.len(), 1);
+        assert_eq!(receipt.dishes_sum_to_subtotal(), Ok(true));
+        // A pickup, with other words after the name and more spaces before it.
+        let pickup = "Your    pickup   order from <b>Example Wings &amp; Grub</b>  is ready soon.";
+        assert_eq!(
+            parsed(&confirmation(pickup)).restaurant.as_str(),
+            "Example Wings & Grub"
+        );
+        // The controls: a bold text that is not after the words is no name, and so is a
+        // bold amount or day after them.
+        for sentence in [
+            "Your order is being prepared by <b>Thai Example Kitchen</b>.",
+            "Your order from the kitchen <b>Thai Example Kitchen</b> is here.",
+            "Your reorder from <b>Thai Example Kitchen</b> is here.",
+            "Your order from <b>$14.50</b> is here.",
+            "Your order from <b>Mar 3, 2020</b> is here.",
+            "Your order from Thai Example Kitchen is being prepared.",
+        ] {
+            assert_eq!(
+                parse_page(&confirmation(sentence)),
+                MealAttempt::Failed {
+                    parser: TAG,
+                    error: "no restaurant name".to_owned()
+                },
+                "{sentence}"
+            );
+        }
     }
 
     #[test]

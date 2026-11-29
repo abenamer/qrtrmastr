@@ -5,8 +5,8 @@
 
 use super::count;
 use super::ports::{
-    AttemptRecord, MealAttempt, MealFinish, MealParsing, MealStore, MealWrite, ParserTag,
-    PendingMessage, RawMessageStore, ReceivedPages, StoreError,
+    AttemptRecord, MealAttempt, MealFinish, MealParsing, MealStore, MealWrite, MealWritten,
+    ParserTag, PendingMessage, RawMessageStore, ReceivedPages, StoreError,
 };
 use crate::domain::states::{MessageKind, ParseOutcome, ParseState, Platform};
 
@@ -42,6 +42,10 @@ pub struct MealReport {
     pub never_read: usize,
     /// How many rows in the form of a dish were not read, over all receipts of the run.
     pub unread_rows: usize,
+    /// How many of the receipts that were read are a second mail of an order that another
+    /// message has: the platform confirms an order and then sends its receipt. No second
+    /// order is stored for them.
+    pub second_mails: usize,
 }
 
 impl MealReport {
@@ -84,11 +88,17 @@ impl<S: RawMessageStore + MealStore, P: MealParsing> ParseMeals<S, P> {
         report.pending = pending.len();
         for message in &pending {
             match message.kind {
-                MessageKind::Placed | MessageKind::Updated | MessageKind::Unknown => {
+                MessageKind::Placed | MessageKind::Updated => {
                     count(&mut report.left_for_later);
                     continue;
                 }
-                MessageKind::Receipt => {}
+                // The subject of an unsorted mail matched no rule. With its page, the
+                // parser says whether it is an order; without it, the mail is left.
+                MessageKind::Unknown if pages.get(&message.key).is_none() => {
+                    count(&mut report.left_for_later);
+                    continue;
+                }
+                MessageKind::Unknown | MessageKind::Receipt => {}
             }
             // The page of the mail, from this run; or the stored page of a row of before
             // 2026-11-24 that was never parsed.
@@ -123,24 +133,38 @@ impl<S: RawMessageStore + MealStore, P: MealParsing> ParseMeals<S, P> {
         page: Option<&str>,
         report: &mut MealReport,
     ) -> Result<(), StoreError> {
+        let unsorted = message.kind == MessageKind::Unknown;
         let Some(html) = page else {
+            if unsorted {
+                count(&mut report.left_for_later);
+                return Ok(());
+            }
             count(&mut report.failed);
             let error = Some("no HTML part".to_owned());
             return self
                 .finish(message, REFUSED, ParseOutcome::Failed, error, 0, None)
-                .await;
+                .await
+                .map(|_| ());
         };
         match self.parsers.parse(platform, html) {
+            // An unsorted mail that is no order is what most of them are: an offer, a note
+            // about a delivery. Nothing is written for it, and it stays as it is.
+            MealAttempt::Unsupported if unsorted => {
+                count(&mut report.left_for_later);
+                Ok(())
+            }
             MealAttempt::Unsupported => {
                 count(&mut report.unsupported);
                 let error = Some("no parser reads this page".to_owned());
                 self.finish(message, REFUSED, ParseOutcome::Unsupported, error, 0, None)
                     .await
+                    .map(|_| ())
             }
             MealAttempt::Failed { parser, error } => {
                 count(&mut report.failed);
                 self.finish(message, parser, ParseOutcome::Failed, Some(error), 0, None)
                     .await
+                    .map(|_| ())
             }
             MealAttempt::Parsed { parser, receipt } => {
                 let Ok(sums) = receipt.dishes_sum_to_subtotal() else {
@@ -148,7 +172,8 @@ impl<S: RawMessageStore + MealStore, P: MealParsing> ParseMeals<S, P> {
                     let error = Some("the prices of the dishes cannot be added".to_owned());
                     return self
                         .finish(message, parser, ParseOutcome::Failed, error, 0, None)
-                        .await;
+                        .await
+                        .map(|_| ());
                 };
                 report.unread_rows = report.unread_rows.saturating_add(receipt.unread_rows);
                 let outcome = if sums && receipt.unread_rows == 0 {
@@ -172,8 +197,13 @@ impl<S: RawMessageStore + MealStore, P: MealParsing> ParseMeals<S, P> {
                     ordered_on,
                     reconciled: sums,
                 };
-                self.finish(message, parser, outcome, None, anomalies, Some(order))
-                    .await
+                let written = self
+                    .finish(message, parser, outcome, None, anomalies, Some(order))
+                    .await?;
+                if written == MealWritten::SecondMail {
+                    count(&mut report.second_mails);
+                }
+                Ok(())
             }
         }
     }
@@ -186,7 +216,7 @@ impl<S: RawMessageStore + MealStore, P: MealParsing> ParseMeals<S, P> {
         error: Option<String>,
         anomaly_count: i32,
         order: Option<MealWrite<'_>>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<MealWritten, StoreError> {
         let next_state = message
             .parse_state
             .first_parse(outcome)

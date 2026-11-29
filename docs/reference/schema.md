@@ -39,7 +39,7 @@ Migrations live in `migrations/` and only add. `qm migrate` applies them; SQLx r
 | `product_aliases` | One normalized name and size pointing at a product. `home_product_id` is the product that the import made for the alias; `product_id` differs from it while the alias is merged into another item (ADR 0023). | identity; `(name_norm, size_norm)` unique | 0002, 0007 |
 | `grocery_order_lines` | One line of one order, with the quantity cell verbatim, weight, prices, flags, and the alias it matched. | identity; `(order_number, line_no)` unique | 0002 |
 | `order_line_anomalies` | A receipt row no rule classified, with its raw cells. | identity | 0002 |
-| `restaurant_orders` | One restaurant order as the receipt states it: the platform, the restaurant, the day, the subtotal of the dishes, the total, and whether the dishes sum to the subtotal (ADR 0024). | identity; `receipt_raw_message_id` unique | 0008 |
+| `restaurant_orders` | One restaurant order as the receipt states it: the platform, the restaurant, the day, the subtotal of the dishes, the total, and whether the dishes sum to the subtotal (ADR 0024). | identity; `receipt_raw_message_id` unique; `(platform, order_ref)` unique where the number is there | 0008, 0009 |
 | `restaurant_order_lines` | One dish of one restaurant order: its place, name, options, count and price. | identity; `(order_id, line_no)` unique | 0008 |
 | `product_preferences` | Per product: muted, note. | `product_id` | 0002 |
 | `list_additions` | What the user added to the next order by hand: text, reason (`AddReason`), day, and the product when the text names one. | `id` | 0005, 0006 |
