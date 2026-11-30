@@ -1,0 +1,240 @@
+//! Tests of the store in SQLite (ADR 0032). They need no database server: each test opens a
+//! database in memory or in a file of a temporary folder.
+use qrtrmastr::adapters::sqlite::SqliteStore;
+use qrtrmastr::application::migrate::Migrate;
+use qrtrmastr::domain::states::{AddReason, KeyKind, MessageKind, ParseState, Platform, SoldBy};
+
+async fn migrated() -> SqliteStore {
+    let store = SqliteStore::in_memory().await.expect("open");
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    store
+}
+
+#[tokio::test]
+async fn migrating_twice_applies_everything_once() {
+    let store = SqliteStore::in_memory().await.expect("open");
+    let first = Migrate::new(store.clone()).run().await.expect("first run");
+    assert_eq!(first.applied, ["1 schema"], "{:?}", first.applied);
+    assert_eq!(first.already_applied, 0);
+    let second = Migrate::new(store).run().await.expect("second run");
+    assert!(second.applied.is_empty());
+    assert_eq!(second.already_applied, 1);
+}
+
+#[tokio::test]
+async fn the_schema_has_the_tables_and_the_view_of_the_postgresql_store() {
+    let store = migrated().await;
+    let tables: Vec<(String,)> = sqlx::query_as(
+        "select name from sqlite_master where type = 'table' and name not like 'sqlite_%' \
+         order by name",
+    )
+    .fetch_all(store.pool())
+    .await
+    .expect("list tables");
+    let names: Vec<&str> = tables.iter().map(|(name,)| name.as_str()).collect();
+    // The same list as `the_schema_has_the_tables_the_mvp_reads` of `tests/database.rs`.
+    assert_eq!(
+        names,
+        [
+            "_sqlx_migrations",
+            "grocery_order_lines",
+            "grocery_orders",
+            "home_swaps",
+            "list_additions",
+            "order_line_anomalies",
+            "parse_attempts",
+            "product_aliases",
+            "product_preferences",
+            "products",
+            "raw_messages",
+            "restaurant_order_lines",
+            "restaurant_orders",
+            "shop_choices",
+        ]
+    );
+    let views: Vec<(String,)> =
+        sqlx::query_as("select name from sqlite_master where type = 'view'")
+            .fetch_all(store.pool())
+            .await
+            .expect("list views");
+    assert_eq!(views, [("purchases".to_owned(),)]);
+}
+
+/// Inserts a message with the given labels and says whether the store took it.
+async fn message_is_taken(
+    store: &SqliteStore,
+    key: &str,
+    platform: &str,
+    key_kind: &str,
+    kind: &str,
+    state: &str,
+) -> bool {
+    sqlx::query(
+        "insert into raw_messages (platform, message_key, key_kind, received_at, kind, \
+         dkim_pass, source_sha256, parse_state, imported_at) \
+         values (?, ?, ?, '2026-03-03T11:15:00Z', ?, 1, ?, ?, '2026-03-04T00:00:00Z')",
+    )
+    .bind(platform)
+    .bind(key)
+    .bind(key_kind)
+    .bind(kind)
+    .bind(key.as_bytes())
+    .bind(state)
+    .execute(store.pool())
+    .await
+    .is_ok()
+}
+
+#[tokio::test]
+async fn each_label_of_the_domain_is_taken_and_another_text_is_refused() {
+    let store = migrated().await;
+    let mut n = 0;
+    let mut key = || {
+        n += 1;
+        format!("k{n}")
+    };
+    for platform in Platform::ALL {
+        assert!(
+            message_is_taken(
+                &store,
+                &key(),
+                platform.as_str(),
+                "sha256",
+                "receipt",
+                "fetched"
+            )
+            .await,
+            "{platform}"
+        );
+    }
+    for key_kind in KeyKind::ALL {
+        assert!(
+            message_is_taken(
+                &store,
+                &key(),
+                "toast",
+                key_kind.as_str(),
+                "receipt",
+                "fetched"
+            )
+            .await
+        );
+    }
+    for kind in MessageKind::ALL {
+        assert!(
+            message_is_taken(&store, &key(), "toast", "sha256", kind.as_str(), "fetched").await
+        );
+    }
+    for state in ParseState::ALL {
+        assert!(
+            message_is_taken(&store, &key(), "toast", "sha256", "receipt", state.as_str()).await
+        );
+    }
+    // The control: one other text in each place is refused.
+    assert!(!message_is_taken(&store, &key(), "shop", "sha256", "receipt", "fetched").await);
+    assert!(!message_is_taken(&store, &key(), "toast", "md5", "receipt", "fetched").await);
+    assert!(!message_is_taken(&store, &key(), "toast", "sha256", "letter", "fetched").await);
+    assert!(!message_is_taken(&store, &key(), "toast", "sha256", "receipt", "lost").await);
+
+    for sold_by in SoldBy::ALL {
+        sqlx::query(
+            "insert into products (display_name, sold_by, created_at) values ('x', ?, 't')",
+        )
+        .bind(sold_by.as_str())
+        .execute(store.pool())
+        .await
+        .expect("a way of selling of the domain");
+    }
+    for reason in AddReason::ALL {
+        sqlx::query(
+            "insert into list_additions (item_text, reason, added_on, created_at) \
+             values ('milk', ?, '2026-03-03', 't')",
+        )
+        .bind(reason.as_str())
+        .execute(store.pool())
+        .await
+        .expect("a reason of the domain");
+    }
+    let refused = sqlx::query(
+        "insert into list_additions (item_text, reason, added_on, created_at) \
+         values ('milk', 'whim', '2026-03-03', 't')",
+    )
+    .execute(store.pool())
+    .await;
+    assert!(refused.is_err());
+}
+
+#[tokio::test]
+async fn a_value_of_another_type_and_a_line_without_its_order_are_refused() {
+    let store = migrated().await;
+    // A strict table: a text is no number of cents.
+    let text_for_cents = sqlx::query(
+        "insert into restaurant_order_lines (order_id, line_no, dish_name, quantity_thousandths, \
+         price_cents) values (1, 1, 'Soup', 1000, '3.50')",
+    )
+    .execute(store.pool())
+    .await;
+    assert!(text_for_cents.is_err());
+    // The foreign keys are checked: no order has the number 1.
+    let no_order = sqlx::query(
+        "insert into restaurant_order_lines (order_id, line_no, dish_name, quantity_thousandths, \
+         price_cents) values (1, 1, 'Soup', 1000, 350)",
+    )
+    .execute(store.pool())
+    .await;
+    let error = no_order.expect_err("no order").to_string();
+    assert!(error.to_lowercase().contains("foreign key"), "{error}");
+    // A truth value is 0 or 1.
+    let two = sqlx::query(
+        "insert into home_swaps (recipe_says, at_home, dietary, created_at) \
+         values ('rice', 'brown rice', 2, 't')",
+    )
+    .execute(store.pool())
+    .await;
+    assert!(two.is_err());
+    // The control: the same swap with 1 is taken.
+    sqlx::query(
+        "insert into home_swaps (recipe_says, at_home, dietary, created_at) \
+         values ('rice', 'brown rice', 1, 't')",
+    )
+    .execute(store.pool())
+    .await
+    .expect("a swap");
+}
+
+#[tokio::test]
+async fn a_file_is_made_and_keeps_its_rows_when_it_is_opened_again() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("qm.sqlite");
+    {
+        let store = SqliteStore::open(&path).await.expect("open");
+        Migrate::new(store.clone()).run().await.expect("migrations");
+        sqlx::query(
+            "insert into home_swaps (recipe_says, at_home, created_at) \
+             values ('rice', 'brown rice', 't')",
+        )
+        .execute(store.pool())
+        .await
+        .expect("a swap");
+        store.pool().close().await;
+    }
+    let again = SqliteStore::open(&path).await.expect("open again");
+    let report = Migrate::new(again.clone()).run().await.expect("migrations");
+    assert_eq!((report.applied.len(), report.already_applied), (0, 1));
+    let (swaps,): (i64,) = sqlx::query_as("select count(*) from home_swaps")
+        .fetch_one(again.pool())
+        .await
+        .expect("count");
+    assert_eq!(swaps, 1);
+
+    // A file that is no database is an error of `open` or of the first statement, not a
+    // new empty store.
+    let other = folder.path().join("notes.txt");
+    std::fs::write(&other, "this is no database, it is a note of some length").expect("write");
+    let opened = SqliteStore::open(&other).await;
+    let refused = match opened {
+        Err(_) => true,
+        Ok(store) => Migrate::new(store).run().await.is_err(),
+    };
+    assert!(refused);
+}

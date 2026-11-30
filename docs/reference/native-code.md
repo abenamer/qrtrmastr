@@ -4,7 +4,7 @@ title: Unsafe and native code in the dependencies
 description: The count of unsafe items for each package of the build, the dependencies that outside data reaches and that hold unsafe code, and what Miri cannot run in each.
 tags: [security, dependencies, native-code, unsafe]
 generated: { by: "process:claude-code", at: "2026-11-22T02:40:00Z" }
-updated: 2026-11-24
+updated: 2026-11-30
 sources:
   - id: baseline
     resource: ../../unsafe-baseline.tsv
@@ -57,7 +57,7 @@ How a package gets into the table:
 
 This is the dependency graph, not a trace of the data. It names a package when a reader can call it, also when no byte of a mail gets there. It is the larger of the two sets, on purpose.
 
-On 2026-11-21: 191 packages are on a path of outside data in the graph. The counter names 166 of them; the other 25 belong to a feature that is off and are in no build. 107 hold unsafe code in a file of the build, with 31,594 unsafe items together. The two Unicode data packages above are not among the 107.
+On 2026-11-30, after the SQLite driver was turned on ([ADR 0032](/decisions/0032-the-store-is-one-sqlite-file.md)): 191 packages are on a path of outside data in the graph. The counter names 171 of them; the other 20 belong to a feature that is off and are in no build. 110 hold unsafe code in a file of the build, with 32,583 unsafe items together. The two Unicode data packages above are not among the 107.
 
 The last column is what Miri cannot run (REAS-NATIVE-004). Miri runs Rust code. It does not run a call into a foreign function, an intrinsic of one processor, or assembly. The script looks for the text of each in the Rust files of the package, outside its tests, and counts the C and assembly files that the package carries. A mark says that the text is there. It does not say that the build uses it or that a mail reaches it. The text `extern "C"` is also in a Rust function that another language can call, and the script does not find `naked_asm!` or a name that a `use` with braces brings in. 32 packages have a mark.
 
@@ -114,6 +114,7 @@ The last column is what Miri cannot run (REAS-NATIVE-004). Miri runs Rust code. 
 | `jiff-core` | 1.0.1 | 6 | `jiff`, `jiff-sqlx` | — |
 | `lazy_static` | 1.5.1 | 8 | `tracing-subscriber` | — |
 | `libc` | 0.2.191 | 99 | `jiff-sqlx`, `rust_decimal`, `scraper`, `sqlx`, `tokio`, `ureq`, `zip` | foreign function (126 files) |
+| `libsqlite3-sys` | 0.40.0 | 6 | `jiff-sqlx`, `sqlx` | foreign function (7 files); C or assembly sources (2 files) |
 | `lock_api` | 0.4.14 | 739 | `jiff-sqlx`, `scraper`, `sqlx` | — |
 | `log` | 0.4.35 | 21 | `jiff`, `jiff-sqlx`, `scraper`, `sqlx`, `tracing`, `tracing-subscriber`, `ureq` | — |
 | `mail-parser` | 1.0.1 | 452 | `mail-parser` | processor intrinsic (2 files) |
@@ -143,6 +144,8 @@ The last column is what Miri cannot run (REAS-NATIVE-004). Miri runs Rust code. 
 | `slab` | 0.4.12 | 32 | `jiff-sqlx`, `sqlx` | — |
 | `smallvec` | 1.16.5 | 634 | `jiff-sqlx`, `scraper`, `sqlx`, `tracing-subscriber`, `ureq`, `url` | — |
 | `socket2` | 0.6.5 | 674 | `jiff-sqlx`, `sqlx`, `tokio` | — |
+| `spin` | 0.9.9 | 227 | `jiff-sqlx`, `sqlx` | — |
+| `sqlx-sqlite` | 0.9.1 | 756 | `jiff-sqlx`, `sqlx` | foreign function (5 files) |
 | `stable_deref_trait` | 1.2.1 | 25 | `jiff-sqlx`, `scraper`, `sqlx`, `ureq`, `url` | — |
 | `string_cache` | 0.11.0 | 82 | `scraper` | — |
 | `subtle` | 2.6.1 | 8 | `jiff-sqlx`, `sqlx`, `ureq` | — |
@@ -174,6 +177,7 @@ The last column is what Miri cannot run (REAS-NATIVE-004). Miri runs Rust code. 
 ## What was reviewed, and what was not
 
 * No unsafe code of a dependency was reviewed. REAS-SEC-001 asks for a review with `cargo vet` or a recorded manual review before the first release that uses the dependency. The project has published no release. The list above is what such a review starts from.
-* REAS-NATIVE-004 asks that a path that Miri cannot run is covered by a build with a sanitizer. `cargo fuzz` builds the six fuzz targets with the address sanitizer, so the Rust code of the libraries that the readers call runs under it in each fuzz run, on x86_64 Linux ([ADR 0017](/decisions/0017-fuzz-targets-with-cargo-fuzz-and-a-budget-for-each-stage.md)). No record says which of the 32 packages with a mark a target reaches. No target opens a connection, so none reaches `ring`.
-* `ring` is the one package of the table that carries C and assembly sources. Each byte from the Gmail API passes it, and the database connection when it uses TLS.
+* REAS-NATIVE-004 asks that a path that Miri cannot run is covered by a build with a sanitizer. `cargo fuzz` builds the six fuzz targets with the address sanitizer, so the Rust code of the libraries that the readers call runs under it in each fuzz run, on x86_64 Linux ([ADR 0017](/decisions/0017-fuzz-targets-with-cargo-fuzz-and-a-budget-for-each-stage.md)). No record says which of the 34 packages with a mark a target reaches. No target opens a connection, so none reaches `ring`.
+* `libsqlite3-sys` carries the C source of SQLite, which its build script compiles; the count of the table is of its Rust files only, and the C source is not counted and not reviewed. Each row that the SQLite store holds passes it. The store is not the store of a command yet (ADR 0032).
+* `ring` and `libsqlite3-sys` are the two packages of the table that carry C or assembly sources. Each byte from the Gmail API passes it, and the database connection when it uses TLS.
 * The [self-audit](/self-audit.md) holds these as gaps.

@@ -148,7 +148,7 @@ The checks below ran on the scaffold worktree and on milestone 1 before their co
 | `qm migrate`, run twice | First run applied `1 raw mail` and `2 grocery`; second run applied nothing and reported 2 already applied. |
 | `cargo sqlx prepare --check -- --all-targets` | Passed locally; the scaffold has no checked query yet, so no `.sqlx/` directory exists. |
 | `cargo deny check` | Passed locally: advisories, bans, licenses, sources. |
-| `cargo audit --file Cargo.lock` | Passed locally with RUSTSEC-2026-0459 ignored; `.cargo/audit.toml` states the reason, and `cargo tree -i libsqlite3-sys -e normal,build` printed nothing. |
+| `cargo audit --file Cargo.lock` | Passed locally on 2026-11-30 with no advisory ignored. `libsqlite3-sys` is compiled since that day, at 0.40.0, which RUSTSEC-2026-0459 does not affect ([ADR 0032](/decisions/0032-the-store-is-one-sqlite-file.md)). |
 | `python3 scripts/check_docs.py` | Passed locally: OKF metadata, unique rule IDs, internal links. |
 | `python3 -m unittest discover -s tests/docs -t .` | Passed locally, 6 tests. |
 | `scripts/pii_canary.sh` | Passed locally over the staged files, shape mode, after the fail-closed rewrite; milestone 1 narrowed the exclusions to fictional shapes and a probe with a real-looking number still fails it. |
