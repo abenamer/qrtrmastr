@@ -15,11 +15,11 @@ use qrtrmastr::adapters::cli::merge::{read_choices, render_merge_page};
 use qrtrmastr::adapters::cli::page::{render_eaten_page, render_habit_page};
 use qrtrmastr::adapters::cli::wire::{DueReportJson, HabitReportJson, SimpleReportJson};
 use qrtrmastr::adapters::cli::{
-    Cli, Command, GmailAction, MergeAction, NOTHING_NEW, ShopAnswer, ask_reason, ask_shop,
-    json_text, log_line_is_safe, render_added, render_due, render_eaten, render_habit,
+    Cli, Command, GmailAction, MergeAction, NOTHING_NEW, ShopAnswer, SwapAction, ask_reason,
+    ask_shop, json_text, log_line_is_safe, render_added, render_due, render_eaten, render_habit,
     render_import, render_meals, render_outline, render_recipe, render_recipes,
-    render_shop_changed, render_shops, render_simple, render_unread_rows, terminal_lines,
-    terminal_text,
+    render_shop_changed, render_shops, render_simple, render_swaps, render_unread_rows,
+    terminal_lines, terminal_text,
 };
 use qrtrmastr::adapters::config::{ConfigError, Settings};
 use qrtrmastr::adapters::mail::PlatformMail;
@@ -38,13 +38,14 @@ use qrtrmastr::application::merge::MergeProducts;
 use qrtrmastr::application::migrate::Migrate;
 use qrtrmastr::application::outline::{OutlineMail, PageLine};
 use qrtrmastr::application::parse::ParsePending;
-use qrtrmastr::application::ports::{MailSource, RawMessageStore, ShopChoices};
+use qrtrmastr::application::ports::{HomeSwaps, MailSource, RawMessageStore, ShopChoices};
 use qrtrmastr::application::recommend::{Due, DueOptions, HabitOptions};
 use qrtrmastr::domain::ids::AdditionId;
 use qrtrmastr::domain::list::ItemText;
 use qrtrmastr::domain::meal::MealName;
 use qrtrmastr::domain::recommend::days_between;
 use qrtrmastr::domain::states::Platform;
+use qrtrmastr::domain::swap::Swap;
 
 fn main() -> ExitCode {
     // html5ever warns once per misplaced node in a mail's tables ("foster parenting not
@@ -406,7 +407,33 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let Some(recipe) = book.named(&name) else {
                 anyhow::bail!("no recipe for that name; `qm recipe` lists the recipes");
             };
-            print!("{}", render_recipe(recipe));
+            // The swaps of the user are read on top of the recipe.
+            let swaps = connect(&settings).await?.swaps().await?;
+            print!("{}", render_recipe(recipe, &swaps));
+            Ok(())
+        }
+        Command::Swap { action } => {
+            let store = connect(&settings).await?;
+            match action {
+                None => {}
+                Some(SwapAction::Add {
+                    says,
+                    at_home,
+                    dietary,
+                }) => {
+                    let swap = Swap::new(&says, &at_home, dietary)?;
+                    let new = store.put_swap(&swap).await?;
+                    println!("{}", if new { "added" } else { "changed" });
+                }
+                Some(SwapAction::Remove { says }) => {
+                    if !store.remove_swap(&says).await? {
+                        anyhow::bail!("no swap for these words; `qm swap` lists your swaps");
+                    }
+                    println!("removed");
+                }
+            }
+            let book = recipes::built_in()?;
+            print!("{}", render_swaps(&store.swaps().await?, &book));
             Ok(())
         }
         Command::Shops {

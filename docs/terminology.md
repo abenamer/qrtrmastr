@@ -4,7 +4,7 @@ title: Project terminology
 description: Project-specific technical terms used in this bundle and in the code.
 tags: [terminology, ste]
 generated: { by: "process:claude-code", at: "2026-11-13T18:00:00Z" }
-updated: 2026-11-29
+updated: 2026-11-30
 sources:
   - id: reas-terms
     resource: https://github.com/abenamer/reas/blob/main/standard/terminology.md
@@ -31,6 +31,7 @@ These are project-specific technical terms. They are not a reproduction of the A
 | Gap rule | `qm due --gap`: an item is overdue when more days than its usual gap have passed since its last purchase, and due soon when the next order would pass the gap. |
 | Habit rule | The default rule of `qm due`: products ranked by how many of the latest 20 orders hold them, then of the latest 50. |
 | Home (of an alias) | The product that the import made for an alias, in `product_aliases.home_product_id`. An alias that is not merged points at its home. |
+| Home swap | What the household uses at home in place of an ingredient of a recipe, said in plain words: `rice` to `brown rice`. It applies to each recipe and changes none. Stored in `home_swaps` ([ADR 0029](/decisions/0029-home-swaps-in-plain-words.md)). |
 | Kind (message) | Which of a platform's mails a message is: `placed`, `updated`, `receipt`, or `unknown`. Classified from the subject; `unknown` is stored, never skipped. |
 | Local fixture | Until 2026-11-27: a real receipt, redacted and written to `tests/fixtures/local/`, which git ignores. No command writes one now. |
 | Merge | To say that two or more aliases are one item to the user: each then points at one product. Done on the page of `qm merge page` and applied by `qm merge apply`. Two sizes are never merged ([ADR 0023](/decisions/0023-merge-receipt-names-on-a-page.md)). |

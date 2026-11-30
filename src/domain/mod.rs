@@ -18,3 +18,4 @@ pub mod receipt;
 pub mod recipe;
 pub mod recommend;
 pub mod states;
+pub mod swap;

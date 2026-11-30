@@ -24,6 +24,7 @@ use crate::domain::recommend::Purchase;
 use crate::domain::states::{
     AddReason, MessageKind, ParseOutcome, ParseState, Platform, SenderCheck, SoldBy,
 };
+use crate::domain::swap::Swap;
 
 /// A failure inside a store adapter, with the adapter's error kept as the source.
 #[derive(Debug, Error)]
@@ -634,6 +635,34 @@ pub struct MealFinish<'a> {
     /// The order that the attempt made. It replaces a stored order of the same message.
     /// `None` when the attempt made no order; no order row changes then.
     pub order: Option<MealWrite<'a>>,
+}
+
+/// The home swaps of the user.
+#[expect(
+    async_fn_in_trait,
+    reason = "a native async fn in a port (REAS-ARCH-006); each use case runs on the task of the composition root, so no caller needs the future to be Send"
+)]
+pub trait HomeSwaps {
+    /// The swaps, in the order in which the user made them.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored swap is not a value that the domain accepts.
+    async fn swaps(&self) -> Result<Vec<Swap>, StoreError>;
+    /// Stores a swap. A swap for the same words of a recipe takes the place of the one
+    /// before; `true` when the store had none for these words.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] when the connection or the statement fails.
+    async fn put_swap(&self, swap: &Swap) -> Result<bool, StoreError>;
+    /// Removes the swap for these words of a recipe; `false` when there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] when the connection or the statement fails.
+    async fn remove_swap(&self, says: &str) -> Result<bool, StoreError>;
 }
 
 /// What the user said about a shop.
