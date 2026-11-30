@@ -22,7 +22,7 @@ sources:
 
 # Import
 
-`qm import` has two halves. The first reads the export and stores each message of a platform once: FreshDirect and six restaurant platforms ([ADR 0007](/decisions/0007-restaurant-mail-is-stored-at-import-and-parsed-later.md)). The second parses every stored FreshDirect receipt that waits, and then every Seamless and Grubhub receipt that waits ([ADR 0024](/decisions/0024-the-dishes-of-a-seamless-receipt.md)). No parser reads the mail of the four other restaurant platforms yet.
+`qm import` has two halves. The first reads the export and stores each message of a platform once: FreshDirect and six restaurant platforms ([ADR 0007](/decisions/0007-restaurant-mail-is-stored-at-import-and-parsed-later.md)). The second parses every stored FreshDirect receipt that waits, and then every receipt of Seamless, Grubhub and Toast that waits ([ADR 0024](/decisions/0024-the-dishes-of-a-seamless-receipt.md), [ADR 0025](/decisions/0025-toast-receipts-and-what-square-and-clover-hold.md)). No parser reads the mail of Square, Clover and DoorDash.
 
 New mail arrives in one of two ways, and both end in the same steps. `qm import` reads a Takeout export: the way to load the history. `qm fetch` reads the Gmail API with read-only access: the way new receipts arrive ([ADR 0013](/decisions/0013-new-receipts-are-fetched-from-the-gmail-api.md)). Both hand the use case the raw bytes of a message; the sender rule, the redaction, the key and the parse do not know which source it came from, and a message that both deliver is stored once.
 

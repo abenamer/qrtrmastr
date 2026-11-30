@@ -114,7 +114,12 @@ async fn import_from(
     // The pages of the receipts stay in memory from the import to the parse run and are not
     // stored: the store keeps what a parser extracts, not the mail (ADR 0021).
     let import = ImportMail::new(source, reader, store.clone())
-        .keeping_pages_of(&[Platform::Freshdirect, Platform::Seamless, Platform::Grubhub])
+        .keeping_pages_of(&[
+            Platform::Freshdirect,
+            Platform::Seamless,
+            Platform::Grubhub,
+            Platform::Toast,
+        ])
         .keeping_unsorted_pages_of(&[Platform::Seamless, Platform::Grubhub])
         .run()
         .await?;
@@ -123,10 +128,10 @@ async fn import_from(
         .await?;
     print!("{}", render_import(&import, &parse));
     let mut nothing_new = import.inserted == 0 && parse.attempts() == 0;
-    // Seamless and Grubhub have a parser (ADR 0024); the other restaurant platforms have
-    // none yet, and their receipts wait.
+    // Seamless and Grubhub have a parser (ADR 0024), and Toast has one (ADR 0025); the
+    // receipts of the other restaurant platforms wait.
     let meals = ParseMeals::new(store, MealParsers);
-    for platform in [Platform::Seamless, Platform::Grubhub] {
+    for platform in [Platform::Seamless, Platform::Grubhub, Platform::Toast] {
         let report = meals.run(platform, &import.pages).await?;
         print!("{}", render_meals(platform, &report));
         nothing_new = nothing_new && report.attempts() == 0;

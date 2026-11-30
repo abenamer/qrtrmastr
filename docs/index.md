@@ -64,6 +64,7 @@ This project follows the [REAS engineering standard](https://github.com/abenamer
 * [ADR 0022](decisions/0022-three-more-rows-of-a-freshdirect-receipt.md) - Version 3 of the FreshDirect parser reads a quantity with a unit, a substitution and a free item.
 * [ADR 0023](decisions/0023-merge-receipt-names-on-a-page.md) - The user says on a page which receipt names are one item; two sizes are never merged.
 * [ADR 0024](decisions/0024-the-dishes-of-a-seamless-receipt.md) - A Seamless or Grubhub receipt gives a restaurant order: the restaurant, the day and each dish with its price.
+* [ADR 0025](decisions/0025-toast-receipts-and-what-square-and-clover-hold.md) - A Toast receipt gives a restaurant order; a Clover receipt names no dish; a Square receipt waits for the choice of the shops that sell food.
 
 # Log
 

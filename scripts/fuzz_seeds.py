@@ -178,6 +178,17 @@ def seeds() -> dict[str, bytes]:
             "<table><tr><td>1</td><td>Pad Thai</td><td>$14.50</td></tr>"
             "<tr><td>Items subtotal</td><td>$14.50</td></tr><tr><td>Tip</td><td>$3.00</td></tr></table></body></html>"
         ).encode("utf-8"),
+        # A made-up receipt of a restaurant that uses Toast, for the parser of that form.
+        "receipt/toast-2026": (
+            "<html><body><div>Thank you for your order.</div>"
+            "<div>Example Chicken Shack 12 Sample Ave Sampletown, NY 10001</div>"
+            "<table><tr><td>Check #12</td><td>Table 4</td></tr>"
+            "<tr><td>Ordered:</td><td>3/14/26 7:05 PM</td></tr></table>"
+            "<table><tr><td>2 Chicken Sandwich</td><td>$28.00</td></tr>"
+            "<tr><td>Extra cheese</td><td>$1.50</td></tr><tr><td>No onions</td></tr>"
+            "<tr><td>Subtotal</td><td>$29.50</td></tr><tr><td>Tax</td><td>$2.62</td></tr>"
+            "<tr><td>Total</td><td>$32.12</td></tr></table></body></html>"
+        ).encode("utf-8"),
         # The JSON of the Gmail adapter: a page of the list, the last page, a message.
         "gmail_json/list-page": b'{"messages":[{"id":"18c2a9f0e1","threadId":"18c2a9f0e1"},{"id":"18c2a9f0e2","threadId":"t"}],"nextPageToken":"0123","resultSizeEstimate":2}',
         "gmail_json/list-last-page": b'{"resultSizeEstimate":0}',

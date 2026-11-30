@@ -222,8 +222,8 @@ pub fn parse_page(html: &str) -> MealAttempt {
     }
 }
 
-/// The parsers of restaurant receipts, behind the [`MealParsing`] port. Seamless and Grubhub
-/// have one; each other platform has none yet.
+/// The parsers of restaurant receipts, behind the [`MealParsing`] port: one for Seamless and
+/// Grubhub and one for Toast. Square, Clover and DoorDash have none.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MealParsers;
 
@@ -231,11 +231,12 @@ impl MealParsing for MealParsers {
     fn parse(&self, platform: Platform, html: &str) -> MealAttempt {
         match platform {
             Platform::Seamless | Platform::Grubhub => parse_page(html),
-            Platform::Freshdirect
-            | Platform::Toast
-            | Platform::Square
-            | Platform::Clover
-            | Platform::Doordash => MealAttempt::Unsupported,
+            Platform::Toast => super::toast::parse_page(html),
+            // A Clover receipt names the shop and the total and no item. A Square receipt
+            // has items, and many shops that use Square sell no food (ADR 0025).
+            Platform::Freshdirect | Platform::Square | Platform::Clover | Platform::Doordash => {
+                MealAttempt::Unsupported
+            }
         }
     }
 }
@@ -445,7 +446,7 @@ mod tests {
     }
 
     #[test]
-    fn only_seamless_and_grubhub_have_a_parser() {
+    fn a_seamless_page_is_read_by_the_parser_of_seamless_and_grubhub_only() {
         let html = page(TWO_DISHES);
         for platform in [Platform::Seamless, Platform::Grubhub] {
             assert!(matches!(
@@ -453,13 +454,11 @@ mod tests {
                 MealAttempt::Parsed { .. }
             ));
         }
-        for platform in [
-            Platform::Freshdirect,
-            Platform::Toast,
-            Platform::Square,
-            Platform::Clover,
-            Platform::Doordash,
-        ] {
+        for platform in Platform::ALL
+            .iter()
+            .copied()
+            .filter(|p| !matches!(p, Platform::Seamless | Platform::Grubhub))
+        {
             assert_eq!(MealParsers.parse(platform, &html), MealAttempt::Unsupported);
         }
     }
