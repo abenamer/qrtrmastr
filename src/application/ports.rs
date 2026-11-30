@@ -12,6 +12,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use thiserror::Error;
 
+use crate::domain::eaten::DishLine;
 use crate::domain::identity::Normalized;
 pub use crate::domain::ids::AliasId;
 use crate::domain::ids::{AdditionId, MessageKey, ProductId, RawMessageId};
@@ -738,6 +739,14 @@ pub trait MealStore {
     /// - [`StoreError::Database`] when the connection or a statement fails; nothing is
     ///   written then.
     async fn finish_meal_parse(&self, finish: &MealFinish<'_>) -> Result<MealWritten, StoreError>;
+    /// Every dish line of every restaurant order, in no promised order.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when the quantity or the price of a line is not a value
+    ///   that the domain accepts.
+    async fn dish_lines(&self) -> Result<Vec<DishLine>, StoreError>;
 }
 
 /// What the parsers made of one body.

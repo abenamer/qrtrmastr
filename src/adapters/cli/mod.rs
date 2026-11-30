@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use jiff::civil::Date;
 
+use crate::application::eaten::EatenReport;
 use crate::application::import::ImportReport;
 use crate::application::list::Added;
 use crate::application::meals::MealReport;
@@ -17,6 +18,7 @@ use crate::application::outline::OutlineReport;
 use crate::application::parse::ParseReport;
 use crate::application::ports::{KnownShops, ShopChanged};
 use crate::application::recommend::{DueReport, HabitReport, SimpleReport};
+use crate::domain::eaten::{Eaten, OptionCount};
 use crate::domain::meal::MealName;
 use crate::domain::recommend::Status;
 use crate::domain::states::{AddReason, MessageKind, Platform};
@@ -171,6 +173,21 @@ pub enum Command {
         /// Do it. Without this flag the command counts the rows and changes nothing.
         #[arg(long)]
         yes: bool,
+    },
+    /// The dishes that you order most from restaurants, each with the options that it
+    /// usually has: a "Margherita Pizza" that you order large with pepperoni each time is
+    /// listed so. Drinks are left out unless you ask for them.
+    Eaten {
+        /// How many dishes to list.
+        #[arg(long, default_value_t = 25, value_name = "N")]
+        top: usize,
+        /// List the drinks too.
+        #[arg(long)]
+        drinks: bool,
+        /// Print a web page instead of a table: `qm eaten --html > ~/what-we-eat.html`, then
+        /// open the file in a browser.
+        #[arg(long)]
+        html: bool,
     },
     /// Say which shops of Square sell food. Square is the payment system of shops of every
     /// kind, and `qm` stores the receipts of the shops that you name as food and of no
@@ -694,6 +711,66 @@ pub fn ask_shop(
     }
 }
 
+/// The options of a dish as one text: `usually Large, Pepperoni; sometimes Sausage`. Empty
+/// when the dish has no option on a fifth of its orders or more. An option is text of a
+/// receipt and is not encoded here: the caller encodes the text for its sink.
+pub fn usual_options(dish: &Eaten) -> String {
+    let names = |options: &[OptionCount]| {
+        options
+            .iter()
+            .map(|option| option.text.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut parts = Vec::new();
+    if !dish.usually.is_empty() {
+        parts.push(format!("usually {}", names(&dish.usually)));
+    }
+    if !dish.sometimes.is_empty() {
+        parts.push(format!("sometimes {}", names(&dish.sometimes)));
+    }
+    parts.join("; ")
+}
+
+/// What `qm eaten` prints: one line for each dish with its orders, its restaurants, the
+/// median price of one and the day of the last order, and below it the options that it
+/// usually has. A name and an option are text of a receipt and go through [`terminal_text`].
+pub fn render_eaten(report: &EatenReport) -> String {
+    let mut out = format!(
+        "{} dishes in your restaurant orders, {} of them on five orders or more\n",
+        report.all_dishes, report.on_five_orders_or_more
+    );
+    if report.dishes.is_empty() {
+        out.push_str("no dish to list\n");
+        return out;
+    }
+    out.push_str(&format!(
+        "{:<44} {:>6} {:>6} {:>9}  {:<10}\n",
+        "dish", "orders", "places", "price", "last"
+    ));
+    for dish in &report.dishes {
+        let name: String = terminal_text(&dish.name).chars().take(44).collect();
+        let price = dish
+            .price_of_one
+            .map_or_else(String::new, |price| format!("${}", price.as_decimal()));
+        out.push_str(&format!(
+            "{name:<44} {:>6} {:>6} {price:>9}  {}\n",
+            dish.orders, dish.places, dish.last
+        ));
+        let usual = usual_options(dish);
+        if !usual.is_empty() {
+            out.push_str(&format!("    {}\n", terminal_text(&usual)));
+        }
+    }
+    if report.drinks_left_out > 0 {
+        out.push_str(&format!(
+            "{} drinks are left out; --drinks lists them\n",
+            report.drinks_left_out
+        ));
+    }
+    out
+}
+
 /// The line of `qm shops --food NAME` and `qm shops --not-food NAME` for one name: what was
 /// stored, and for a name that the store did not know, that nothing of a shop was removed.
 /// A name with another spelling than the one of the receipts is another shop to the store.
@@ -1086,6 +1163,75 @@ mod tests {
             shown.starts_with("Example\\u{1b}[2J Bakery: does it sell food?"),
             "{shown}"
         );
+    }
+
+    fn pizza() -> Eaten {
+        use crate::domain::eaten::OptionKind;
+        use crate::domain::money::Money;
+        let option = |text: &str, kind, orders| OptionCount {
+            text: text.to_owned(),
+            kind,
+            orders,
+        };
+        Eaten {
+            name: "Margherita\u{1b}[2J Pizza".to_owned(),
+            orders: 53,
+            times: rust_decimal::Decimal::from(55),
+            places: 4,
+            last: jiff::civil::date(2026, 10, 3),
+            price_of_one: Some(Money::parse("30.97").unwrap()),
+            usually: vec![
+                option("Pepperoni", OptionKind::Choice, 50),
+                option("Large", OptionKind::Size, 38),
+            ],
+            sometimes: vec![option("Sausage", OptionKind::Choice, 14)],
+            drink: false,
+        }
+    }
+
+    #[test]
+    fn the_table_of_the_dishes_gives_each_dish_with_its_usual_options() {
+        let plain = Eaten {
+            name: "Miso Soup".to_owned(),
+            usually: Vec::new(),
+            sometimes: Vec::new(),
+            price_of_one: None,
+            ..pizza()
+        };
+        let report = EatenReport {
+            dishes: vec![pizza(), plain],
+            all_dishes: 776,
+            drinks_left_out: 12,
+            on_five_orders_or_more: 82,
+        };
+        let text = render_eaten(&report);
+        assert_eq!(
+            usual_options(&pizza()),
+            "usually Pepperoni, Large; sometimes Sausage"
+        );
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[0],
+            "776 dishes in your restaurant orders, 82 of them on five orders or more"
+        );
+        // The name of a dish is text of a receipt: a control character is shown as text.
+        assert!(lines[2].starts_with("Margherita\\u{1b}[2J Pizza"), "{text}");
+        assert!(
+            lines[2].ends_with("    53      4    $30.97  2026-10-03"),
+            "{text}"
+        );
+        assert_eq!(lines[3], "    usually Pepperoni, Large; sometimes Sausage");
+        // A dish without options has no second line, and one without a price has none.
+        assert!(lines[4].starts_with("Miso Soup"), "{text}");
+        assert_eq!(lines[5], "12 drinks are left out; --drinks lists them");
+        assert_eq!(lines.len(), 6);
+        let empty = EatenReport {
+            dishes: Vec::new(),
+            all_dishes: 0,
+            drinks_left_out: 0,
+            on_five_orders_or_more: 0,
+        };
+        assert!(render_eaten(&empty).ends_with("no dish to list\n"));
     }
 
     #[test]

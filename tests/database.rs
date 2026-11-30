@@ -2443,3 +2443,87 @@ async fn a_square_receipt_is_stored_only_for_a_shop_that_the_user_named_as_food(
         0
     );
 }
+
+#[sqlx::test(migrations = false)]
+async fn the_dishes_of_the_stored_orders_are_counted_with_their_options(pool: PgPool) {
+    use qrtrmastr::adapters::receipts::seamless::MealParsers;
+    use qrtrmastr::application::eaten::{EatenOptions, WhatWeEat};
+    use qrtrmastr::application::meals::ParseMeals;
+
+    let store = PostgresStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let pizza = |options: &str| {
+        format!(
+            "<tr><td>1</td><td>12. Margherita Pizza \u{2022} {options}</td><td>$27.50</td></tr>"
+        )
+    };
+    let soda = "<tr><td>2</td><td>Canned Soda</td><td>$3.00</td></tr>";
+    let mails = Mails(vec![
+        seamless_mail(
+            "e1",
+            "Example Pizzeria",
+            &pizza("Large (+ $5.00) \u{2022} Pepperoni"),
+            "$27.50",
+        ),
+        seamless_mail(
+            "e2",
+            "Example Pizzeria",
+            &pizza("Pepperoni (Whole Pizza)"),
+            "$27.50",
+        ),
+        seamless_mail(
+            "e3",
+            "Example Diner",
+            &format!("{}{soda}", pizza("Pepperoni")),
+            "$30.50",
+        ),
+    ]);
+    let report = ImportMail::new(mails, reader(), store.clone())
+        .run()
+        .await
+        .expect("import");
+    let meals = ParseMeals::new(store.clone(), MealParsers)
+        .run(Platform::Seamless, &report.pages)
+        .await
+        .expect("meals");
+    assert_eq!(meals.parsed, 3, "{meals:?}");
+
+    let eaten = WhatWeEat::new(store.clone())
+        .report(EatenOptions {
+            top: 10,
+            drinks: false,
+        })
+        .await
+        .expect("report");
+    // Two dishes in the store; the soda is a drink and is left out.
+    assert_eq!(
+        (eaten.all_dishes, eaten.drinks_left_out, eaten.dishes.len()),
+        (2, 1, 1)
+    );
+    let dish = &eaten.dishes[0];
+    assert_eq!(dish.name, "Margherita Pizza");
+    assert_eq!((dish.orders, dish.places), (3, 2));
+    let usually: Vec<&str> = dish.usually.iter().map(|o| o.text.as_str()).collect();
+    assert_eq!(usually, ["Pepperoni"]);
+    let sometimes: Vec<&str> = dish.sometimes.iter().map(|o| o.text.as_str()).collect();
+    assert_eq!(sometimes, ["Large"]);
+    assert_eq!(
+        dish.price_of_one.map(|p| p.as_decimal().to_string()),
+        Some("27.50".to_owned())
+    );
+    // With the drinks, the soda is listed, and one of it is half the price of the line.
+    let with_drinks = WhatWeEat::new(store)
+        .report(EatenOptions {
+            top: 10,
+            drinks: true,
+        })
+        .await
+        .expect("report with drinks");
+    assert_eq!(with_drinks.dishes.len(), 2);
+    let soda = &with_drinks.dishes[1];
+    assert!(soda.drink);
+    assert_eq!(
+        soda.price_of_one.map(|p| p.as_decimal().to_string()),
+        Some("1.50".to_owned())
+    );
+}
