@@ -2,9 +2,10 @@
 //! is a file the user opens; nothing serves it. Every text that came from a receipt or from
 //! the user is escaped, and the page loads nothing from the network.
 
+use crate::application::eaten::EatenReport;
 use crate::application::recommend::{HabitReport, HabitRow};
 
-use super::label_text;
+use super::{label_text, usual_options};
 
 /// A text as HTML character data or a quoted attribute value.
 fn escape(text: &str) -> String {
@@ -192,6 +193,72 @@ pub fn render_habit_page(report: &HabitReport) -> String {
     );
     out.push_str(SCRIPT);
     out.push_str("</script>\n</body>\n</html>\n");
+    out
+}
+
+/// `qm eaten --html`: the dishes that are ordered most as one self-contained web page. Each
+/// text that came from a receipt is escaped, and the page loads nothing from the network.
+pub fn render_eaten_page(report: &EatenReport) -> String {
+    let mut out = String::from(
+        "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+         <meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; \
+         style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">\n\
+         <meta name=\"referrer\" content=\"no-referrer\">\n<title>What we eat</title>\n<style>",
+    );
+    out.push_str(STYLE);
+    out.push_str(
+        ".dish { display:grid; grid-template-columns:minmax(0,1fr) 64px 64px 84px 104px; gap:10px; \
+         align-items:baseline; padding:10px 4px; }\n\
+         .num { text-align:right; font-variant-numeric:tabular-nums; color:var(--soft); }\n\
+         .head { font-size:.78rem; text-transform:uppercase; letter-spacing:.05em; color:var(--soft); }\n",
+    );
+    out.push_str("</style>\n</head>\n<body>\n<main>\n<h1>What we eat</h1>\n");
+    out.push_str(&format!(
+        "<p class=\"sub\">{} dishes in your restaurant orders, {} of them on five orders or more. \
+         Run <code>qm eaten --html</code> again for a new page.</p>\n",
+        report.all_dishes, report.on_five_orders_or_more
+    ));
+    out.push_str("<section>\n<h2>Ordered most</h2>\n<p class=\"why\">Each dish with the options that it usually has.</p>\n");
+    if report.dishes.is_empty() {
+        out.push_str("<p class=\"none\">none</p>\n");
+    } else {
+        out.push_str(
+            "<ul>\n<li class=\"dish head\"><span>Dish</span><span class=\"num\">Orders</span>\
+             <span class=\"num\">Places</span><span class=\"num\">Price</span>\
+             <span class=\"num\">Last</span></li>\n",
+        );
+        for dish in &report.dishes {
+            let usual = usual_options(dish);
+            let meta = if usual.is_empty() {
+                String::new()
+            } else {
+                format!("<div class=\"meta\">{}</div>", escape(&usual))
+            };
+            let price = dish
+                .price_of_one
+                .map_or_else(String::new, |price| format!("${}", price.as_decimal()));
+            out.push_str(&format!(
+                "<li class=\"dish\"><span><span class=\"name\">{}</span>{meta}</span>\
+                 <span class=\"num\">{}</span><span class=\"num\">{}</span>\
+                 <span class=\"num\">{}</span><span class=\"num\">{}</span></li>\n",
+                escape(&dish.name),
+                dish.orders,
+                dish.places,
+                escape(&price),
+                dish.last
+            ));
+        }
+        out.push_str("</ul>\n");
+    }
+    out.push_str("</section>\n");
+    if report.drinks_left_out > 0 {
+        out.push_str(&format!(
+            "<p class=\"sub\">{} drinks are left out; <code>qm eaten --drinks</code> lists them.</p>\n",
+            report.drinks_left_out
+        ));
+    }
+    out.push_str("</main>\n</body>\n</html>\n");
     out
 }
 
@@ -385,5 +452,42 @@ mod tests {
         let page = render_habit_page(&empty);
         assert_eq!(page.matches("<p class=\"none\">none</p>").count(), 4);
         assert!(!page.contains("<h2>Stocked</h2>"));
+    }
+
+    #[test]
+    fn the_page_of_the_dishes_escapes_each_text_of_a_receipt_and_runs_no_script() {
+        use crate::application::eaten::EatenReport;
+        use crate::domain::eaten::{Eaten, OptionCount, OptionKind};
+        let report = EatenReport {
+            dishes: vec![Eaten {
+                name: "Pizza <img src=x onerror=alert(1)> & \"more\"".to_owned(),
+                orders: 3,
+                times: rust_decimal::Decimal::from(3),
+                places: 2,
+                last: jiff::civil::date(2026, 3, 9),
+                price_of_one: None,
+                usually: vec![OptionCount {
+                    text: "</li><script>alert(2)</script>".to_owned(),
+                    kind: OptionKind::Choice,
+                    orders: 3,
+                }],
+                sometimes: Vec::new(),
+                drink: false,
+            }],
+            all_dishes: 1,
+            drinks_left_out: 4,
+            on_five_orders_or_more: 0,
+        };
+        let page = render_eaten_page(&report);
+        assert!(page.contains("Pizza &lt;img src=x onerror=alert(1)&gt; &amp; &quot;more&quot;"));
+        assert!(page.contains("usually &lt;/li&gt;&lt;script&gt;alert(2)&lt;/script&gt;"));
+        assert!(!page.contains("<img") && !page.contains("<script"));
+        // The page allows no script at all and loads nothing.
+        assert!(page.contains("default-src 'none'; style-src 'unsafe-inline'; base-uri"));
+        assert!(!page.contains("http://") && !page.contains("https://"));
+        assert!(page.contains("4 drinks are left out"));
+        // The control: the counts and the day of the dish are there.
+        assert!(page.contains("<span class=\"num\">3</span><span class=\"num\">2</span>"));
+        assert!(page.contains("2026-03-09"));
     }
 }

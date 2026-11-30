@@ -12,12 +12,12 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use qrtrmastr::adapters::cli::merge::{read_choices, render_merge_page};
-use qrtrmastr::adapters::cli::page::render_habit_page;
+use qrtrmastr::adapters::cli::page::{render_eaten_page, render_habit_page};
 use qrtrmastr::adapters::cli::wire::{DueReportJson, HabitReportJson, SimpleReportJson};
 use qrtrmastr::adapters::cli::{
     Cli, Command, GmailAction, MergeAction, NOTHING_NEW, ShopAnswer, ask_reason, ask_shop,
-    json_text, log_line_is_safe, render_added, render_due, render_habit, render_import,
-    render_meals, render_outline, render_shop_changed, render_shops, render_simple,
+    json_text, log_line_is_safe, render_added, render_due, render_eaten, render_habit,
+    render_import, render_meals, render_outline, render_shop_changed, render_shops, render_simple,
     render_unread_rows, terminal_lines, terminal_text,
 };
 use qrtrmastr::adapters::config::{ConfigError, Settings};
@@ -28,6 +28,7 @@ use qrtrmastr::adapters::postgres::PostgresStore;
 use qrtrmastr::adapters::receipts::outline::page_outline;
 use qrtrmastr::adapters::receipts::registry::Registry;
 use qrtrmastr::adapters::receipts::seamless::MealParsers;
+use qrtrmastr::application::eaten::{EatenOptions, WhatWeEat};
 use qrtrmastr::application::import::ImportMail;
 use qrtrmastr::application::list::ManageList;
 use qrtrmastr::application::meals::ParseMeals;
@@ -379,6 +380,18 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             } else {
                 anyhow::bail!("no addition has the number {id}")
             }
+        }
+        Command::Eaten { top, drinks, html } => {
+            let store = connect(&settings).await?;
+            let report = WhatWeEat::new(store)
+                .report(EatenOptions { top, drinks })
+                .await?;
+            if html {
+                print!("{}", render_eaten_page(&report));
+            } else {
+                print!("{}", render_eaten(&report));
+            }
+            Ok(())
         }
         Command::Shops {
             food,

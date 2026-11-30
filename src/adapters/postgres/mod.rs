@@ -120,6 +120,7 @@ use crate::application::ports::{
     MealStore, MealWritten, NewAddition, NewRawMessage, ParseFinish, PendingMessage, ProductLabel,
     RawMessageStore, ShopChanged, ShopChoice, ShopChoices, ShoppingList,
 };
+use crate::domain::eaten::DishLine;
 use crate::domain::ids::{AdditionId, AliasId, MessageKey, OrderNumber, ProductId, RawMessageId};
 use crate::domain::list::{Addition, ItemText};
 use crate::domain::meal::MealName;
@@ -846,6 +847,44 @@ impl MealStore for PostgresStore {
         tx.commit().await.map_err(|e| database_error("commit", e))?;
         Ok(written)
     }
+
+    async fn dish_lines(&self) -> Result<Vec<DishLine>, StoreError> {
+        let rows: Vec<DishRow> = sqlx::query_as(
+            "select o.id as order_id, o.restaurant_name, o.ordered_on, l.dish_name, l.detail, \
+                    l.quantity, l.price \
+             from restaurant_order_lines l join restaurant_orders o on o.id = l.order_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list dish lines", e))?;
+        rows.into_iter()
+            .map(|row| {
+                let id = row.order_id;
+                Ok(DishLine {
+                    order: id,
+                    restaurant: row.restaurant_name,
+                    ordered_on: row.ordered_on.to_jiff(),
+                    name: row.dish_name,
+                    detail: row.detail,
+                    quantity: Quantity::new(row.quantity)
+                        .map_err(|e| invalid_row("restaurant_order_lines", id, &e))?,
+                    price: Money::from_decimal(row.price)
+                        .map_err(|e| invalid_row("restaurant_order_lines", id, &e))?,
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct DishRow {
+    order_id: i64,
+    restaurant_name: String,
+    ordered_on: jiff_sqlx::Date,
+    dish_name: String,
+    detail: Option<String>,
+    quantity: Decimal,
+    price: Decimal,
 }
 
 impl Catalog for PostgresStore {
