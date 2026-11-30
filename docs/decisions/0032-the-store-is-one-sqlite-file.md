@@ -59,7 +59,7 @@ The maintainer then chose SQLite.
 * A person installs one program. There is no server to start, and a backup is a copy of one file.
 * `libsqlite3-sys` is compiled now, at 0.40.0. RUSTSEC-2026-0459 affects versions before 0.39.0, and `cargo audit` ignores no advisory since this change.
 * The build has C source that it did not have: SQLite. `unsafe-baseline.tsv` counts five more packages. No one reviewed the C source; it is recorded as a finding for the maintainer.
-* Until step 4 the repository has two stores and two folders of migrations. A change of the schema in that time goes into both.
+* Until step 4 the repository had two stores and two folders of migrations. Since step 4 it has one of each.
 * SQLite has one writer at a time. The program has one user and one process, and a statement waits five seconds for the writer.
 * The transition of a message with its version (REAS-STATE-003) and the transaction of a parse (REAS-DATA-002) are kept in step 2, with their tests.
 * The integration tests of the new store need no server, so each person and CI can run them.
@@ -72,6 +72,7 @@ The maintainer then chose SQLite.
 
 ## Runs
 
+* Step 4, on 2026-11-30: the PostgreSQL adapter, its eleven migrations, `tests/database.rs`, the copy and its command, the settings `DATABASE_URL` and `DB_MAX_CONNECTIONS`, the service and the volume of the Compose file, the groups `sqlx` and the server of `database` in `scripts/check.sh` and in CI, and `scripts/restore_drill.sh` are removed. `sqlx` has the SQLite driver only; `jiff-sqlx` and the PostgreSQL driver leave the build, and `unsafe-baseline.tsv` counts 230 packages where it counted 242. A new test copies a database file, writes on, and opens the copy with the rows of the time of the copy: the backup and the restore of REAS-DATA-003. The data of the maintainer was copied into the file before this step, with a backup of PostgreSQL first; the container and the volume of PostgreSQL stay on that machine until the maintainer removes them.
 * Step 3, on 2026-11-30. One test against PostgreSQL and SQLite together: a store with two grocery orders, a restaurant order, two shops, a swap, an addition and a muted product is copied, and each of 14 port operations gives the same answer over the two stores; the key of a shop that PostgreSQL made is the key that the adapter makes; a second copy is refused. The tests of `tests/cli.rs` need no server now: a command makes its file and its folder, the file is the one file of its folder after a command, and the copy needs `DATABASE_URL` while no other command reads it.
 * A trial on the data of the maintainer on 2026-11-30, in a scratch folder, read by a session: the copy of 13 tables took about 2 seconds, with the row counts of PostgreSQL (2,611 messages, 512 grocery orders with 8,057 lines, 621 restaurant orders with 1,909 lines, 1,776 products, 36 shops, 2 swaps). Eight commands (`eaten`, three forms of `due`, `swap`, `shops --list`, `basket`, `recipe`) printed the same bytes from the copy as from PostgreSQL.
 * The image of Docker did not build after step 1: `Dockerfile` and `.dockerignore` did not name `migrations-sqlite/`. No check builds the image, so the pull requests of steps 1 and 2 were green. Step 3 names the folder in both files.

@@ -22,19 +22,9 @@ use crate::domain::states::{Platform, UnknownText};
 #[derive(Debug, Error)]
 pub enum ConfigError {
     /// A variable that a command needs is not set. The value is the name of the variable:
-    /// `QM_DATABASE` when the user has no home directory to keep the database in, and
-    /// `DATABASE_URL` for the one command that reads the PostgreSQL store of before.
+    /// `QM_DATABASE`, when the user has no home directory to keep the database in.
     #[error("{0} is not set")]
     Missing(&'static str),
-    /// An environment variable that holds a count is set to something that is not a whole
-    /// number above zero; today only `DB_MAX_CONNECTIONS`.
-    #[error("{name} is not a positive whole number: {value:?}")]
-    NotAPositiveNumber {
-        /// The name of the variable.
-        name: &'static str,
-        /// The text of the variable as it was set. It is not a secret.
-        value: String,
-    },
     /// The configuration file, or a `QM_` variable that overrides a key of it, cannot be read
     /// into the sections. A file that does not exist is not this error.
     #[error("cannot read the configuration file {path}: {reason}")]
@@ -218,13 +208,6 @@ pub struct Settings {
     /// The file of the database (ADR 0032): `QM_DATABASE`, else `qm.sqlite` in the state
     /// directory. The program makes the file and its folder when they are not there.
     pub database: PathBuf,
-    /// `DATABASE_URL`: the connection URL of the PostgreSQL store of before, which only
-    /// `qm copy-from-postgres` reads. A secret: `Debug` does not print it, and only the code
-    /// that opens the connection exposes it. `None` when the variable is not set.
-    pub postgres_url: Option<SecretString>,
-    /// `DB_MAX_CONNECTIONS`: the most connections to the PostgreSQL store of before. At
-    /// least 1; 4 when the variable is not set.
-    pub db_max_connections: u32,
     /// The configuration file that was looked for: `QM_CONFIG`, else `config.toml` in the
     /// folder `qrtrmastr` of the configuration directory of the user. The file need not exist.
     pub config_path: PathBuf,
@@ -248,8 +231,6 @@ impl Settings {
     ///
     /// - [`ConfigError::Missing`] when `QM_DATABASE` is not set and the user has no state
     ///   directory to keep the database in.
-    /// - [`ConfigError::NotAPositiveNumber`] when `DB_MAX_CONNECTIONS` is set and is not a
-    ///   whole number above zero.
     /// - [`ConfigError::NoConfigDir`] when `QM_CONFIG` is not set and the user has no home
     ///   directory to find the configuration directory from.
     /// - [`ConfigError::File`] when the configuration file exists and cannot be read, is not
@@ -258,19 +239,6 @@ impl Settings {
     pub fn load() -> Result<Self, ConfigError> {
         // A missing .env is the normal case outside development; a present one is loaded.
         let _ = dotenvy::dotenv();
-        let postgres_url = std::env::var("DATABASE_URL")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .map(SecretString::from);
-        let db_max_connections = match std::env::var("DB_MAX_CONNECTIONS") {
-            Ok(value) => value.trim().parse::<u32>().ok().filter(|n| *n > 0).ok_or(
-                ConfigError::NotAPositiveNumber {
-                    name: "DB_MAX_CONNECTIONS",
-                    value,
-                },
-            )?,
-            Err(_) => 4,
-        };
         let config_path = match std::env::var_os("QM_CONFIG") {
             Some(path) => PathBuf::from(path),
             None => directories::ProjectDirs::from("", "", "qrtrmastr")
@@ -313,8 +281,6 @@ impl Settings {
         };
         Ok(Self {
             database,
-            postgres_url,
-            db_max_connections,
             config_path,
             file,
             gmail,
@@ -377,8 +343,6 @@ mod tests {
     fn settings(text: &str) -> Settings {
         Settings {
             database: PathBuf::from("/state/qm.sqlite"),
-            postgres_url: None,
-            db_max_connections: 1,
             config_path: PathBuf::from("/config/config.toml"),
             file: toml::from_str(text).expect("parses"),
             gmail: None,

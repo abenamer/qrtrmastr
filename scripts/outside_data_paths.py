@@ -54,7 +54,6 @@ READERS = {
     "ureq": "the connection to the Gmail API",
     "url": "the address that the sign-in to Google gives back",
     "sqlx": "a stored message or order",
-    "jiff-sqlx": "a stored message or order",
     "jiff": "a date of a mail",
     "rust_decimal": "an amount of a receipt",
     "sha2": "the bytes of a mail",

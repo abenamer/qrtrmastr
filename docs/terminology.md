@@ -48,7 +48,7 @@ These are project-specific technical terms. They are not a reproduction of the A
 | Redaction term | Until 2026-11-24: a text that the redactor removed before storage. The program has no redactor now ([ADR 0021](/decisions/0021-store-the-extracted-items-and-not-the-mail.md)). The local privacy canary still reads your terms from `canary-terms.txt`. |
 | Reminder | A product in at least 3 orders of the history and in none of the latest 20, shown under "remember this?". Picked by a shuffle with a seed. |
 | Restaurant order | What a parser read from the receipt of a restaurant platform: the restaurant, the day and the dishes. Stored in `restaurant_orders`. |
-| Restore drill | A run of `scripts/restore_drill.sh`: a new backup is restored into a PostgreSQL container that is thrown away, and each table is compared with the database. Its record goes into the log. |
+| Backup | A copy of the database file `qm.sqlite`, made while no command runs. To restore is to put the copy in the place of the file ([ADR 0032](/decisions/0032-the-store-is-one-sqlite-file.md)). |
 | Seed | A committed input of a fuzz target, in `fuzz/seeds/`, written by `scripts/fuzz_seeds.py` from the synthetic fixtures. A fuzz run starts from the seeds. |
 | Shop choice | What the user said about a shop of Square: it sells food, it sells none, or no answer yet. Stored in `shop_choices`; asked by `qm shops` ([ADR 0026](/decisions/0026-the-user-says-which-shops-of-square-sell-food.md)). |
 | Simple rule | `qm due --simple`: products present in at least half of all orders and absent from the most recent one. No dates. |

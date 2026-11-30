@@ -168,11 +168,6 @@ pub enum Command {
         #[arg(long, default_value_t = 3, value_name = "N")]
         top: usize,
     },
-    /// Copy the orders, the products, the shops and the swaps of the PostgreSQL database of
-    /// an earlier version into the database file of this version. Run it one time, on a new
-    /// database file; it refuses a file that holds a row. It reads `DATABASE_URL` and
-    /// changes nothing in PostgreSQL. No subject and no body of a mail is copied.
-    CopyFromPostgres,
     /// The dishes that you order most from restaurants, each with the options that it
     /// usually has: a "Margherita Pizza" that you order large with pepperoni each time is
     /// listed so. Drinks are left out unless you ask for them.
@@ -1192,11 +1187,9 @@ mod tests {
                 ..
             }
         ));
-        // The command that emptied stored mail text went with the PostgreSQL store; the
-        // one-time copy of that store takes no flag.
+        // The two commands of the PostgreSQL store went with it.
         assert!(Cli::try_parse_from(["qm", "erase-stored-mail"]).is_err());
-        let cli = Cli::try_parse_from(["qm", "copy-from-postgres"]).expect("valid");
-        assert!(matches!(cli.command, Command::CopyFromPostgres));
+        assert!(Cli::try_parse_from(["qm", "copy-from-postgres"]).is_err());
         // The command of before 2026-11-24 that wrote a stored mail to a file is gone.
         assert!(Cli::try_parse_from(["qm", "fixture", "add", "abc@mail.example"]).is_err());
         let cli = Cli::try_parse_from(["qm", "gmail", "login"]).expect("valid");

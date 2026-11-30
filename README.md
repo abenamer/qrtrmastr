@@ -25,20 +25,20 @@ If you work in this repository with Claude Code: `.claude/settings.json` comes w
 
 ## Quick start
 
-Nothing is installed on the host; the database and the command run as containers. Start the Takeout export first, since Google needs time to build it.
+Nothing is installed on the host; the command runs as a container, and the database is one file. Start the Takeout export first, since Google needs time to build it.
 
-1. `cp .env.example .env` and set `POSTGRES_PASSWORD`.
-2. `docker compose up -d` starts the database; `docker compose build qm` builds the command.
+1. `cp .env.example .env`, and `mkdir -p ~/.local/state/qrtrmastr` for the database file.
+2. `docker compose build qm` builds the command.
 3. Nothing to prepare in the database: the first command makes the database file, in your state folder (`~/.local/state/qrtrmastr`), with its schema.
 4. With the archives in place and the terms written as above: `docker compose run --rm qm import --takeout /data/takeout-data`, then `docker compose run --rm qm due`. Inside the container your exports directory is `/data` and your configuration directory is `/config`.
 
-`docker compose run --rm qm --help` repeats what the tool needs. The [command line reference](docs/reference/cli.md) lists every command. [Develop and run](docs/runbooks/develop.md) covers the toolchain and the checks. The database is in a Docker volume, and a volume is not a backup: [Back up the database and restore it](docs/runbooks/backup-and-restore.md) says how to take a backup with `scripts/restore_drill.sh` and how to prove that it restores.
+`docker compose run --rm qm --help` repeats what the tool needs. The [command line reference](docs/reference/cli.md) lists every command. [Develop and run](docs/runbooks/develop.md) covers the toolchain and the checks. The database is the file `qm.sqlite` in your state folder: [Back up the database and restore it](docs/runbooks/backup-and-restore.md) says how to copy it and how to put a copy back.
 
 ## Checks
 
     scripts/check.sh all
 
-`scripts/check.sh` is the one list of the checks: format, compile, lint, tests, the documentation build, the supply-chain scans, the documentation checker and the privacy canary. It prints each command that it runs, and its last line names what it did not run: the integration tests need `DATABASE_URL`, and the `sqlx` group runs by itself. Every pull request runs the same script in GitHub Actions; see [ADR 0002](docs/decisions/0002-pull-requests-and-the-security-review-on-every-commit.md).
+`scripts/check.sh` is the one list of the checks: format, compile, lint, tests, the documentation build, the supply-chain scans, the documentation checker and the privacy canary. It prints each command that it runs, and its last line names what it did not run. No check needs a database server. Every pull request runs the same script in GitHub Actions; see [ADR 0002](docs/decisions/0002-pull-requests-and-the-security-review-on-every-commit.md).
 
 ## License
 

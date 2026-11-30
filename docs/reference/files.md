@@ -62,8 +62,7 @@ A new file at the top of the repository, and a file in a new directory at the to
 | `tests/fixtures/synthetic/json/` | Authored | The text of `qm due --json` for five sample reports: the reference for that interface. The serializer of the commit before the wire types wrote the files. Change one only together with the wire type in `src/adapters/cli/wire.rs`, and say so in the changelog. |
 | `tests/` | Authored | The integration tests, the tests of the documentation checker, and the synthetic receipts. |
 | `examples/` | Authored | The planted lint violations. |
-| `migrations/` | Authored | A migration that is merged is not edited; a new migration adds to it. |
-| `migrations-sqlite/` | Authored | The schema of the store in SQLite ([ADR 0032](/decisions/0032-the-store-is-one-sqlite-file.md)). Its first file can change until `SqliteStore` is the store of the commands; after that, a migration that is merged is not edited. |
+| `migrations-sqlite/` | Authored | The schema of the store in SQLite ([ADR 0032](/decisions/0032-the-store-is-one-sqlite-file.md)). A migration that is merged is not edited; a new migration adds to it. |
 | `scripts/` | Authored | The checks, the privacy canary, the page script, the two scripts for the unsafe count and its paths, and the backup with its restore drill. |
 | `.claude/` | Authored | The hooks, the rules for a session and the permission settings. |
 | `.github/` | Authored | The two workflows and the Dependabot settings. |
@@ -88,6 +87,6 @@ A new file at the top of the repository, and a file in a new directory at the to
 
 * The class is a statement about the file, not a control. The checker does not know whether a class is right, or whether a derived file was edited by hand. The test of the snapshot fails on a snapshot that was edited by hand; nothing compares the vendored copy with its source. The review question of the rule is "which class is each committed file in this change, and was a derived file edited by hand?".
 * The Stop hook runs the checker for a change to a Markdown file, the checker or its tests. A new file of another kind without a row passes the hook and fails in the `docs` job.
-* `.sqlx/` does not exist yet. When the first checked query is added, `cargo sqlx prepare` writes it, and it gets a row of the class "Derived, committed".
+* `.sqlx/` does not exist: the program has no compile-time checked query.
 * A file that git ignores has no class: the local fixtures, the backups, `.env`, `target/`, and a new snapshot that a failed test leaves beside the committed one.
 * `.claude/rules/rust.md` condenses the vendored standard and also holds instructions of this project, so it is authored, not a companion.

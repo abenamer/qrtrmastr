@@ -10,9 +10,8 @@
 #   scripts/check.sh planted    each lint of Cargo.toml fires on examples/lint_canary.rs at its level
 #   scripts/check.sh toolchain  rust-toolchain.toml, rustc and (in CI) the installed toolchain agree
 #   scripts/check.sh compile    compile only; what the Stop hook runs after a change to the code
-#   scripts/check.sh database   every test target, with the integration tests; needs DATABASE_URL
-#   scripts/check.sh sqlx       migrations on the database of DATABASE_URL, and the checked-query
-#                               metadata; needs sqlx-cli. CI runs it on an empty database
+#   scripts/check.sh database   every test target, with the tests of the store in SQLite; needs no
+#                               server
 #   scripts/check.sh deny       cargo deny: advisories, bans, licenses, sources
 #   scripts/check.sh audit      cargo audit against the RustSec database
 #   scripts/check.sh docs       documentation checker and its tests
@@ -34,8 +33,7 @@
 #                               Not a part of `all`
 #   scripts/check.sh lists      the workflows and the Stop hook call this script, and the commands
 #                               that this script runs are in no line of theirs
-#   scripts/check.sh all        every group above except sqlx; database only with DATABASE_URL,
-#                               unsafe only with cargo-geiger
+#   scripts/check.sh all        every group above; unsafe only with cargo-geiger
 #
 # Each command is printed before it runs, so a report can name it. The last line of `all` names
 # what it did not run. Two jobs of CI are actions and have no command here: `secrets`
@@ -49,9 +47,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-GROUPS_IN_ORDER=(rust layers planted toolchain compile database sqlx deny audit docs privacy rules hooks targets unsafe fuzz lists all)
+GROUPS_IN_ORDER=(rust layers planted toolchain compile database deny audit docs privacy rules hooks targets unsafe fuzz lists all)
 # What the workflow of pull requests must call, the daily workflow, and the Stop hook.
-CI_GROUPS=(toolchain rust sqlx database unsafe audit docs privacy hooks lists)
+CI_GROUPS=(toolchain rust database unsafe audit docs privacy hooks lists)
 SCAN_GROUPS=(audit)
 FUZZ_GROUPS=(fuzz)
 HOOK_GROUPS=(compile docs privacy hooks lists)
@@ -100,7 +98,7 @@ APPLICATION_STD_OUTSIDE='fs|net|env|process|os'
 # that the manifest must name, for the check to count.
 DOMAIN_FLOOR=10
 APPLICATION_FLOOR=7
-DEPENDENCY_FLOOR=30
+DEPENDENCY_FLOOR=29
 # The lint levels of Cargo.toml, as Clippy reports them on the planted violations: `deny`
 # gives an error and `warn` a warning. `forbid` keeps its own word here, because a forbidden
 # lint lowered to `deny` could be expected away in the code. A lint that is added to the
@@ -135,13 +133,6 @@ run() {
   printf ' %q' "$@"
   printf '\n'
   "$@"
-}
-
-needs_database() {
-  if [ -z "${DATABASE_URL:-}" ]; then
-    echo "scripts/check.sh $1 needs DATABASE_URL; see docs/runbooks/develop.md" >&2
-    exit 2
-  fi
 }
 
 # The toolchain file is what rustup follows in the checkout. In CI, INSTALLED is the name that
@@ -378,16 +369,10 @@ planted() {
 }
 
 database() {
-  needs_database database
   # Every test target of every kind, so that a new one is not left out. The unit tests run
-  # here a second time; the integration tests run here only.
+  # here a second time; the integration tests run here only. The store is a SQLite file or a
+  # database in memory (ADR 0032), so the group needs no server.
   run cargo test --workspace --locked
-}
-
-sqlx() {
-  needs_database sqlx
-  run cargo sqlx migrate run
-  run cargo sqlx prepare --check -- --all-targets
 }
 
 deny() { run cargo deny check; }
@@ -555,6 +540,11 @@ unsafe() {
   fi
   report=$(mktemp)
   log=$(mktemp)
+  # The counter reads which files a build used from the folder of that build. A folder of a
+  # build of before, such as the one that the cache of CI brings back, names the files of a
+  # package that the lockfile no longer has; the counter then stops, or counts them. So the
+  # count starts from an empty folder each time.
+  rm -rf "${CARGO_TARGET_DIR:-target}/unsafe-count"
   printf '\n$ cargo geiger --locked --output-format Json\n'
   if ! CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/unsafe-count" cargo geiger --locked --output-format Json > "$report" 2> "$log"; then
     tail -n 20 "$log" >&2
@@ -780,13 +770,7 @@ lists() {
 
 all() {
   rust
-  if [ -n "${DATABASE_URL:-}" ]; then
-    database
-  else
-    printf '\nNOT RUN: scripts/check.sh database (DATABASE_URL is not set)\n'
-    NOT_RUN+=("database (DATABASE_URL is not set)")
-  fi
-  NOT_RUN+=("sqlx (CI runs it on an empty database)")
+  database
   deny
   audit
   docs
