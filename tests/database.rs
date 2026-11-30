@@ -12,7 +12,7 @@ async fn migrating_twice_applies_everything_once(pool: PgPool) {
 
     let first = migrate.run().await.expect("first migration run");
     assert_eq!(first.already_applied, 0);
-    assert_eq!(first.applied.len(), 9, "{:?}", first.applied);
+    assert_eq!(first.applied.len(), 10, "{:?}", first.applied);
     assert!(
         first.applied[0].ends_with("raw mail"),
         "{:?}",
@@ -21,7 +21,7 @@ async fn migrating_twice_applies_everything_once(pool: PgPool) {
 
     let second = migrate.run().await.expect("second migration run");
     assert!(second.applied.is_empty(), "{:?}", second.applied);
-    assert_eq!(second.already_applied, 9);
+    assert_eq!(second.already_applied, 10);
 }
 
 #[sqlx::test(migrations = false)]
@@ -54,6 +54,7 @@ async fn the_schema_has_the_tables_the_mvp_reads(pool: PgPool) {
             "raw_messages",
             "restaurant_order_lines",
             "restaurant_orders",
+            "shop_choices",
         ]
     );
 
@@ -868,6 +869,10 @@ fn reader() -> PlatformMail {
     PlatformMail::new(vec![
         ("service@freshdirect.com".to_owned(), Platform::Freshdirect),
         ("orders@eat.seamless.com".to_owned(), Platform::Seamless),
+        (
+            "receipts@messaging.squareup.com".to_owned(),
+            Platform::Square,
+        ),
     ])
 }
 
@@ -2228,4 +2233,213 @@ async fn an_unsorted_mail_with_an_order_is_read_and_a_second_mail_of_an_order_wr
         (1, 1, 0)
     );
     assert_eq!(count(&pool, "select count(*) from parse_attempts").await, 3);
+}
+
+/// A made-up Square receipt of a shop.
+fn square_mail(message_id: &str, shop: &str, item: &str) -> RawMail {
+    RawMail {
+        bytes: format!(
+            "From: {shop} via Square <receipts@messaging.squareup.com>\r\n\
+             Subject: Receipt from {shop}\r\n\
+             Date: Sat, 14 Mar 2026 09:06:00 -0400\r\nMessage-ID: <{message_id}@mail.example>\r\n\
+             Content-Type: text/html; charset=utf-8\r\n\r\n\
+             <html><body><div>Receipt for $8.50 at {shop} on Mar 14 2026 at 9:05 AM.</div>\
+             <table><tr><td>{item}</td><td>$5.50</td></tr>\
+             <tr><td>Tip</td><td>$3.00</td></tr><tr><td>Total</td><td>$8.50</td></tr></table>\
+             </body></html>"
+        )
+        .into_bytes(),
+    }
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_square_receipt_is_stored_only_for_a_shop_that_the_user_named_as_food(pool: PgPool) {
+    use qrtrmastr::adapters::receipts::seamless::MealParsers;
+    use qrtrmastr::application::meals::ParseMeals;
+    use qrtrmastr::application::ports::ShopChoices;
+    use qrtrmastr::domain::meal::MealName;
+
+    let store = PostgresStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let bakery = MealName::parse("Example Bakery").expect("name");
+    let clinic = MealName::parse("Example Family Clinic").expect("name");
+    let mails = Mails(vec![
+        square_mail("q1", "Example Bakery", "Latte"),
+        square_mail("q2", "Example Family Clinic", "Co Payment"),
+    ]);
+    let report = ImportMail::new(mails, reader(), store.clone())
+        .run()
+        .await
+        .expect("import");
+    assert_eq!(report.inserted, 2);
+    let meals = ParseMeals::new(store.clone(), MealParsers);
+
+    // No choice yet: nothing is stored, no attempt is written, and the two shops wait.
+    let first = meals
+        .run(Platform::Square, &report.pages)
+        .await
+        .expect("first run");
+    assert_eq!(
+        (first.pending, first.waiting_for_a_choice, first.attempts()),
+        (2, 2, 0),
+        "{first:?}"
+    );
+    assert_eq!(
+        count(&pool, "select count(*) from restaurant_orders").await,
+        0
+    );
+    assert_eq!(count(&pool, "select count(*) from parse_attempts").await, 0);
+    let known = store.known_shops(Platform::Square).await.expect("shops");
+    assert_eq!(known.waiting, [bakery.clone(), clinic.clone()]);
+    assert_eq!((known.food.len(), known.no_food), (0, 0));
+
+    // The user answers. The name of the shop without food leaves the store.
+    store
+        .choose(Platform::Square, &bakery, true)
+        .await
+        .expect("food");
+    store
+        .choose(Platform::Square, &clinic, false)
+        .await
+        .expect("no food");
+    let known = store.known_shops(Platform::Square).await.expect("shops");
+    assert_eq!(known.food, std::slice::from_ref(&bakery));
+    assert_eq!((known.waiting.len(), known.no_food), (0, 1));
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from shop_choices where name ilike '%clinic%'"
+        )
+        .await,
+        0
+    );
+    // The positive control of that count: the bakery is there by name.
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from shop_choices where name ilike '%bakery%'"
+        )
+        .await,
+        1
+    );
+
+    // The mail is read again: the bakery gives an order, the clinic gives none.
+    let second = meals
+        .run(Platform::Square, &report.pages)
+        .await
+        .expect("second run");
+    assert_eq!(
+        (
+            second.parsed,
+            second.no_food,
+            second.unsupported,
+            second.waiting_for_a_choice
+        ),
+        (1, 1, 1, 0),
+        "{second:?}"
+    );
+    let orders: Vec<(String, String)> = sqlx::query_as(
+        "select o.restaurant_name, l.dish_name from restaurant_orders o \
+         join restaurant_order_lines l on l.order_id = o.id",
+    )
+    .fetch_all(&pool)
+    .await
+    .expect("orders");
+    assert_eq!(orders, [("Example Bakery".to_owned(), "Latte".to_owned())]);
+    // No text of the receipt of the clinic is in a table of the orders or of the attempts.
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from restaurant_order_lines where dish_name ilike '%payment%'"
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from parse_attempts where error ilike '%clinic%'"
+        )
+        .await,
+        0
+    );
+    // A shop is known again in other letters of its name.
+    assert_eq!(
+        store
+            .choice_of(
+                Platform::Square,
+                &MealName::parse("EXAMPLE FAMILY CLINIC").expect("name")
+            )
+            .await
+            .expect("choice"),
+        qrtrmastr::application::ports::ShopChoice::NoFood
+    );
+
+    // The user changes the answer for the bakery: its order and its name go.
+    let changed = store
+        .choose(Platform::Square, &bakery, false)
+        .await
+        .expect("no food after all");
+    assert_eq!((changed.was_known, changed.orders_removed), (true, 1));
+    // A name with another spelling is a shop that the store has not seen: nothing goes.
+    let other = store
+        .choose(
+            Platform::Square,
+            &MealName::parse("Example Bakery Inc.").expect("name"),
+            false,
+        )
+        .await
+        .expect("another spelling");
+    assert_eq!((other.was_known, other.orders_removed), (false, 0));
+    // The time when the store saw a shop without food is not kept.
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from shop_choices where food is false and first_seen <> to_timestamp(0)"
+        )
+        .await,
+        0
+    );
+    // The message of the removed order waits again, so that a later "food" reads it.
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from raw_messages where parse_state = 'parsed'"
+        )
+        .await,
+        0
+    );
+    store
+        .choose(Platform::Square, &bakery, true)
+        .await
+        .expect("food again");
+    let third = meals
+        .run(Platform::Square, &report.pages)
+        .await
+        .expect("third run");
+    assert_eq!(third.parsed, 1, "{third:?}");
+    assert_eq!(
+        count(&pool, "select count(*) from restaurant_orders").await,
+        1
+    );
+    store
+        .choose(Platform::Square, &bakery, false)
+        .await
+        .expect("no food at the end");
+    assert_eq!(
+        count(&pool, "select count(*) from restaurant_orders").await,
+        0
+    );
+    assert_eq!(
+        count(&pool, "select count(*) from restaurant_order_lines").await,
+        0
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from shop_choices where name is not null"
+        )
+        .await,
+        0
+    );
 }

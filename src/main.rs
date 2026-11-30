@@ -15,9 +15,10 @@ use qrtrmastr::adapters::cli::merge::{read_choices, render_merge_page};
 use qrtrmastr::adapters::cli::page::render_habit_page;
 use qrtrmastr::adapters::cli::wire::{DueReportJson, HabitReportJson, SimpleReportJson};
 use qrtrmastr::adapters::cli::{
-    Cli, Command, GmailAction, MergeAction, NOTHING_NEW, ask_reason, json_text, log_line_is_safe,
-    render_added, render_due, render_habit, render_import, render_meals, render_outline,
-    render_simple, render_unread_rows, terminal_lines, terminal_text,
+    Cli, Command, GmailAction, MergeAction, NOTHING_NEW, ShopAnswer, ask_reason, ask_shop,
+    json_text, log_line_is_safe, render_added, render_due, render_habit, render_import,
+    render_meals, render_outline, render_shop_changed, render_shops, render_simple,
+    render_unread_rows, terminal_lines, terminal_text,
 };
 use qrtrmastr::adapters::config::{ConfigError, Settings};
 use qrtrmastr::adapters::mail::PlatformMail;
@@ -34,10 +35,11 @@ use qrtrmastr::application::merge::MergeProducts;
 use qrtrmastr::application::migrate::Migrate;
 use qrtrmastr::application::outline::{OutlineMail, PageLine};
 use qrtrmastr::application::parse::ParsePending;
-use qrtrmastr::application::ports::{MailSource, RawMessageStore};
+use qrtrmastr::application::ports::{MailSource, RawMessageStore, ShopChoices};
 use qrtrmastr::application::recommend::{Due, DueOptions, HabitOptions};
 use qrtrmastr::domain::ids::AdditionId;
 use qrtrmastr::domain::list::ItemText;
+use qrtrmastr::domain::meal::MealName;
 use qrtrmastr::domain::recommend::days_between;
 use qrtrmastr::domain::states::Platform;
 
@@ -119,6 +121,7 @@ async fn import_from(
             Platform::Seamless,
             Platform::Grubhub,
             Platform::Toast,
+            Platform::Square,
         ])
         .keeping_unsorted_pages_of(&[Platform::Seamless, Platform::Grubhub])
         .run()
@@ -131,10 +134,15 @@ async fn import_from(
     // Seamless and Grubhub have a parser (ADR 0024), and Toast has one (ADR 0025); the
     // receipts of the other restaurant platforms wait.
     let meals = ParseMeals::new(store, MealParsers);
-    for platform in [Platform::Seamless, Platform::Grubhub, Platform::Toast] {
+    for platform in [
+        Platform::Seamless,
+        Platform::Grubhub,
+        Platform::Toast,
+        Platform::Square,
+    ] {
         let report = meals.run(platform, &import.pages).await?;
         print!("{}", render_meals(platform, &report));
-        nothing_new = nothing_new && report.attempts() == 0;
+        nothing_new = nothing_new && report.attempts() == 0 && report.waiting_for_a_choice == 0;
     }
     if nothing_new {
         print!("{NOTHING_NEW}");
@@ -371,6 +379,54 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             } else {
                 anyhow::bail!("no addition has the number {id}")
             }
+        }
+        Command::Shops {
+            food,
+            not_food,
+            list,
+        } => {
+            // Square is the one platform whose shops are of many kinds (ADR 0026).
+            let platform = Platform::Square;
+            let store = connect(&settings).await?;
+            if list {
+                print!("{}", render_shops(&store.known_shops(platform).await?));
+                return Ok(());
+            }
+            if !food.is_empty() || !not_food.is_empty() {
+                for (names, sells_food) in [(&food, true), (&not_food, false)] {
+                    for name in names {
+                        let shop = MealName::parse(name)?;
+                        let changed = store.choose(platform, &shop, sells_food).await?;
+                        print!("{}", render_shop_changed(&shop, sells_food, changed));
+                    }
+                }
+                println!("import the mail again to read the receipts of the shops with food");
+                return Ok(());
+            }
+            let known = store.known_shops(platform).await?;
+            if known.waiting.is_empty() {
+                println!("no shop waits for your choice");
+                return Ok(());
+            }
+            if !std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+                print!("{}", render_shops(&known));
+                println!("answer with `qm shops --food NAME` or `qm shops --not-food NAME`");
+                return Ok(());
+            }
+            let mut answered = 0_usize;
+            for shop in &known.waiting {
+                let answer = ask_shop(shop.as_str(), std::io::stdin().lock(), std::io::stderr())?;
+                let sells_food = match answer {
+                    ShopAnswer::Food => true,
+                    ShopAnswer::NoFood => false,
+                    ShopAnswer::Skip => continue,
+                    ShopAnswer::Quit => break,
+                };
+                let _ = store.choose(platform, shop, sells_food).await?;
+                answered = answered.saturating_add(1);
+            }
+            println!("{answered} answer(s) stored; import the mail again to read the receipts");
+            Ok(())
         }
         Command::Merge { action } => {
             let merge = MergeProducts::new(connect(&settings).await?);

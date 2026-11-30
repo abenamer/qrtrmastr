@@ -47,6 +47,7 @@ These are project-specific technical terms. They are not a reproduction of the A
 | Restaurant order | What a parser read from the receipt of a restaurant platform: the restaurant, the day and the dishes. Stored in `restaurant_orders`. |
 | Restore drill | A run of `scripts/restore_drill.sh`: a new backup is restored into a PostgreSQL container that is thrown away, and each table is compared with the database. Its record goes into the log. |
 | Seed | A committed input of a fuzz target, in `fuzz/seeds/`, written by `scripts/fuzz_seeds.py` from the synthetic fixtures. A fuzz run starts from the seeds. |
+| Shop choice | What the user said about a shop of Square: it sells food, it sells none, or no answer yet. Stored in `shop_choices`; asked by `qm shops` ([ADR 0026](/decisions/0026-the-user-says-which-shops-of-square-sell-food.md)). |
 | Simple rule | `qm due --simple`: products present in at least half of all orders and absent from the most recent one. No dates. |
 | Stock | A last purchase of at least 3 usual amounts. The product is left out of the lists until the stock is expected to run out. |
 | Synthetic fixture | A receipt built from the real layout with invented products, prices that reconcile, and fake personal data chosen to trip the privacy canary. Committed under `tests/fixtures/synthetic/`. |

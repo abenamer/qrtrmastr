@@ -6,8 +6,9 @@
 use super::count;
 use super::ports::{
     AttemptRecord, MealAttempt, MealFinish, MealParsing, MealStore, MealWrite, MealWritten,
-    ParserTag, PendingMessage, RawMessageStore, ReceivedPages, StoreError,
+    ParserTag, PendingMessage, RawMessageStore, ReceivedPages, ShopChoice, ShopChoices, StoreError,
 };
+use crate::domain::meal::asks_which_shops_sell_food;
 use crate::domain::states::{MessageKind, ParseOutcome, ParseState, Platform};
 
 /// The parser tag of an attempt that no parser took.
@@ -42,6 +43,12 @@ pub struct MealReport {
     pub never_read: usize,
     /// How many rows in the form of a dish were not read, over all receipts of the run.
     pub unread_rows: usize,
+    /// How many receipts are of a shop that waits for the choice of the user: nothing is
+    /// written for them, and they are read again when their mail is read again.
+    pub waiting_for_a_choice: usize,
+    /// How many receipts are of a shop that sells no food. No order is stored for them;
+    /// they are among `unsupported`.
+    pub no_food: usize,
     /// How many of the receipts that were read are a second mail of an order that another
     /// message has: the platform confirms an order and then sends its receipt. No second
     /// order is stored for them.
@@ -59,12 +66,12 @@ impl MealReport {
 }
 
 /// Parses the receipts of a restaurant platform that wait, from the pages of one import run.
-pub struct ParseMeals<S: RawMessageStore + MealStore, P: MealParsing> {
+pub struct ParseMeals<S: RawMessageStore + MealStore + ShopChoices, P: MealParsing> {
     store: S,
     parsers: P,
 }
 
-impl<S: RawMessageStore + MealStore, P: MealParsing> ParseMeals<S, P> {
+impl<S: RawMessageStore + MealStore + ShopChoices, P: MealParsing> ParseMeals<S, P> {
     /// Builds the use case from the store and the parsers of the restaurant platforms.
     pub fn new(store: S, parsers: P) -> Self {
         Self { store, parsers }
@@ -167,6 +174,25 @@ impl<S: RawMessageStore + MealStore, P: MealParsing> ParseMeals<S, P> {
                     .map(|_| ())
             }
             MealAttempt::Parsed { parser, receipt } => {
+                // A platform whose shops are of many kinds: the user says which sell food.
+                if asks_which_shops_sell_food(platform) {
+                    match self.store.choice_of(platform, &receipt.restaurant).await? {
+                        ShopChoice::Food => {}
+                        ShopChoice::Waiting => {
+                            count(&mut report.waiting_for_a_choice);
+                            return Ok(());
+                        }
+                        ShopChoice::NoFood => {
+                            count(&mut report.no_food);
+                            count(&mut report.unsupported);
+                            let error = Some("the shop sells no food".to_owned());
+                            return self
+                                .finish(message, parser, ParseOutcome::Unsupported, error, 0, None)
+                                .await
+                                .map(|_| ());
+                        }
+                    }
+                }
                 let Ok(sums) = receipt.dishes_sum_to_subtotal() else {
                     count(&mut report.failed);
                     let error = Some("the prices of the dishes cannot be added".to_owned());

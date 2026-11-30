@@ -8,6 +8,7 @@ use libfuzzer_sys::fuzz_target;
 use qrtrmastr::adapters::receipts::outline::{LINES_MAX, page_outline};
 use qrtrmastr::adapters::receipts::registry::Registry;
 use qrtrmastr::adapters::receipts::seamless;
+use qrtrmastr::adapters::receipts::square;
 use qrtrmastr::adapters::receipts::toast;
 use qrtrmastr::application::ports::MealAttempt;
 use qrtrmastr::domain::meal::NAME_MAX_BYTES;
@@ -104,6 +105,7 @@ fuzz_target!(|data: &[u8]| {
     check_outline(&html);
     check_meal(&html, seamless::parse_page);
     check_meal(&html, toast::parse_page);
+    check_meal(&html, square::parse_page);
     let attempt = REGISTRY.with(|registry| registry.parse(&html));
     // Property: one text gives one result.
     assert_eq!(attempt, REGISTRY.with(|registry| registry.parse(&html)));

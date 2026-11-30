@@ -6,6 +6,7 @@ use jiff::civil::Date;
 use thiserror::Error;
 
 use super::money::{Money, MoneyError, Quantity};
+use super::states::Platform;
 
 /// The longest name of a dish or of a restaurant, in bytes. A longer text in that place of a
 /// receipt is no name.
@@ -55,6 +56,21 @@ impl MealName {
     /// The name as text.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// Whether the shops of a platform are of many kinds, so that the user says for each shop
+/// whether it sells food before a receipt of it is stored (ADR 0026). Square is a payment
+/// system of any shop: a café, a book shop, the office of a doctor.
+pub fn asks_which_shops_sell_food(platform: Platform) -> bool {
+    match platform {
+        Platform::Square => true,
+        Platform::Freshdirect
+        | Platform::Seamless
+        | Platform::Grubhub
+        | Platform::Toast
+        | Platform::Clover
+        | Platform::Doordash => false,
     }
 }
 
@@ -155,6 +171,17 @@ mod tests {
             subtotal: Money::parse(subtotal).unwrap(),
             total: None,
             unread_rows: 0,
+        }
+    }
+
+    #[test]
+    fn only_the_shops_of_square_need_a_choice() {
+        for platform in Platform::ALL {
+            assert_eq!(
+                asks_which_shops_sell_food(*platform),
+                *platform == Platform::Square,
+                "{platform}"
+            );
         }
     }
 
