@@ -2625,3 +2625,217 @@ async fn a_basket_names_the_product_that_the_stored_orders_have_and_the_swap_of_
     );
     assert!(line("jasmine rice").is_none() && line("cooked rice").is_none());
 }
+
+#[sqlx::test(migrations = false)]
+async fn the_copy_into_sqlite_gives_each_port_the_answers_of_the_postgresql_store(pool: PgPool) {
+    use qrtrmastr::adapters::receipts::seamless::MealParsers;
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    use qrtrmastr::application::list::ManageList;
+    use qrtrmastr::application::meals::ParseMeals;
+    use qrtrmastr::application::ports::{
+        Catalog, HomeSwaps, MealStore, ShopChoice, ShopChoices, ShoppingList, StoreError,
+    };
+    use qrtrmastr::domain::list::ItemText;
+    use qrtrmastr::domain::meal::MealName;
+    use qrtrmastr::domain::states::AddReason;
+    use qrtrmastr::domain::swap::Swap;
+
+    // A PostgreSQL store with a row in each table that a command writes.
+    let old = PostgresStore::from_pool(pool.clone());
+    Migrate::new(old.clone()).run().await.expect("migrations");
+    let bakery = MealName::parse("Example Bakery").expect("name");
+    let clinic = MealName::parse("Example Family Clinic").expect("name");
+    let mails = Mails(vec![
+        receipt_mail("12345678901", "Tuesday, March 3, 2026", "r1"),
+        receipt_mail("12345678902", "Tuesday, March 10, 2026", "r2"),
+        square_mail("q1", "Example Bakery", "Latte"),
+        square_mail("q2", "Example Family Clinic", "Co Payment"),
+    ]);
+    let imported = ImportMail::new(mails, reader(), old.clone())
+        .run()
+        .await
+        .expect("import");
+    ParsePending::new(old.clone(), Registry::default())
+        .run(Platform::Freshdirect, &imported.pages)
+        .await
+        .expect("parse");
+    let meals = ParseMeals::new(old.clone(), MealParsers);
+    meals
+        .run(Platform::Square, &imported.pages)
+        .await
+        .expect("the shops wait");
+    old.choose(Platform::Square, &bakery, true)
+        .await
+        .expect("food");
+    old.choose(Platform::Square, &clinic, false)
+        .await
+        .expect("no food");
+    meals
+        .run(Platform::Square, &imported.pages)
+        .await
+        .expect("the bakery is read");
+    old.put_swap(&Swap::new("rice", "brown rice", true).expect("swap"))
+        .await
+        .expect("put");
+    ManageList::new(old.clone())
+        .add(
+            ItemText::parse("oat milk").expect("text"),
+            AddReason::NewFood,
+            jiff::civil::date(2026, 3, 11),
+        )
+        .await
+        .expect("an addition");
+    sqlx::query(
+        "insert into product_preferences (product_id, muted) \
+         select id, true from products where display_name like 'Lactaid%'",
+    )
+    .execute(&pool)
+    .await
+    .expect("a muted product");
+
+    let new = SqliteStore::in_memory().await.expect("open");
+    Migrate::new(new.clone()).run().await.expect("migrations");
+    let copied = new.copy_from_postgres(&pool).await.expect("the copy");
+    // Each table has the number of rows of PostgreSQL.
+    for (table, rows) in &copied.0 {
+        let in_old: (i64,) =
+            sqlx::query_as(sqlx::AssertSqlSafe(format!("select count(*) from {table}")))
+                .fetch_one(&pool)
+                .await
+                .expect("count");
+        assert_eq!(i64::try_from(*rows).expect("a count"), in_old.0, "{table}");
+    }
+    let rows_of = |table: &str| {
+        copied
+            .0
+            .iter()
+            .find(|(name, _)| *name == table)
+            .map(|(_, rows)| *rows)
+    };
+    assert_eq!(rows_of("raw_messages"), Some(4));
+    assert_eq!(rows_of("grocery_orders"), Some(2));
+    assert_eq!(rows_of("grocery_order_lines"), Some(12));
+    assert_eq!(rows_of("restaurant_orders"), Some(1));
+    assert_eq!(rows_of("shop_choices"), Some(2));
+    assert_eq!(rows_of("home_swaps"), Some(1));
+    assert_eq!(rows_of("list_additions"), Some(1));
+    assert_eq!(rows_of("product_preferences"), Some(1));
+
+    // Each port gives the same answer over the two stores.
+    let sorted = |mut purchases: Vec<qrtrmastr::domain::recommend::Purchase>| {
+        purchases.sort_by(|a, b| {
+            (a.order_number.as_str(), a.product.get())
+                .cmp(&(b.order_number.as_str(), b.product.get()))
+        });
+        purchases
+    };
+    let purchases = sorted(new.purchases().await.expect("purchases"));
+    assert_eq!(purchases, sorted(old.purchases().await.expect("purchases")));
+    assert_eq!(purchases.len(), 12);
+    assert_eq!(
+        new.delivery_dates().await.expect("dates"),
+        old.delivery_dates().await.expect("dates")
+    );
+    assert_eq!(
+        new.muted_products().await.expect("muted"),
+        old.muted_products().await.expect("muted")
+    );
+    assert_eq!(new.muted_products().await.expect("muted").len(), 1);
+    assert_eq!(
+        new.product_labels().await.expect("labels"),
+        old.product_labels().await.expect("labels")
+    );
+    assert_eq!(
+        new.alias_overviews().await.expect("aliases"),
+        old.alias_overviews().await.expect("aliases")
+    );
+    assert_eq!(
+        new.swaps().await.expect("swaps"),
+        old.swaps().await.expect("swaps")
+    );
+    assert_eq!(
+        new.open_additions().await.expect("additions"),
+        old.open_additions().await.expect("additions")
+    );
+    let dishes = new.dish_lines().await.expect("dishes");
+    assert_eq!(dishes, old.dish_lines().await.expect("dishes"));
+    assert_eq!(dishes.len(), 1);
+    assert_eq!(
+        new.known_shops(Platform::Square).await.expect("shops"),
+        old.known_shops(Platform::Square).await.expect("shops")
+    );
+    assert_eq!(
+        new.known_keys().await.expect("keys"),
+        old.known_keys().await.expect("keys")
+    );
+    assert_eq!(
+        new.newest_received_at().await.expect("newest"),
+        old.newest_received_at().await.expect("newest")
+    );
+    for platform in [Platform::Freshdirect, Platform::Square] {
+        assert_eq!(
+            new.pending(platform).await.expect("pending"),
+            old.pending(platform).await.expect("pending"),
+            "{platform}"
+        );
+    }
+    // The key of a shop that PostgreSQL made is the key that the new store makes: the two
+    // shops are known by their names, the one without food too, whose name no store has.
+    assert_eq!(
+        new.choice_of(Platform::Square, &bakery)
+            .await
+            .expect("read"),
+        ShopChoice::Food
+    );
+    assert_eq!(
+        new.choice_of(Platform::Square, &clinic)
+            .await
+            .expect("read"),
+        ShopChoice::NoFood
+    );
+    assert_eq!(
+        count_sqlite(&new, "select count(*) from shop_choices").await,
+        2
+    );
+    // No text of a mail came over: the anomalies have no cell.
+    assert_eq!(
+        count_sqlite(
+            &new,
+            "select count(*) from order_line_anomalies where raw_cells <> '[]'"
+        )
+        .await,
+        0
+    );
+
+    // A second copy is refused, and the store is as it was.
+    let again = new.copy_from_postgres(&pool).await;
+    assert!(
+        matches!(
+            again,
+            Err(StoreError::InvalidRow {
+                table: "raw_messages",
+                ..
+            })
+        ),
+        "{again:?}"
+    );
+    assert_eq!(
+        count_sqlite(&new, "select count(*) from raw_messages").await,
+        4
+    );
+    // A new row after the copy gets a new number: the next swap is not the first again.
+    assert!(
+        new.put_swap(&Swap::new("coconut oil", "canola oil", true).expect("swap"))
+            .await
+            .expect("put")
+    );
+    assert_eq!(new.swaps().await.expect("swaps").len(), 2);
+}
+
+async fn count_sqlite(store: &qrtrmastr::adapters::sqlite::SqliteStore, sql: &'static str) -> i64 {
+    let (n,): (i64,) = sqlx::query_as(sql)
+        .fetch_one(store.pool())
+        .await
+        .expect(sql);
+    n
+}

@@ -4,7 +4,7 @@ title: Export your FreshDirect mail and import it
 description: The one-time Google Takeout export of the receipts, and the import through Docker Compose.
 tags: [runbook, import, takeout]
 generated: { by: "process:claude-code", at: "2026-11-13T23:30:00Z" }
-updated: 2026-11-29
+updated: 2026-11-30
 sources:
   - id: reader
     resource: ../../src/adapters/mail/mod.rs
@@ -24,7 +24,7 @@ sources:
 
 ## Prerequisites
 
-* The database runs and is migrated: `docker compose up -d` and `docker compose run --rm qm migrate` ([Develop and run](/runbooks/develop.md)).
+* The command is built: `docker compose build qm` ([Develop and run](/runbooks/develop.md)). The first command makes the database file.
 * About ten minutes for the Gmail and Takeout steps, then hours to a day for Google to build the export.
 
 ## Why an export

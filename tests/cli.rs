@@ -3,12 +3,10 @@
 //! built, with an environment that the test names in full and in a directory of its own. The
 //! program looks for a `.env` file in its directory and then in each directory above it; an
 //! empty one in the directory of the test ends that search, so no file and no variable of the
-//! developer is read. The last test needs `DATABASE_URL`, like the tests of
-//! `tests/database.rs`.
+//! developer is read. No test needs a server: the database is a file in the directory of
+//! the test (ADR 0032).
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
-
-use sqlx::PgPool;
 
 /// Runs `qm` with the arguments and the variables, and nothing else in its environment. The
 /// working directory and the home directory are `dir`, and the standard input is empty and
@@ -35,20 +33,91 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// A database address that no test connects to: each command that gets it fails before.
+/// The address of a PostgreSQL store that no test connects to: only the one-time copy reads
+/// the variable, and each other command leaves it.
 const NO_DATABASE: (&str, &str) = ("DATABASE_URL", "postgres://nobody@127.0.0.1:1/none");
 
 #[test]
-fn a_command_without_a_database_address_fails_and_says_which_variable_is_missing() {
+fn a_command_makes_its_database_file_and_needs_no_variable_and_no_migration_by_hand() {
     let dir = tempfile::tempdir().expect("a directory");
-    let output = qm(dir.path(), &[], &["due"]);
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    // No variable names a database: the file is in the state directory, below the home.
+    let output = qm(dir.path(), &[], &["due", "--simple"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(
+        stdout(&output).starts_with("0 orders;"),
+        "{}",
+        stdout(&output)
+    );
+    let file = dir.path().join(".local/state/qrtrmastr/qm.sqlite");
+    assert!(file.is_file(), "{}", file.display());
+
+    // A file that `QM_DATABASE` names, in a folder that is not there yet.
+    let named = dir.path().join("chosen/deeper/my.sqlite");
+    let variables = [("QM_DATABASE", named.to_str().expect("text"))];
+    let output = qm(
+        dir.path(),
+        &variables,
+        &["swap", "add", "rice", "brown rice"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert!(named.is_file());
+    // The database is the one file: no journal and no log stays beside it after a command.
+    let beside: Vec<String> = std::fs::read_dir(named.parent().expect("a folder"))
+        .expect("the folder")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(beside, ["my.sqlite"]);
+    // The swap is in the named file and not in the other.
+    let listed = qm(dir.path(), &variables, &["swap"]);
+    assert!(
+        stdout(&listed).contains("rice -> brown rice"),
+        "{}",
+        stdout(&listed)
+    );
+    let other = qm(dir.path(), &[], &["swap"]);
+    assert!(
+        stdout(&other).starts_with("no home swaps"),
+        "{}",
+        stdout(&other)
+    );
+
+    // A place where no file can be: the command fails and says what it did.
+    std::fs::write(dir.path().join("a-file"), "x").expect("a file");
+    let below_a_file = dir.path().join("a-file/my.sqlite");
+    let output = qm(
+        dir.path(),
+        &[("QM_DATABASE", below_a_file.to_str().expect("text"))],
+        &["due"],
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("the folder of the database"),
+        "{}",
+        stderr(&output)
+    );
+    assert_eq!(stdout(&output), "");
+}
+
+#[test]
+fn the_copy_of_the_store_of_before_needs_its_address_and_no_other_command_reads_it() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let output = qm(dir.path(), &[], &["copy-from-postgres"]);
+    assert_eq!(output.status.code(), Some(1));
     assert!(
         stderr(&output).contains("DATABASE_URL"),
         "{}",
         stderr(&output)
     );
     assert_eq!(stdout(&output), "");
+    // The control: another command with the same address does not connect to it.
+    let output = qm(dir.path(), &[NO_DATABASE], &["due", "--simple"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
 }
 
 #[test]
@@ -168,11 +237,11 @@ fn the_token_of_the_sign_in_is_looked_for_in_the_state_directory_that_is_set() {
 }
 
 #[test]
-fn an_import_needs_no_redaction_terms_and_goes_on_to_the_database() {
+fn an_import_needs_no_redaction_terms_and_goes_on_to_the_export() {
     let dir = tempfile::tempdir().expect("a directory");
     // A configuration file of before 2026-11-24, with a `[redaction]` section and a key in
     // it that was an error for a day. Until that day the import asked for the terms. It stores no text of a mail now, so it has
-    // nothing to redact: it goes on to the database, which this test does not have.
+    // nothing to redact: it goes on to the export, which this test does not have.
     std::fs::write(
         dir.path().join("config.toml"),
         "[redaction]\nnames = [\"Pat Example\"]\naddress_line = [\"12 Example Street\"]\n\
@@ -193,7 +262,7 @@ fn an_import_needs_no_redaction_terms_and_goes_on_to_the_database() {
         !text.contains("address_line") && !text.contains("Example"),
         "{text}"
     );
-    assert!(text.contains("database, connect"), "{text}");
+    assert!(text.contains("cannot read the mail source"), "{text}");
     assert_eq!(stdout(&output), "");
 }
 
@@ -209,28 +278,17 @@ fn an_addition_without_a_reason_and_without_a_terminal_is_refused() {
     );
 }
 
-#[sqlx::test(migrations = false)]
-async fn the_commands_reach_a_database_and_each_rule_of_due_prints_its_own_report(pool: PgPool) {
-    // The address of the database of this test: the one of `DATABASE_URL` with the name of
-    // the database that the test library made.
-    let mut address =
-        url::Url::parse(&std::env::var("DATABASE_URL").expect("DATABASE_URL")).expect("an address");
-    let name = pool
-        .connect_options()
-        .get_database()
-        .expect("a database name")
-        .to_owned();
-    address.set_path(&name);
-    let address = address.to_string();
+#[tokio::test]
+async fn the_commands_reach_a_database_and_each_rule_of_due_prints_its_own_report() {
     let dir = tempfile::tempdir().expect("a directory");
     let run = |arguments: &'static [&'static str]| {
         let dir = dir.path().to_path_buf();
-        let address = address.clone();
         // The program blocks, so it runs on a thread for blocking work.
         tokio::task::spawn_blocking(move || {
+            let file = dir.join("qm.sqlite");
             qm(
                 &dir,
-                &[("DATABASE_URL", &address), ("DB_MAX_CONNECTIONS", "2")],
+                &[("QM_DATABASE", file.to_str().expect("text"))],
                 arguments,
             )
         })
@@ -239,13 +297,13 @@ async fn the_commands_reach_a_database_and_each_rule_of_due_prints_its_own_repor
     let first = run(&["migrate"]).await.expect("the task");
     assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
     assert!(
-        stdout(&first).ends_with("11 applied now, 0 already applied\n"),
+        stdout(&first).ends_with("1 applied now, 0 already applied\n"),
         "{}",
         stdout(&first)
     );
-    assert_eq!(stdout(&first).lines().count(), 12);
+    assert_eq!(stdout(&first).lines().count(), 2);
     let second = run(&["migrate"]).await.expect("the task");
-    assert_eq!(stdout(&second), "0 applied now, 11 already applied\n");
+    assert_eq!(stdout(&second), "0 applied now, 1 already applied\n");
 
     // The default is the habit rule; each of the two flags gives its own rule.
     let habit = run(&["due", "--as-of", "2026-03-27"])

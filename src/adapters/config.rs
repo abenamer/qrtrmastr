@@ -21,9 +21,10 @@ use crate::domain::states::{Platform, UnknownText};
 /// variant carries a value of the configuration file, because the file holds personal data.
 #[derive(Debug, Error)]
 pub enum ConfigError {
-    /// A required environment variable is not set. The value is the name of the variable;
-    /// today only `DATABASE_URL` is required.
-    #[error("{0} is not set; copy .env.example to .env and fill it in")]
+    /// A variable that a command needs is not set. The value is the name of the variable:
+    /// `QM_DATABASE` when the user has no home directory to keep the database in, and
+    /// `DATABASE_URL` for the one command that reads the PostgreSQL store of before.
+    #[error("{0} is not set")]
     Missing(&'static str),
     /// An environment variable that holds a count is set to something that is not a whole
     /// number above zero; today only `DB_MAX_CONNECTIONS`.
@@ -214,11 +215,15 @@ impl std::fmt::Debug for FileConfig {
 /// variables and the configuration file. The composition root loads it once.
 #[derive(Debug)]
 pub struct Settings {
-    /// `DATABASE_URL`: the connection URL of the PostgreSQL database. A secret: `Debug` does
-    /// not print it, and only the code that opens the connection pool exposes it.
-    pub database_url: SecretString,
-    /// `DB_MAX_CONNECTIONS`: the most connections the pool opens. At least 1; 4 when the
-    /// variable is not set.
+    /// The file of the database (ADR 0032): `QM_DATABASE`, else `qm.sqlite` in the state
+    /// directory. The program makes the file and its folder when they are not there.
+    pub database: PathBuf,
+    /// `DATABASE_URL`: the connection URL of the PostgreSQL store of before, which only
+    /// `qm copy-from-postgres` reads. A secret: `Debug` does not print it, and only the code
+    /// that opens the connection exposes it. `None` when the variable is not set.
+    pub postgres_url: Option<SecretString>,
+    /// `DB_MAX_CONNECTIONS`: the most connections to the PostgreSQL store of before. At
+    /// least 1; 4 when the variable is not set.
     pub db_max_connections: u32,
     /// The configuration file that was looked for: `QM_CONFIG`, else `config.toml` in the
     /// folder `qrtrmastr` of the configuration directory of the user. The file need not exist.
@@ -241,7 +246,8 @@ impl Settings {
     ///
     /// # Errors
     ///
-    /// - [`ConfigError::Missing`] when `DATABASE_URL` is not set.
+    /// - [`ConfigError::Missing`] when `QM_DATABASE` is not set and the user has no state
+    ///   directory to keep the database in.
     /// - [`ConfigError::NotAPositiveNumber`] when `DB_MAX_CONNECTIONS` is set and is not a
     ///   whole number above zero.
     /// - [`ConfigError::NoConfigDir`] when `QM_CONFIG` is not set and the user has no home
@@ -252,8 +258,10 @@ impl Settings {
     pub fn load() -> Result<Self, ConfigError> {
         // A missing .env is the normal case outside development; a present one is loaded.
         let _ = dotenvy::dotenv();
-        let database_url =
-            std::env::var("DATABASE_URL").map_err(|_| ConfigError::Missing("DATABASE_URL"))?;
+        let postgres_url = std::env::var("DATABASE_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .map(SecretString::from);
         let db_max_connections = match std::env::var("DB_MAX_CONNECTIONS") {
             Ok(value) => value.trim().parse::<u32>().ok().filter(|n| *n > 0).ok_or(
                 ConfigError::NotAPositiveNumber {
@@ -295,8 +303,17 @@ impl Settings {
                     .to_path_buf()
             }),
         };
+        // An empty value is no value: it would name the working directory.
+        let database = match std::env::var_os("QM_DATABASE").filter(|value| !value.is_empty()) {
+            Some(path) => PathBuf::from(path),
+            None => state_dir
+                .as_ref()
+                .map(|dir| dir.join("qm.sqlite"))
+                .ok_or(ConfigError::Missing("QM_DATABASE"))?,
+        };
         Ok(Self {
-            database_url: SecretString::from(database_url),
+            database,
+            postgres_url,
             db_max_connections,
             config_path,
             file,
@@ -359,7 +376,8 @@ mod tests {
 
     fn settings(text: &str) -> Settings {
         Settings {
-            database_url: SecretString::from("postgres://unused".to_owned()),
+            database: PathBuf::from("/state/qm.sqlite"),
+            postgres_url: None,
             db_max_connections: 1,
             config_path: PathBuf::from("/config/config.toml"),
             file: toml::from_str(text).expect("parses"),

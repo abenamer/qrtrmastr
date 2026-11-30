@@ -4,7 +4,7 @@ title: Develop and run
 description: Running qm through Docker Compose, the toolchain for development, the database options, the checks, and the pull-request flow.
 tags: [runbook, development, docker]
 generated: { by: "process:claude-code", at: "2026-11-13T23:30:00Z" }
-updated: 2026-11-27
+updated: 2026-11-30
 sources:
   - id: compose
     resource: ../../compose.yaml
@@ -28,7 +28,6 @@ Nothing of the project is installed on the host. The database and the `qm` comma
 3. `docker compose build qm`. The first build compiles every dependency and takes several minutes; later builds reuse the layers.
 4. Run commands with `docker compose run --rm qm <command>`:
 
-       docker compose run --rm qm migrate
        docker compose run --rm qm import --takeout /data/<folder inside your exports directory>
        docker compose run --rm qm due
 
