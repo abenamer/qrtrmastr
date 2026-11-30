@@ -163,6 +163,20 @@ for name in other.yml .hidden.yml; do
   expect 1 "is a workflow that scripts/check.sh does not know" lists
   rm -f "$work/wf/$name"
 done
+# The workflow that builds the desktop window is known. It runs no check of its own, has no
+# line that lets a job pass without its build, and no job with the name of a required check.
+fresh
+cp .github/workflows/app.yml "$work/wf/app.yml"
+expect 0 "PASS: lists" lists
+printf '%s\n' '      - run: cargo test' >> "$work/wf/app.yml"
+expect 1 "app.yml names a check of its own" lists
+cp .github/workflows/app.yml "$work/wf/app.yml"
+printf '%s\n' '        continue-on-error: true' >> "$work/wf/app.yml"
+expect 1 "app.yml has a line that can make a job pass without its build" lists
+cp .github/workflows/app.yml "$work/wf/app.yml"
+sed -i 's/^  app:$/  rust:/' "$work/wf/app.yml"
+expect 1 "app.yml has a job with the name of a required check" lists
+rm -f "$work/wf/app.yml"
 # A job of the daily workflow with the name of a required check.
 fresh
 sed 's/^  daily-audit:$/  audit:/' .github/workflows/scan.yml > "$scan"
@@ -548,9 +562,9 @@ for line in 'FUZZ_TARGETS=(takeout mime classify receipt pack gmail_json)' 'FUZZ
     failed=1
   fi
 done
-# The fuzz group runs the targets group first, `lists` runs it too, and the audit reads both
-# lockfiles.
-for pair in "fuzz:  targets" "audit:  run cargo audit --file fuzz/Cargo.lock" "audit:  run cargo audit --file Cargo.lock"; do
+# The fuzz group runs the targets group first, `lists` runs it too, and the audit reads the
+# three lockfiles.
+for pair in "fuzz:  targets" "audit:  run cargo audit --file fuzz/Cargo.lock" "audit:  run cargo audit --file Cargo.lock" "audit:  run cargo audit --file app/src-tauri/Cargo.lock"; do
   cases=$((cases + 1))
   if ! sed -n "/^${pair%%:*}() {\$/,/^}\$/p" scripts/check.sh | grep -qxF -- "${pair#*:}"; then
     echo "FAIL: the ${pair%%:*} group of scripts/check.sh does not hold the line:${pair#*:}" >&2

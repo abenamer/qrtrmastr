@@ -80,8 +80,10 @@ fi
 # The files that the three exclusions leave out, counted: 6 lockfiles, one of them the
 # lockfile of the fuzz package, and 2 synthetic inputs on 2026-11-21. An exclusion that is added to the list above leaves out more files than this and
 # fails, unless this number is raised in the same change, where a reviewer sees both. A new
-# synthetic input or lockfile raises the number by one.
-LEFT_OUT_MAX=8
+# synthetic input or lockfile raises the number by one. On 2026-11-30, 13: the lockfile of the
+# desktop window, and four images of its icon (three PNG files and the `.ico`), which
+# `scripts/app_icon.py` draws. The `.icns` of the icon is read.
+LEFT_OUT_MAX=13
 tracked=$(git ls-files -z | tr -cd '\0' | wc -c)
 left_out=$((tracked - ${#scan[@]}))
 if [ "$left_out" -gt "$LEFT_OUT_MAX" ]; then
