@@ -238,3 +238,81 @@ async fn a_file_is_made_and_keeps_its_rows_when_it_is_opened_again() {
     };
     assert!(refused);
 }
+
+#[tokio::test]
+async fn a_shop_is_one_shop_in_any_capitals_also_with_letters_outside_ascii() {
+    use qrtrmastr::application::ports::{ShopChoice, ShopChoices};
+    use qrtrmastr::domain::meal::MealName;
+
+    let store = migrated().await;
+    let name = |text: &str| MealName::parse(text).expect("a name");
+    let platform = Platform::Square;
+    // SQLite makes small letters of ASCII only; the store compares the names itself.
+    assert_eq!(
+        store
+            .choice_of(platform, &name("CAFÉ ÉCLAIR"))
+            .await
+            .expect("seen"),
+        ShopChoice::Waiting
+    );
+    let changed = store
+        .choose(platform, &name("café éclair"), true)
+        .await
+        .expect("chosen");
+    assert!(changed.was_known);
+    assert_eq!(
+        store
+            .choice_of(platform, &name("Café Éclair"))
+            .await
+            .expect("read"),
+        ShopChoice::Food
+    );
+    let known = store.known_shops(platform).await.expect("shops");
+    assert_eq!(
+        (known.food.len(), known.waiting.len(), known.no_food),
+        (1, 0, 0)
+    );
+    // The control: another name is another shop.
+    assert_eq!(
+        store
+            .choice_of(platform, &name("Cafe Eclair"))
+            .await
+            .expect("seen"),
+        ShopChoice::Waiting
+    );
+    // A shop without food keeps no name and no time.
+    store
+        .choose(platform, &name("CAFÉ éclair"), false)
+        .await
+        .expect("chosen");
+    let rows: Vec<(Option<String>, String)> =
+        sqlx::query_as("select name, first_seen from shop_choices where food = 0")
+            .fetch_all(store.pool())
+            .await
+            .expect("rows");
+    assert_eq!(rows, [(None, "1970-01-01T00:00:00.000000Z".to_owned())]);
+}
+
+#[tokio::test]
+async fn a_stored_time_has_the_one_form_that_sorts() {
+    use qrtrmastr::application::ports::{HomeSwaps, RawMessageStore};
+    use qrtrmastr::domain::swap::Swap;
+
+    let store = migrated().await;
+    assert_eq!(store.newest_received_at().await.expect("none"), None);
+    store
+        .put_swap(&Swap::new("rice", "brown rice", false).expect("swap"))
+        .await
+        .expect("put");
+    let (created,): (String,) = sqlx::query_as("select created_at from home_swaps")
+        .fetch_one(store.pool())
+        .await
+        .expect("the time");
+    // 2026-03-03T11:15:00.000000Z: 27 characters, six places of the second, and Z.
+    assert_eq!(created.len(), 27, "{created}");
+    assert!(
+        created.ends_with('Z') && created.as_bytes().get(19) == Some(&b'.'),
+        "{created}"
+    );
+    assert!(created.parse::<jiff::Timestamp>().is_ok());
+}

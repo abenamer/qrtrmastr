@@ -40,7 +40,10 @@ The maintainer then chose SQLite.
 * The new store is `SqliteStore` in `src/adapters/sqlite`, behind the ports that exist. No port changes for it.
 * Its schema is in `migrations-sqlite/`. The first file has what the 11 migrations of PostgreSQL make. Until `SqliteStore` is the store of the commands, that file can change; after that, a migration only adds.
 * An amount of money is a whole number of cents, and a quantity a whole number of thousandths. SQLite has no exact decimal type. The adapter converts at the row, with a check, to `Money` and `Quantity`.
-* A date is the text `YYYY-MM-DD`. A time is the text of RFC 3339 in UTC. A truth value is 0 or 1, with a check constraint. A list of texts is a JSON text.
+* A date is the text `YYYY-MM-DD`. A time is the text of RFC 3339 in UTC with six decimal places of the second, always, so that the texts sort in the order of the times. A truth value is 0 or 1, with a check constraint. A list of texts is a JSON text.
+* The adapter writes the time of now into a row where PostgreSQL had a default of `now()`.
+* A transaction that writes begins with `BEGIN IMMEDIATE`: it takes the write lock at its start and waits there for another writer.
+* The adapter compares two names without regard to capitals itself, and makes the key of a shop itself. SQLite makes small letters of the letters of ASCII only.
 * Each table is `STRICT`. Each connection checks foreign keys.
 * The schema has no column for the subject or the body of a mail ([ADR 0021](/decisions/0021-store-the-extracted-items-and-not-the-mail.md)), and no trigram index: no statement of the program reads one.
 * The system shall keep each check constraint that lists values the same as its `text_enum!` of `domain::states`; a test inserts each value of each list.
@@ -64,5 +67,6 @@ The maintainer then chose SQLite.
 
 ## Runs
 
+* The tests of step 2, on 2026-11-30: 30 in `tests/sqlite_store.rs`, which are 29 of the 34 tests of `tests/database.rs` over `SqliteStore` and one of the columns of the table of the messages. The five that are not copied test a thing of PostgreSQL only or are in `tests/sqlite.rs`: the migrations, the list of the tables, the check constraint of a kind, the stored page of an older row, and the erasing of stored text. 18 of the 29 passed with no change of the test; the other 11 had a statement in the SQL of PostgreSQL in the test. The test of two writers uses a file, so that each writer has a connection; it passed 8 times of 8. Two more tests in `tests/sqlite.rs` (a shop in letters outside ASCII, the form of a stored time) and three of the conversions in the module.
 * The tests of step 1: 5 in `tests/sqlite.rs`: the migration applied one time, the tables and the view, each label of the domain taken and another text refused, a wrong type and a missing order refused, and a file that keeps its rows.
 * `cargo audit` on both lockfiles with no advisory ignored: passed on 2026-11-30.

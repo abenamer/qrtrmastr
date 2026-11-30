@@ -4,6 +4,9 @@
 //! This step has the schema and no other port. The PostgreSQL store stays the store of each
 //! command until this one has every port.
 
+mod store;
+mod values;
+
 use std::path::Path;
 use std::time::Duration;
 
@@ -74,6 +77,11 @@ impl SqliteStore {
             .await
             .map_err(|source| database_error("open", source))?;
         Ok(Self { pool })
+    }
+
+    /// Wraps a pool that a test made.
+    pub fn from_pool(pool: SqlitePool) -> Self {
+        Self { pool }
     }
 
     /// The connection pool of this store, for a test that reads the schema.
