@@ -31,6 +31,7 @@ These are project-specific technical terms. They are not a reproduction of the A
 | Gap rule | `qm due --gap`: an item is overdue when more days than its usual gap have passed since its last purchase, and due soon when the next order would pass the gap. |
 | Habit rule | The default rule of `qm due`: products ranked by how many of the latest 20 orders hold them, then of the latest 50. |
 | Home (of an alias) | The product that the import made for an alias, in `product_aliases.home_product_id`. An alias that is not merged points at its home. |
+| Basket | The list of what to buy to cook a dish at home: the things of its recipe after the home swaps, each with the product of that kind that the household bought last, and the things of the pantry apart. It has no amounts ([ADR 0030](/decisions/0030-the-basket-of-a-dish.md)). |
 | Home swap | What the household uses at home in place of an ingredient of a recipe, said in plain words: `rice` to `brown rice`. It applies to each recipe and changes none. Stored in `home_swaps` ([ADR 0029](/decisions/0029-home-swaps-in-plain-words.md)). |
 | Kind (message) | Which of a platform's mails a message is: `placed`, `updated`, `receipt`, or `unknown`. Classified from the subject; `unknown` is stored, never skipped. |
 | Local fixture | Until 2026-11-27: a real receipt, redacted and written to `tests/fixtures/local/`, which git ignores. No command writes one now. |

@@ -95,17 +95,21 @@ impl Swap {
     /// (`salmon, sashimi grade`) and is not read. A plural and a singular are one word.
     pub fn means(&self, item: &str) -> bool {
         let item = item.split(',').next().unwrap_or(item);
-        let item_words = words(item);
-        let swap_words = words(&self.says);
-        let (Some(kind), Some(swap_kind)) = (item_words.last(), swap_words.last()) else {
-            return false;
-        };
-        kind == swap_kind && swap_words.iter().all(|word| item_words.contains(word))
+        is_of_the_kind(&words(&self.says), &words(item))
     }
 }
 
+/// Whether a thing is of the kind that some words ask for: each of the words is a word of
+/// the thing, and the last word of both, the kind, is the same.
+pub(super) fn is_of_the_kind(asked: &[String], thing: &[String]) -> bool {
+    let (Some(kind), Some(asked_kind)) = (thing.last(), asked.last()) else {
+        return false;
+    };
+    kind == asked_kind && asked.iter().all(|word| thing.contains(word))
+}
+
 /// The words of a text, in small letters, each without a plural `s`.
-fn words(text: &str) -> Vec<String> {
+pub(super) fn words(text: &str) -> Vec<String> {
     text.to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())

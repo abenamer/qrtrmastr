@@ -4,6 +4,7 @@
 //! type (REAS-ARCH-002, REAS-ARCH-005). A function here takes values and returns values; the
 //! application layer loads the data and calls it, and an adapter serializes the result.
 
+pub mod basket;
 pub mod eaten;
 pub mod identity;
 pub mod ids;
