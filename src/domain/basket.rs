@@ -10,8 +10,12 @@
 use std::collections::BTreeSet;
 
 use jiff::civil::Date;
+use rust_decimal::RoundingStrategy;
 
+use super::eaten::Eaten;
+use super::money::{Money, Quantity};
 use super::recipe::{Ingredient, Recipe, RecipeBook};
+use super::states::SoldBy;
 use super::swap::{Swap, is_of_the_kind, swap_for, words};
 
 /// One product of the grocery orders, as the match reads it.
@@ -24,6 +28,33 @@ pub struct Bought {
     /// The latest delivery date of an order with the product.
     pub last: Date,
     /// On how many orders the product is.
+    pub orders: usize,
+    /// The price last paid for one pack, or for the weight of the latest line: see
+    /// [`price_last_paid`].
+    pub price: Money,
+}
+
+/// What the things of a dish cost at the prices last paid. The sum is of whole packs and
+/// not of the amounts that the recipe uses, and the pantry is not in it, so it is no price
+/// of one meal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HomeCost {
+    /// How many things the dish needs bought, the things that a basket above lists too.
+    pub things: usize,
+    /// How many of them have a product with a price.
+    pub priced: usize,
+    /// The sum of the prices last paid for those.
+    pub sum: Money,
+}
+
+/// What the household pays when it orders the dish.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ordered {
+    /// The name of the dish on the orders.
+    pub dish: String,
+    /// The median price of one.
+    pub price_of_one: Money,
+    /// On how many orders the dish is.
     pub orders: usize,
 }
 
@@ -53,6 +84,30 @@ pub struct DishBasket {
     pub listed_above: Vec<String>,
     /// The things of a pantry, which the household has in most weeks.
     pub pantry: Vec<String>,
+    /// How much the recipe makes, as its page says.
+    pub makes: String,
+    /// What the things to buy cost at the prices last paid.
+    pub at_home: HomeCost,
+    /// What the dish costs ordered; `None` when no order has a dish of the recipe with a
+    /// price.
+    pub ordered: Option<Ordered>,
+}
+
+/// The price last paid for a product, from its latest line. For a product that is sold by
+/// the piece it is the price of one: the price of the line by its quantity, to the cent,
+/// half away from zero. For a product that is sold by weight it is the price of the line,
+/// which is what the household paid for the weight that it takes. A result that no amount
+/// holds leaves the price of the line.
+pub fn price_last_paid(line_price: Money, quantity: Quantity, sold_by: SoldBy) -> Money {
+    match sold_by {
+        SoldBy::Weight => line_price,
+        SoldBy::Each => line_price
+            .as_decimal()
+            .checked_div(quantity.as_decimal())
+            .map(|one| one.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero))
+            .and_then(|one| Money::new(one, line_price.currency()).ok())
+            .unwrap_or(line_price),
+    }
 }
 
 /// The kinds of thing that a pantry has. A thing of one of these kinds is in the line of
@@ -136,13 +191,35 @@ fn all_ingredients<'a>(recipe: &'a Recipe, book: &'a RecipeBook) -> Vec<&'a Ingr
     found
 }
 
+/// The dish of a recipe as the orders have it: of the dishes that the recipe is for, the
+/// one on the most orders that has a price.
+fn ordered_as(recipe: &Recipe, eaten: &[Eaten]) -> Option<Ordered> {
+    eaten
+        .iter()
+        .filter(|dish| {
+            recipe
+                .dishes
+                .iter()
+                .any(|d| d.eq_ignore_ascii_case(&dish.name))
+        })
+        .filter_map(|dish| Some((dish, dish.price_of_one?)))
+        .max_by_key(|(dish, _)| dish.orders)
+        .map(|(dish, price_of_one)| Ordered {
+            dish: dish.name.clone(),
+            price_of_one,
+            orders: dish.orders,
+        })
+}
+
 /// The baskets of the chosen recipes, in their order. A thing that two dishes need is in
-/// the list of the first, which names the other, and the second says that it is above.
+/// the list of the first, which names the other, and the second says that it is above. The
+/// cost of a dish counts each thing that the dish needs, also one that is listed above.
 pub fn baskets(
     chosen: &[&Recipe],
     book: &RecipeBook,
     swaps: &[Swap],
     bought: &[Bought],
+    eaten: &[Eaten],
 ) -> Vec<DishBasket> {
     let mut out: Vec<DishBasket> = Vec::new();
     for recipe in chosen {
@@ -151,6 +228,13 @@ pub fn baskets(
             to_buy: Vec::new(),
             listed_above: Vec::new(),
             pantry: Vec::new(),
+            makes: recipe.makes.clone(),
+            at_home: HomeCost {
+                things: 0,
+                priced: 0,
+                sum: Money::ZERO,
+            },
+            ordered: ordered_as(recipe, eaten),
         };
         let mut in_this_dish = BTreeSet::new();
         for ingredient in all_ingredients(recipe, book) {
@@ -163,6 +247,13 @@ pub fn baskets(
             if is_one_of(PANTRY, &kind) {
                 basket.pantry.push(want.to_owned());
                 continue;
+            }
+            let product = product_for(&kind, bought);
+            basket.at_home.things = basket.at_home.things.saturating_add(1);
+            // A price in another currency, or a sum that no amount holds, is no price here.
+            if let Some(sum) = product.and_then(|p| basket.at_home.sum.checked_add(p.price).ok()) {
+                basket.at_home.priced = basket.at_home.priced.saturating_add(1);
+                basket.at_home.sum = sum;
             }
             let earlier = out
                 .iter_mut()
@@ -177,7 +268,7 @@ pub fn baskets(
                 want: want.to_owned(),
                 recipe_says: swap.map(|_| ingredient.item.clone()),
                 optional: ingredient.optional,
-                bought: product_for(&kind, bought).cloned(),
+                bought: product.cloned(),
                 also_for: Vec::new(),
             });
         }
@@ -223,6 +314,7 @@ mod tests {
             shown: format!("{name} (1ct)"),
             last,
             orders,
+            price: Money::from_cents(250),
         }
     }
 
@@ -254,7 +346,7 @@ mod tests {
     #[test]
     fn a_basket_leads_with_the_dish_and_puts_the_pantry_after_it_and_has_no_water() {
         let book = book();
-        let made = baskets(&[book.named("Tuna roll").unwrap()], &book, &[], &[]);
+        let made = baskets(&[book.named("Tuna roll").unwrap()], &book, &[], &[], &[]);
         let [tuna] = made.as_slice() else {
             panic!("one dish, one basket");
         };
@@ -268,7 +360,7 @@ mod tests {
     fn a_home_swap_names_what_to_buy_and_keeps_what_the_recipe_says() {
         let book = book();
         let swaps = [Swap::new("rice", "brown rice", false).unwrap()];
-        let made = baskets(&[book.named("Tuna roll").unwrap()], &book, &swaps, &[]);
+        let made = baskets(&[book.named("Tuna roll").unwrap()], &book, &swaps, &[], &[]);
         let rice = made
             .iter()
             .flat_map(|b| &b.to_buy)
@@ -282,7 +374,7 @@ mod tests {
         );
         // A swap to a thing of the pantry moves the thing there.
         let swaps = [Swap::new("nori", "sesame oil", false).unwrap()];
-        let made = baskets(&[book.named("Tuna roll").unwrap()], &book, &swaps, &[]);
+        let made = baskets(&[book.named("Tuna roll").unwrap()], &book, &swaps, &[], &[]);
         assert!(made.iter().all(|b| !wants(b).contains(&"sesame oil")));
         assert!(
             made.iter()
@@ -297,7 +389,7 @@ mod tests {
             book.named("Tuna roll").unwrap(),
             book.named("Salmon roll").unwrap(),
         ];
-        let made = baskets(&chosen, &book, &[], &[]);
+        let made = baskets(&chosen, &book, &[], &[], &[]);
         let [tuna, salmon] = made.as_slice() else {
             panic!("two dishes, two baskets");
         };
@@ -324,7 +416,13 @@ mod tests {
             product("Hass Avocados, Ready-to-Eat", old, 1),
         ];
         let book = book();
-        let made = baskets(&[book.named("Salmon roll").unwrap()], &book, &[], &bought);
+        let made = baskets(
+            &[book.named("Salmon roll").unwrap()],
+            &book,
+            &[],
+            &bought,
+            &[],
+        );
         let shown = |want: &str| {
             made.iter()
                 .flat_map(|b| &b.to_buy)
@@ -359,6 +457,106 @@ mod tests {
         assert_eq!(
             product_for(&kind_words("nori"), &bought).map(|b| b.name.as_str()),
             Some("Plain Nori")
+        );
+    }
+
+    #[test]
+    fn the_cost_at_home_counts_each_thing_of_the_dish_and_sums_the_prices_last_paid() {
+        let day = date(2026, 3, 1);
+        let priced = |name: &str, cents| Bought {
+            price: Money::from_cents(cents),
+            ..product(name, day, 1)
+        };
+        let bought = [
+            priced("Example Nori", 399),
+            priced("Atlantic Salmon Fillet", 1250),
+            priced("Soy Sauce", 500),
+        ];
+        let book = book();
+        let chosen = [
+            book.named("Tuna roll").unwrap(),
+            book.named("Salmon roll").unwrap(),
+        ];
+        let made = baskets(&chosen, &book, &[], &bought, &[]);
+        let [tuna, salmon] = made.as_slice() else {
+            panic!("two dishes, two baskets");
+        };
+        // Tuna, nori, rice: the nori has a price. The soy sauce is of the pantry.
+        assert_eq!(
+            tuna.at_home,
+            HomeCost {
+                things: 3,
+                priced: 1,
+                sum: Money::from_cents(399)
+            }
+        );
+        // Salmon, nori, avocado, rice: the nori is listed above and is still counted.
+        assert_eq!(
+            salmon.at_home,
+            HomeCost {
+                things: 4,
+                priced: 2,
+                sum: Money::from_cents(1649)
+            }
+        );
+        assert_eq!(tuna.makes, "2");
+    }
+
+    #[test]
+    fn the_ordered_dish_is_the_one_of_the_recipe_on_the_most_orders_with_a_price() {
+        let dish = |name: &str, orders, cents: Option<i32>| Eaten {
+            name: name.to_owned(),
+            orders,
+            times: rust_decimal::Decimal::from(1),
+            places: 1,
+            last: date(2026, 10, 3),
+            price_of_one: cents.map(Money::from_cents),
+            usually: Vec::new(),
+            sometimes: Vec::new(),
+            drink: false,
+        };
+        let mut pizza = recipe("Pizza", &[], &["mozzarella"]);
+        pizza.dishes = vec!["Margherita Pizza".to_owned(), "Cheese Pie".to_owned()];
+        let book = RecipeBook::new(vec![pizza]).unwrap();
+        let eaten = [
+            dish("margherita pizza", 53, Some(3097)),
+            dish("Cheese Pie", 60, None),
+            dish("Cheese Pie", 4, Some(2000)),
+            dish("Pizza Bagel", 99, Some(500)),
+        ];
+        let made = baskets(&[book.named("Pizza").unwrap()], &book, &[], &[], &eaten);
+        assert_eq!(
+            made.first().and_then(|b| b.ordered.clone()),
+            Some(Ordered {
+                dish: "margherita pizza".to_owned(),
+                price_of_one: Money::from_cents(3097),
+                orders: 53,
+            })
+        );
+        // The control: no order has the dish, so nothing is compared.
+        let made = baskets(&[book.named("Pizza").unwrap()], &book, &[], &[], &[]);
+        assert_eq!(made.first().map(|b| b.ordered.is_none()), Some(true));
+    }
+
+    #[test]
+    fn the_price_last_paid_is_of_one_piece_or_of_the_weight_of_the_line() {
+        let quantity = |text: &str| Quantity::parse(text).unwrap();
+        let line = Money::from_cents(1497);
+        // Three dozens of eggs on one line: one dozen is the third.
+        assert_eq!(
+            price_last_paid(line, quantity("3"), SoldBy::Each),
+            Money::from_cents(499)
+        );
+        assert_eq!(price_last_paid(line, quantity("1"), SoldBy::Each), line);
+        // The half of a cent goes away from zero: 10.01 by 2 is 5.005.
+        assert_eq!(
+            price_last_paid(Money::from_cents(1001), quantity("2"), SoldBy::Each),
+            Money::from_cents(501)
+        );
+        // By weight the line is what was paid.
+        assert_eq!(
+            price_last_paid(line, quantity("1.37"), SoldBy::Weight),
+            line
         );
     }
 }
