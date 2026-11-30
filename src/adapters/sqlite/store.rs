@@ -1,0 +1,881 @@
+//! The store ports of `SqliteStore` (ADR 0032). Each port operation is one specific
+//! statement, or one transaction that this adapter owns (REAS-DATA-001, REAS-DATA-002).
+//!
+//! A transaction that writes begins with `BEGIN IMMEDIATE`: it takes the write lock at its
+//! start and waits for another writer there, and does not fail in its middle.
+
+use std::collections::HashSet;
+use std::str::FromStr;
+
+use jiff::civil::Date;
+use sqlx::{Sqlite, Transaction};
+
+use super::values::{
+    cents, date, date_text, decimal_of_thousandths, invalid_row, money, now_text, quantity,
+    shop_key, thousandths, time, time_text,
+};
+use super::{SqliteStore, database_error};
+use crate::application::ports::{
+    AliasOverview, AliasRequest, AttemptRecord, Catalog, GroceryStore, HomeSwaps, InsertOutcome,
+    KnownShops, MealFinish, MealStore, MealWritten, NewAddition, NewRawMessage, ParseFinish,
+    PendingMessage, ProductLabel, RawMessageStore, ShopChanged, ShopChoice, ShopChoices,
+    ShoppingList, StoreError,
+};
+use crate::domain::eaten::DishLine;
+use crate::domain::ids::{AdditionId, AliasId, MessageKey, OrderNumber, ProductId, RawMessageId};
+use crate::domain::list::{Addition, ItemText};
+use crate::domain::meal::MealName;
+use crate::domain::merge::{AliasFacts, Move};
+use crate::domain::money::Money;
+use crate::domain::recommend::Purchase;
+use crate::domain::states::{AddReason, KeyKind, MessageKind, ParseState, Platform, SoldBy};
+use crate::domain::swap::Swap;
+
+/// A message that waits: id, key, kind of key, kind, DKIM, time, parse state, version.
+type PendingRow = (i64, String, String, String, bool, String, String, i32);
+/// A dish line: order, restaurant, day, dish, options, thousandths, cents.
+type DishRow = (i64, String, String, String, Option<String>, i64, i64);
+/// A product: id, name, size, way of selling, department, latest printed name.
+type LabelRow = (
+    i64,
+    String,
+    Option<String>,
+    String,
+    Option<String>,
+    Option<String>,
+);
+
+/// The time that a shop without food has as its first time: the store keeps no time of it.
+const NO_TIME: &str = "1970-01-01T00:00:00.000000Z";
+
+/// The key of a stored message from its two columns. A row read back is outside data
+/// (REAS-SEC-002): a kind that the domain does not know, or a text that does not fit its
+/// kind, makes the row invalid. The reason names the rule and never the text.
+fn stored_key(id: i64, kind: &str, text: &str) -> Result<MessageKey, StoreError> {
+    let kind = KeyKind::from_str(kind).map_err(|e| invalid_row("raw_messages", id, &e))?;
+    MessageKey::from_parts(kind, text).map_err(|e| invalid_row("raw_messages", id, &e))
+}
+
+impl SqliteStore {
+    /// Begins a transaction that writes.
+    async fn begin(&self) -> Result<Transaction<'_, Sqlite>, StoreError> {
+        self.pool
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(|e| database_error("begin", e))
+    }
+}
+
+/// The amount of an optional amount, as cents.
+fn optional_cents(amount: Option<Money>) -> Result<Option<i64>, StoreError> {
+    amount.map(cents).transpose()
+}
+
+impl RawMessageStore for SqliteStore {
+    async fn newest_received_at(&self) -> Result<Option<jiff::Timestamp>, StoreError> {
+        let (newest,): (Option<String>,) =
+            sqlx::query_as("select max(received_at) from raw_messages")
+                .fetch_one(&self.pool)
+                .await
+                .map_err(|e| database_error("find the newest message", e))?;
+        newest
+            .map(|text| time("raw_messages", 0, &text))
+            .transpose()
+    }
+
+    async fn known_keys(&self) -> Result<HashSet<MessageKey>, StoreError> {
+        let rows: Vec<(i64, String, String)> =
+            sqlx::query_as("select id, key_kind, message_key from raw_messages")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| database_error("list message keys", e))?;
+        rows.into_iter()
+            .map(|(id, kind, text)| stored_key(id, &kind, &text))
+            .collect()
+    }
+
+    async fn insert(&self, message: &NewRawMessage) -> Result<InsertOutcome, StoreError> {
+        let row: Option<(i64,)> = sqlx::query_as(
+            "insert into raw_messages \
+               (platform, message_key, key_kind, received_at, kind, dkim_pass, source_sha256, \
+                imported_at) \
+             values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             on conflict do nothing \
+             returning id",
+        )
+        .bind(message.platform.as_str())
+        .bind(message.key.as_str())
+        .bind(message.key.kind().as_str())
+        .bind(time_text(message.received_at))
+        .bind(message.kind.as_str())
+        .bind(message.dkim_pass)
+        .bind(&message.source_sha256[..])
+        .bind(now_text())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| database_error("insert raw message", e))?;
+        match row {
+            Some((id,)) => Ok(InsertOutcome::Inserted(
+                RawMessageId::new(id).map_err(|e| invalid_row("raw_messages", id, &e))?,
+            )),
+            None => Ok(InsertOutcome::AlreadyKnown),
+        }
+    }
+
+    async fn pending(&self, platform: Platform) -> Result<Vec<PendingMessage>, StoreError> {
+        let rows: Vec<PendingRow> = sqlx::query_as(
+            "select id, message_key, key_kind, kind, dkim_pass, received_at, parse_state, version \
+             from raw_messages \
+             where platform = ?1 and parse_state in ('fetched', 'partial', 'failed', 'unsupported') \
+             order by received_at, id",
+        )
+        .bind(platform.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list pending messages", e))?;
+        rows.into_iter()
+            .map(
+                |(
+                    id,
+                    message_key,
+                    key_kind,
+                    kind,
+                    dkim_pass,
+                    received_at,
+                    parse_state,
+                    version,
+                )| {
+                    let invalid = |e: &dyn std::fmt::Display| invalid_row("raw_messages", id, e);
+                    Ok(PendingMessage {
+                        id: RawMessageId::new(id).map_err(|e| invalid(&e))?,
+                        key: stored_key(id, &key_kind, &message_key)?,
+                        kind: MessageKind::from_str(&kind).map_err(|e| invalid(&e))?,
+                        dkim_pass,
+                        received_at: time("raw_messages", id, &received_at)?,
+                        // This store has no page of a mail (ADR 0021): the import hands the
+                        // page of a message to the parse step.
+                        body_html: None,
+                        parse_state: ParseState::from_str(&parse_state).map_err(|e| invalid(&e))?,
+                        version,
+                    })
+                },
+            )
+            .collect()
+    }
+}
+
+/// Writes the attempt of a parse inside the transaction of the parse.
+async fn insert_attempt(
+    tx: &mut Transaction<'_, Sqlite>,
+    message_id: i64,
+    attempt: &AttemptRecord,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "insert into parse_attempts \
+           (raw_message_id, parser_name, parser_version, outcome, error, anomaly_count, attempted_at) \
+         values (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )
+    .bind(message_id)
+    .bind(attempt.parser.name)
+    .bind(attempt.parser.version)
+    .bind(attempt.outcome.as_str())
+    .bind(&attempt.error)
+    .bind(attempt.anomaly_count)
+    .bind(now_text())
+    .execute(&mut **tx)
+    .await
+    .map_err(|e| database_error("insert parse attempt", e))?;
+    Ok(())
+}
+
+impl GroceryStore for SqliteStore {
+    async fn finish_parse(&self, finish: &ParseFinish<'_>) -> Result<(), StoreError> {
+        let mut tx = self.begin().await?;
+        let message_id = finish.message.get();
+        insert_attempt(&mut tx, message_id, &finish.attempt).await?;
+
+        let mut order_number: Option<&str> = None;
+        if let Some(order) = &finish.order {
+            let receipt = order.receipt;
+            let number = receipt.order_number.as_str();
+            order_number = Some(number);
+            sqlx::query(
+                "delete from order_line_anomalies where order_number = ?1 or raw_message_id = ?2",
+            )
+            .bind(number)
+            .bind(message_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database_error("delete anomalies", e))?;
+            sqlx::query("delete from grocery_orders where order_number = ?1")
+                .bind(number)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| database_error("delete order", e))?;
+            sqlx::query(
+                "insert into grocery_orders \
+                   (order_number, delivery_date, delivery_window, receipt_raw_message_id, \
+                    parser_name, parser_version, subtotal_cents, tax_cents, bottle_deposit_cents, \
+                    delivery_fee_cents, service_fee_cents, tip_cents, total_cents, reconciled, \
+                    sender_check, parsed_at) \
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+            )
+            .bind(number)
+            .bind(date_text(receipt.delivery_date))
+            .bind(&receipt.delivery_window)
+            .bind(message_id)
+            .bind(finish.attempt.parser.name)
+            .bind(finish.attempt.parser.version)
+            .bind(cents(receipt.totals.subtotal)?)
+            .bind(optional_cents(receipt.totals.tax)?)
+            .bind(optional_cents(receipt.totals.bottle_deposit)?)
+            .bind(optional_cents(receipt.totals.delivery_fee)?)
+            .bind(optional_cents(receipt.totals.service_fee)?)
+            .bind(optional_cents(receipt.totals.tip)?)
+            .bind(cents(receipt.totals.total)?)
+            .bind(order.reconciled)
+            .bind(order.sender_check.as_str())
+            .bind(now_text())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database_error("insert order", e))?;
+
+            for (line, alias) in receipt.lines.iter().zip(&order.alias_ids) {
+                let flags = serde_json::Value::from(line.flags.as_letters()).to_string();
+                sqlx::query(
+                    "insert into grocery_order_lines \
+                       (order_number, line_no, department, raw_name, alias_id, \
+                        qty_first_thousandths, qty_second_thousandths, weight_thousandths, \
+                        weight_unit, unit_price_cents, unit_price_per, options_price_cents, \
+                        final_price_cents, flags, billed_qty_thousandths) \
+                     values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                )
+                .bind(number)
+                .bind(i32::try_from(line.line_no).unwrap_or(i32::MAX))
+                .bind(&line.department)
+                .bind(&line.raw_name)
+                .bind(alias.get())
+                .bind(thousandths(line.qty_first)?)
+                .bind(thousandths(line.qty_second)?)
+                .bind(
+                    line.weight
+                        .as_ref()
+                        .map(|w| thousandths(w.value))
+                        .transpose()?,
+                )
+                .bind(line.weight.as_ref().map(|w| w.unit.as_str()))
+                .bind(line.unit_price.map(|u| cents(u.amount)).transpose()?)
+                .bind(line.unit_price.map(|u| u.per.as_str()))
+                .bind(optional_cents(line.options_price)?)
+                .bind(cents(line.final_price)?)
+                .bind(flags)
+                .bind(thousandths(line.billed_qty())?)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| database_error("insert order line", e))?;
+            }
+            for anomaly in &receipt.anomalies {
+                // The store keeps the place and the reason of an anomaly and no cell of
+                // the row (ADR 0021).
+                sqlx::query(
+                    "insert into order_line_anomalies \
+                       (raw_message_id, order_number, row_index, raw_cells, reason) \
+                     values (?1, ?2, ?3, '[]', ?4)",
+                )
+                .bind(message_id)
+                .bind(number)
+                .bind(i32::try_from(anomaly.row_index).unwrap_or(i32::MAX))
+                .bind(&anomaly.reason)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| database_error("insert anomaly", e))?;
+            }
+        }
+
+        // The guarded transition (REAS-STATE-003): exactly one row, or nothing happened.
+        let result = sqlx::query(
+            "update raw_messages \
+             set parse_state = ?1, version = version + 1, order_number = coalesce(?2, order_number) \
+             where id = ?3 and parse_state = ?4 and version = ?5",
+        )
+        .bind(finish.next_state.as_str())
+        .bind(order_number)
+        .bind(message_id)
+        .bind(finish.expected_state.as_str())
+        .bind(finish.expected_version)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| database_error("transition message", e))?;
+        if result.rows_affected() != 1 {
+            // Dropping the transaction rolls it back.
+            return Err(StoreError::Conflict {
+                message: finish.message,
+                expected: finish.expected_state,
+                version: finish.expected_version,
+            });
+        }
+        tx.commit().await.map_err(|e| database_error("commit", e))
+    }
+
+    async fn purchases(&self) -> Result<Vec<Purchase>, StoreError> {
+        let rows: Vec<(i64, String, String, i64, i64)> = sqlx::query_as(
+            "select product_id, order_number, delivery_date, billed_qty_thousandths, \
+                    final_price_cents from purchases",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list purchases", e))?;
+        rows.into_iter()
+            .map(|(id, order_number, delivery_date, billed, price)| {
+                Ok(Purchase {
+                    product: ProductId::new(id).map_err(|e| invalid_row("purchases", id, &e))?,
+                    order_number: OrderNumber::parse(&order_number)
+                        .map_err(|e| invalid_row("purchases", id, &e))?,
+                    delivery_date: date("purchases", id, &delivery_date)?,
+                    quantity: quantity("purchases", id, billed)?,
+                    price: money("purchases", id, price)?,
+                    units: decimal_of_thousandths(billed),
+                })
+            })
+            .collect()
+    }
+
+    async fn delivery_dates(&self) -> Result<Vec<Date>, StoreError> {
+        let rows: Vec<(String,)> =
+            sqlx::query_as("select delivery_date from grocery_orders order by delivery_date")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| database_error("list delivery dates", e))?;
+        rows.iter()
+            .map(|(text,)| date("grocery_orders", 0, text))
+            .collect()
+    }
+
+    async fn muted_products(&self) -> Result<HashSet<ProductId>, StoreError> {
+        let rows: Vec<(i64,)> =
+            sqlx::query_as("select product_id from product_preferences where muted = 1")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| database_error("list muted products", e))?;
+        rows.into_iter()
+            .map(|(id,)| ProductId::new(id).map_err(|e| invalid_row("product_preferences", id, &e)))
+            .collect()
+    }
+}
+
+impl ShoppingList for SqliteStore {
+    async fn add_addition(&self, addition: &NewAddition<'_>) -> Result<AdditionId, StoreError> {
+        let (id,): (i64,) = sqlx::query_as(
+            "insert into list_additions (item_text, product_id, reason, added_on, created_at) \
+             values (?1, ?2, ?3, ?4, ?5) returning id",
+        )
+        .bind(addition.item.as_str())
+        .bind(addition.product.map(ProductId::get))
+        .bind(addition.reason.as_str())
+        .bind(date_text(addition.added_on))
+        .bind(now_text())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| database_error("add an addition", e))?;
+        AdditionId::new(id).map_err(|e| invalid_row("list_additions", id, &e))
+    }
+
+    async fn open_additions(&self) -> Result<Vec<Addition>, StoreError> {
+        let rows: Vec<(i64, String, Option<i64>, String, String)> = sqlx::query_as(
+            "select id, item_text, product_id, reason, added_on from list_additions \
+              where added_on >= coalesce((select max(delivery_date) from grocery_orders), added_on) \
+              order by added_on, id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list open additions", e))?;
+        rows.into_iter()
+            .map(|(id, item, product, reason, added_on)| {
+                let invalid = |e: &dyn std::fmt::Display| invalid_row("list_additions", id, e);
+                Ok(Addition {
+                    id: AdditionId::new(id).map_err(|e| invalid(&e))?,
+                    item: ItemText::parse(&item).map_err(|e| invalid(&e))?,
+                    product: product
+                        .map(ProductId::new)
+                        .transpose()
+                        .map_err(|e| invalid(&e))?,
+                    reason: reason.parse::<AddReason>().map_err(|e| invalid(&e))?,
+                    added_on: date("list_additions", id, &added_on)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn drop_addition(&self, id: AdditionId) -> Result<bool, StoreError> {
+        let done = sqlx::query("delete from list_additions where id = ?1")
+            .bind(id.get())
+            .execute(&self.pool)
+            .await
+            .map_err(|e| database_error("drop an addition", e))?;
+        Ok(done.rows_affected() == 1)
+    }
+}
+
+impl HomeSwaps for SqliteStore {
+    async fn swaps(&self) -> Result<Vec<Swap>, StoreError> {
+        let rows: Vec<(i64, String, String, bool)> =
+            sqlx::query_as("select id, recipe_says, at_home, dietary from home_swaps order by id")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| database_error("list home swaps", e))?;
+        rows.into_iter()
+            .map(|(id, says, at_home, dietary)| {
+                Swap::new(&says, &at_home, dietary).map_err(|e| invalid_row("home_swaps", id, &e))
+            })
+            .collect()
+    }
+
+    async fn put_swap(&self, swap: &Swap) -> Result<bool, StoreError> {
+        let mut tx = self.begin().await?;
+        let (known,): (bool,) =
+            sqlx::query_as("select exists (select 1 from home_swaps where recipe_says = ?1)")
+                .bind(swap.says())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| database_error("look for the home swap", e))?;
+        sqlx::query(
+            "insert into home_swaps (recipe_says, at_home, dietary, created_at) \
+             values (?1, ?2, ?3, ?4) \
+             on conflict (recipe_says) do update \
+             set at_home = excluded.at_home, dietary = excluded.dietary",
+        )
+        .bind(swap.says())
+        .bind(swap.at_home())
+        .bind(swap.dietary())
+        .bind(now_text())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| database_error("store home swap", e))?;
+        tx.commit().await.map_err(|e| database_error("commit", e))?;
+        Ok(!known)
+    }
+
+    async fn remove_swap(&self, says: &str) -> Result<bool, StoreError> {
+        // The same form as a side of a swap has: one space between words, small letters.
+        let says = says
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        let removed = sqlx::query("delete from home_swaps where recipe_says = ?1")
+            .bind(says)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| database_error("remove home swap", e))?
+            .rows_affected();
+        Ok(removed > 0)
+    }
+}
+
+// The key of a shop is the SHA-256 of its name in small letters, made by `shop_key`.
+impl ShopChoices for SqliteStore {
+    async fn choice_of(
+        &self,
+        platform: Platform,
+        shop: &MealName,
+    ) -> Result<ShopChoice, StoreError> {
+        let key = shop_key(shop.as_str());
+        sqlx::query(
+            "insert into shop_choices (platform, name_sha256, name, first_seen) \
+             values (?1, ?2, ?3, ?4) \
+             on conflict (platform, name_sha256) do nothing",
+        )
+        .bind(platform.as_str())
+        .bind(&key)
+        .bind(shop.as_str())
+        .bind(now_text())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| database_error("remember shop", e))?;
+        let (food,): (Option<bool>,) = sqlx::query_as(
+            "select food from shop_choices where platform = ?1 and name_sha256 = ?2",
+        )
+        .bind(platform.as_str())
+        .bind(&key)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| database_error("read shop choice", e))?;
+        Ok(match food {
+            Some(true) => ShopChoice::Food,
+            Some(false) => ShopChoice::NoFood,
+            None => ShopChoice::Waiting,
+        })
+    }
+
+    async fn choose(
+        &self,
+        platform: Platform,
+        shop: &MealName,
+        food: bool,
+    ) -> Result<ShopChanged, StoreError> {
+        let key = shop_key(shop.as_str());
+        let mut tx = self.begin().await?;
+        let (was_known,): (bool,) = sqlx::query_as(
+            "select exists (select 1 from shop_choices where platform = ?1 and name_sha256 = ?2)",
+        )
+        .bind(platform.as_str())
+        .bind(&key)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| database_error("look for the shop", e))?;
+        // The name stays for a shop that sells food and goes for one that sells none, and
+        // with it the time when the store saw the shop first.
+        sqlx::query(
+            "insert into shop_choices (platform, name_sha256, name, food, first_seen) \
+             values (?1, ?2, ?3, ?4, ?5) \
+             on conflict (platform, name_sha256) do update \
+             set food = excluded.food, name = excluded.name, \
+                 first_seen = case when excluded.food = 1 then shop_choices.first_seen \
+                                   else excluded.first_seen end",
+        )
+        .bind(platform.as_str())
+        .bind(&key)
+        .bind(food.then(|| shop.as_str()))
+        .bind(food)
+        .bind(if food { now_text() } else { NO_TIME.to_owned() })
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| database_error("store shop choice", e))?;
+        let mut orders_removed = 0;
+        if !food {
+            // The name of a restaurant is compared without regard to capitals here and not
+            // in a statement: SQLite makes small letters of the letters of ASCII only.
+            let orders: Vec<(i64, i64, String)> = sqlx::query_as(
+                "select id, receipt_raw_message_id, restaurant_name from restaurant_orders \
+                 where platform = ?1",
+            )
+            .bind(platform.as_str())
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| database_error("list the orders of the platform", e))?;
+            let wanted = shop.as_str().to_lowercase();
+            for (order_id, message_id, _) in orders
+                .iter()
+                .filter(|(_, _, name)| name.to_lowercase() == wanted)
+            {
+                // The message of the order waits again: when the user says "food" later,
+                // the next import reads it. A message in the state `parsed` is not read
+                // again.
+                sqlx::query(
+                    "update raw_messages set parse_state = 'unsupported', version = version + 1 \
+                     where id = ?1",
+                )
+                .bind(message_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| database_error("let the message of the shop wait again", e))?;
+                let removed = sqlx::query("delete from restaurant_orders where id = ?1")
+                    .bind(order_id)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| database_error("delete the order of a shop without food", e))?
+                    .rows_affected();
+                orders_removed = u64::saturating_add(orders_removed, removed);
+            }
+        }
+        tx.commit().await.map_err(|e| database_error("commit", e))?;
+        Ok(ShopChanged {
+            was_known,
+            orders_removed,
+        })
+    }
+
+    async fn known_shops(&self, platform: Platform) -> Result<KnownShops, StoreError> {
+        let mut rows: Vec<(Option<String>, Option<bool>, String)> =
+            sqlx::query_as("select name, food, first_seen from shop_choices where platform = ?1")
+                .bind(platform.as_str())
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| database_error("list shops", e))?;
+        // By the name without regard to capitals, then by the time of the first receipt.
+        rows.sort_by_cached_key(|(name, _, first_seen)| {
+            (name.as_deref().map(str::to_lowercase), first_seen.clone())
+        });
+        let mut known = KnownShops::default();
+        for (name, food, _) in rows {
+            let parsed = |name: Option<String>| {
+                MealName::parse(name.as_deref().unwrap_or_default())
+                    .map_err(|e| invalid_row("shop_choices", 0, &e))
+            };
+            match food {
+                Some(true) => known.food.push(parsed(name)?),
+                None => known.waiting.push(parsed(name)?),
+                Some(false) => known.no_food = known.no_food.saturating_add(1),
+            }
+        }
+        Ok(known)
+    }
+}
+
+impl MealStore for SqliteStore {
+    async fn finish_meal_parse(&self, finish: &MealFinish<'_>) -> Result<MealWritten, StoreError> {
+        let mut tx = self.begin().await?;
+        let message_id = finish.message.get();
+        insert_attempt(&mut tx, message_id, &finish.attempt).await?;
+
+        let mut written = MealWritten::NoOrder;
+        if let Some(order) = &finish.order {
+            let receipt = order.receipt;
+            // The order of a message is replaced: its dishes go with it.
+            sqlx::query("delete from restaurant_orders where receipt_raw_message_id = ?1")
+                .bind(message_id)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| database_error("delete restaurant order", e))?;
+            // One order number of a platform is one order: when another message has it, no
+            // row comes back, and this mail is a second mail of that order.
+            let inserted: Option<(i64,)> = sqlx::query_as(
+                "insert into restaurant_orders \
+                   (receipt_raw_message_id, platform, order_ref, restaurant_name, ordered_on, \
+                    subtotal_cents, total_cents, reconciled, parser_name, parser_version, parsed_at) \
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
+                 on conflict (platform, order_ref) where order_ref is not null do nothing \
+                 returning id",
+            )
+            .bind(message_id)
+            .bind(order.platform.as_str())
+            .bind(&receipt.order_ref)
+            .bind(receipt.restaurant.as_str())
+            .bind(date_text(order.ordered_on))
+            .bind(cents(receipt.subtotal)?)
+            .bind(optional_cents(receipt.total)?)
+            .bind(order.reconciled)
+            .bind(finish.attempt.parser.name)
+            .bind(finish.attempt.parser.version)
+            .bind(now_text())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| database_error("insert restaurant order", e))?;
+            // The dishes go with the order: a second mail of an order writes none.
+            if let Some((order_id,)) = inserted {
+                written = MealWritten::Order;
+                for dish in &receipt.dishes {
+                    sqlx::query(
+                        "insert into restaurant_order_lines \
+                           (order_id, line_no, dish_name, detail, quantity_thousandths, price_cents) \
+                         values (?1, ?2, ?3, ?4, ?5, ?6)",
+                    )
+                    .bind(order_id)
+                    .bind(i32::try_from(dish.line_no).unwrap_or(i32::MAX))
+                    .bind(dish.name.as_str())
+                    .bind(&dish.detail)
+                    .bind(thousandths(dish.quantity)?)
+                    .bind(cents(dish.price)?)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| database_error("insert restaurant order line", e))?;
+                }
+            } else {
+                written = MealWritten::SecondMail;
+            }
+        }
+
+        // The guarded transition (REAS-STATE-003): exactly one row, or nothing happened.
+        let result = sqlx::query(
+            "update raw_messages set parse_state = ?1, version = version + 1 \
+             where id = ?2 and parse_state = ?3 and version = ?4",
+        )
+        .bind(finish.next_state.as_str())
+        .bind(message_id)
+        .bind(finish.expected_state.as_str())
+        .bind(finish.expected_version)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| database_error("transition message", e))?;
+        if result.rows_affected() != 1 {
+            // Dropping the transaction rolls it back.
+            return Err(StoreError::Conflict {
+                message: finish.message,
+                expected: finish.expected_state,
+                version: finish.expected_version,
+            });
+        }
+        tx.commit().await.map_err(|e| database_error("commit", e))?;
+        Ok(written)
+    }
+
+    async fn dish_lines(&self) -> Result<Vec<DishLine>, StoreError> {
+        let rows: Vec<DishRow> = sqlx::query_as(
+            "select o.id, o.restaurant_name, o.ordered_on, l.dish_name, l.detail, \
+                    l.quantity_thousandths, l.price_cents \
+             from restaurant_order_lines l join restaurant_orders o on o.id = l.order_id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list dish lines", e))?;
+        rows.into_iter()
+            .map(|(id, restaurant, ordered_on, name, detail, qty, price)| {
+                Ok(DishLine {
+                    order: id,
+                    restaurant,
+                    ordered_on: date("restaurant_orders", id, &ordered_on)?,
+                    name,
+                    detail,
+                    quantity: quantity("restaurant_order_lines", id, qty)?,
+                    price: money("restaurant_order_lines", id, price)?,
+                })
+            })
+            .collect()
+    }
+}
+
+impl Catalog for SqliteStore {
+    async fn resolve_alias(&self, request: &AliasRequest<'_>) -> Result<AliasId, StoreError> {
+        let name_norm = request.normalized.name_norm.as_str();
+        let size_norm = request.normalized.size_norm.as_str();
+        // One transaction that holds the write lock from its start: no other writer makes
+        // the same alias between the look and the insert.
+        let mut tx = self.begin().await?;
+        let existing: Option<(i64,)> = sqlx::query_as(
+            "select id from product_aliases where name_norm = ?1 and size_norm = ?2",
+        )
+        .bind(name_norm)
+        .bind(size_norm)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| database_error("find alias", e))?;
+        if let Some((id,)) = existing {
+            return AliasId::new(id).map_err(|e| invalid_row("product_aliases", id, &e));
+        }
+        let (product_id,): (i64,) = sqlx::query_as(
+            "insert into products (display_name, size_text, sold_by, department, created_at) \
+             values (?1, ?2, ?3, ?4, ?5) returning id",
+        )
+        .bind(&request.normalized.display_name)
+        .bind(&request.normalized.size_text)
+        .bind(request.sold_by.as_str())
+        .bind(request.department)
+        .bind(now_text())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| database_error("insert product", e))?;
+        let (id,): (i64,) = sqlx::query_as(
+            "insert into product_aliases \
+               (name_norm, size_norm, product_url_path, product_id, home_product_id, source, \
+                first_seen_raw_name) \
+             values (?1, ?2, ?3, ?4, ?4, 'auto', ?5) returning id",
+        )
+        .bind(name_norm)
+        .bind(size_norm)
+        .bind(request.product_url_path)
+        .bind(product_id)
+        .bind(request.raw_name)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| database_error("insert alias", e))?;
+        tx.commit().await.map_err(|e| database_error("commit", e))?;
+        AliasId::new(id).map_err(|e| invalid_row("product_aliases", id, &e))
+    }
+
+    async fn product_labels(&self) -> Result<Vec<ProductLabel>, StoreError> {
+        let rows: Vec<LabelRow> = sqlx::query_as(
+            "select p.id, p.display_name, p.size_text, p.sold_by, p.department, \
+                        (select l.raw_name from grocery_order_lines l \
+                           join product_aliases a on a.id = l.alias_id \
+                           join grocery_orders o on o.order_number = l.order_number \
+                          where a.product_id = p.id \
+                          order by o.delivery_date desc, l.line_no limit 1) as latest_raw_name \
+                 from products p order by p.id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list product labels", e))?;
+        rows.into_iter()
+            .map(
+                |(id, display_name, size_text, sold_by, department, latest_raw_name)| {
+                    Ok(ProductLabel {
+                        id: ProductId::new(id).map_err(|e| invalid_row("products", id, &e))?,
+                        latest_raw_name: latest_raw_name.unwrap_or_else(|| display_name.clone()),
+                        display_name,
+                        size_text,
+                        sold_by: sold_by
+                            .parse::<SoldBy>()
+                            .map_err(|e| invalid_row("products", id, &e))?,
+                        department,
+                    })
+                },
+            )
+            .collect()
+    }
+
+    async fn alias_overviews(&self) -> Result<Vec<AliasOverview>, StoreError> {
+        #[derive(sqlx::FromRow)]
+        struct AliasRow {
+            id: i64,
+            product_id: i64,
+            home_product_id: i64,
+            name_norm: String,
+            size_norm: String,
+            first_seen_raw_name: String,
+            sold_by: String,
+            orders: i64,
+            first: Option<String>,
+            last: Option<String>,
+        }
+        let rows: Vec<AliasRow> = sqlx::query_as(
+            "select a.id, a.product_id, a.home_product_id, a.name_norm, a.size_norm, \
+                    a.first_seen_raw_name, h.sold_by, \
+                    count(distinct l.order_number) as orders, \
+                    min(o.delivery_date) as first, max(o.delivery_date) as last \
+             from product_aliases a \
+             join products h on h.id = a.home_product_id \
+             left join grocery_order_lines l on l.alias_id = a.id \
+             left join grocery_orders o on o.order_number = l.order_number \
+             group by a.id, h.sold_by order by a.id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list aliases", e))?;
+        rows.into_iter()
+            .map(|row| {
+                let id = row.id;
+                let invalid = |e: &dyn std::fmt::Display| invalid_row("product_aliases", id, e);
+                let day = |text: Option<String>| {
+                    text.map(|text| date("product_aliases", id, &text))
+                        .transpose()
+                };
+                Ok(AliasOverview {
+                    facts: AliasFacts {
+                        alias: AliasId::new(id).map_err(|e| invalid(&e))?,
+                        product: ProductId::new(row.product_id).map_err(|e| invalid(&e))?,
+                        home: ProductId::new(row.home_product_id).map_err(|e| invalid(&e))?,
+                        name_norm: row.name_norm,
+                        size_norm: row.size_norm,
+                        sold_by: row.sold_by.parse::<SoldBy>().map_err(|e| invalid(&e))?,
+                    },
+                    printed_name: row.first_seen_raw_name,
+                    orders: u64::try_from(row.orders).unwrap_or(0),
+                    first: day(row.first)?,
+                    last: day(row.last)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn move_aliases(&self, moves: &[Move]) -> Result<(), StoreError> {
+        let mut tx = self.begin().await?;
+        for change in moves {
+            let done = sqlx::query("update product_aliases set product_id = ?2 where id = ?1")
+                .bind(change.alias.get())
+                .bind(change.to.get())
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| database_error("move alias", e))?
+                .rows_affected();
+            if done != 1 {
+                // The alias was there when the plan was made. Nothing is committed.
+                return Err(StoreError::InvalidRow {
+                    table: "product_aliases",
+                    id: change.alias.get(),
+                    reason: "the alias to move is not in the store".to_owned(),
+                });
+            }
+        }
+        tx.commit().await.map_err(|e| database_error("commit", e))
+    }
+}
