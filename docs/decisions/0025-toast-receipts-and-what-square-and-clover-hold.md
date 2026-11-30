@@ -48,7 +48,7 @@ After [ADR 0024](/decisions/0024-the-dishes-of-a-seamless-receipt.md) three plat
 * The name of the server of the restaurant, which a Toast receipt prints, is in no field: a line with a colon is no option. The address of the restaurant is not stored: the name is the text before it.
 * The rules read a line by its place and its form. A receipt of an order for delivery was not among the 32 of the maintainer, and it can print the name and the address of the person who ordered. The rules refuse such a line below a dish, and they read the name of the restaurant in the head only. What they cannot tell apart: a head line of a person, `Pat Example 12 Main St ...`, has the form of a restaurant; and a note without a colon and without a number, such as "no peanuts", is stored as an option.
 * 4 Toast receipts of the maintainer name the restaurant in a picture and not in text. They fail with "no restaurant name", as does one whose head starts with a sentence about a gift card.
-* The receipts of Square stay in the state `fetched`. The parser of a Square receipt is written and is not in the program: it comes with the change that lets the maintainer choose the shops.
+* The receipts of Square stay in the state `fetched`. The parser of a Square receipt is written and is not in the program: it comes with the change that lets the maintainer choose the shops, [ADR 0026](/decisions/0026-the-user-says-which-shops-of-square-sell-food.md).
 * The office of a doctor among the shops of Square is the reason to ask before a Square receipt is stored: a tool for groceries and meals shall not hold a visit to a doctor.
 * The target `receipt` of the fuzz tests reads each page also with the Toast parser.
 

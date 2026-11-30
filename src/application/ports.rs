@@ -16,7 +16,7 @@ use crate::domain::identity::Normalized;
 pub use crate::domain::ids::AliasId;
 use crate::domain::ids::{AdditionId, MessageKey, ProductId, RawMessageId};
 use crate::domain::list::{Addition, ItemText};
-use crate::domain::meal::MealReceipt;
+use crate::domain::meal::{MealName, MealReceipt};
 use crate::domain::merge::{AliasFacts, Move};
 use crate::domain::receipt::Receipt;
 use crate::domain::recommend::Purchase;
@@ -633,6 +633,79 @@ pub struct MealFinish<'a> {
     /// The order that the attempt made. It replaces a stored order of the same message.
     /// `None` when the attempt made no order; no order row changes then.
     pub order: Option<MealWrite<'a>>,
+}
+
+/// What the user said about a shop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShopChoice {
+    /// The shop sells food: its receipts are stored.
+    Food,
+    /// The shop sells no food: nothing of its receipts is stored.
+    NoFood,
+    /// The user has not said yet. Nothing is stored until then.
+    Waiting,
+}
+
+/// What [`ShopChoices::choose`] changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShopChanged {
+    /// Whether the store knew a shop with this name before the choice.
+    pub was_known: bool,
+    /// How many orders of the shop were removed. Zero for a choice of "food".
+    pub orders_removed: u64,
+}
+
+/// The shops that the store knows of one platform, for `qm shops --list`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KnownShops {
+    /// The shops that sell food, by name.
+    pub food: Vec<MealName>,
+    /// The shops that wait for a choice, by name.
+    pub waiting: Vec<MealName>,
+    /// How many shops sell no food. The store does not hold their names.
+    pub no_food: u64,
+}
+
+/// The choices of the user about the shops of a platform whose shops are of many kinds.
+#[expect(
+    async_fn_in_trait,
+    reason = "a native async fn in a port (REAS-ARCH-006); each use case runs on the task of the composition root, so no caller needs the future to be Send"
+)]
+pub trait ShopChoices {
+    /// The choice for a shop. A shop that the store does not know is remembered by name as
+    /// one that waits.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] when the connection or a statement fails.
+    async fn choice_of(
+        &self,
+        platform: Platform,
+        shop: &MealName,
+    ) -> Result<ShopChoice, StoreError>;
+    /// Stores the choice of the user for a shop, known or not. For "no food" the name of the
+    /// shop and the time when the store saw it first are removed from the store, and so is
+    /// each order of the shop; the messages of those orders wait for a parser again, so that
+    /// a later "food" reads them again. The result says whether the store knew the shop
+    /// and how many orders went: a name with another spelling is another shop.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] when the connection or a statement fails; nothing changes
+    /// then.
+    async fn choose(
+        &self,
+        platform: Platform,
+        shop: &MealName,
+        food: bool,
+    ) -> Result<ShopChanged, StoreError>;
+    /// The shops of a platform that the store knows.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored name is not a name.
+    async fn known_shops(&self, platform: Platform) -> Result<KnownShops, StoreError>;
 }
 
 /// What [`MealStore::finish_meal_parse`] did with the order of an attempt.

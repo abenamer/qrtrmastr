@@ -15,7 +15,9 @@ use crate::application::list::Added;
 use crate::application::meals::MealReport;
 use crate::application::outline::OutlineReport;
 use crate::application::parse::ParseReport;
+use crate::application::ports::{KnownShops, ShopChanged};
 use crate::application::recommend::{DueReport, HabitReport, SimpleReport};
+use crate::domain::meal::MealName;
 use crate::domain::recommend::Status;
 use crate::domain::states::{AddReason, MessageKind, Platform};
 
@@ -170,6 +172,23 @@ pub enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// Say which shops of Square sell food. Square is the payment system of shops of every
+    /// kind, and `qm` stores the receipts of the shops that you name as food and of no
+    /// other. Without an option the command asks about each shop that waits. After your
+    /// answers, import the mail again.
+    Shops {
+        /// A shop that sells food, by its name: `qm shops --food "Example Bakery"`.
+        #[arg(long, value_name = "NAME")]
+        food: Vec<String>,
+        /// A shop that sells no food. Its name and its orders are removed from the store.
+        /// The name that you type stays in the history of your shell; the question of
+        /// `qm shops` without an option leaves none.
+        #[arg(long, value_name = "NAME")]
+        not_food: Vec<String>,
+        /// List the shops and change nothing.
+        #[arg(long, conflicts_with_all = ["food", "not_food"])]
+        list: bool,
+    },
     /// Say which receipt names are one item to you. A store renames a product, and you
     /// switch from one product to another that you use the same way; `qm due` then counts
     /// them as one. Two sizes are never one item.
@@ -304,6 +323,9 @@ pub fn render_meals(platform: Platform, report: &MealReport) -> String {
             "{platform} receipts parsed {}, partial {}, failed {}, unsupported {}, dish rows not read {}",
             report.parsed, report.partial, report.failed, report.unsupported, report.unread_rows
         ));
+        if report.no_food > 0 {
+            out.push_str(&format!(", of shops without food {}", report.no_food));
+        }
         if report.second_mails > 0 {
             out.push_str(&format!(
                 ", second mails of a stored order {}",
@@ -314,6 +336,12 @@ pub fn render_meals(platform: Platform, report: &MealReport) -> String {
             out.push_str(&format!(", conflicts {}", report.conflicts));
         }
         out.push('\n');
+    }
+    if report.waiting_for_a_choice > 0 {
+        out.push_str(&format!(
+            "{} {platform} receipt(s) are of shops that wait for your choice: run `qm shops`, then import again\n",
+            report.waiting_for_a_choice
+        ));
     }
     out.push_str(&never_read_line(platform.as_str(), report.never_read));
     out
@@ -618,6 +646,94 @@ pub fn render_added(added: &Added) -> String {
         terminal_text(added.item.as_str()),
         added.reason.phrase()
     )
+}
+
+/// What the user answered about one shop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShopAnswer {
+    /// The shop sells food.
+    Food,
+    /// The shop sells no food.
+    NoFood,
+    /// No answer now; the shop waits.
+    Skip,
+    /// Stop asking.
+    Quit,
+}
+
+/// Asks whether a shop sells food, until the answer is `y`, `n`, `s` or `q`. `Quit` when the
+/// input ends first. The name of a shop is text of a receipt and goes through
+/// [`terminal_text`].
+///
+/// # Errors
+///
+/// The error of the input or of the output when a read, a write or a flush fails.
+pub fn ask_shop(
+    shop: &str,
+    mut input: impl std::io::BufRead,
+    mut output: impl std::io::Write,
+) -> std::io::Result<ShopAnswer> {
+    loop {
+        write!(
+            output,
+            "{}: does it sell food? [y]es, [n]o, [s]kip, [q]uit> ",
+            terminal_text(shop)
+        )?;
+        output.flush()?;
+        let mut line = String::new();
+        if input.read_line(&mut line)? == 0 {
+            return Ok(ShopAnswer::Quit);
+        }
+        match line.trim().to_lowercase().as_str() {
+            "y" | "yes" => return Ok(ShopAnswer::Food),
+            "n" | "no" => return Ok(ShopAnswer::NoFood),
+            "s" | "skip" | "" => return Ok(ShopAnswer::Skip),
+            "q" | "quit" => return Ok(ShopAnswer::Quit),
+            _ => {}
+        }
+    }
+}
+
+/// The line of `qm shops --food NAME` and `qm shops --not-food NAME` for one name: what was
+/// stored, and for a name that the store did not know, that nothing of a shop was removed.
+/// A name with another spelling than the one of the receipts is another shop to the store.
+pub fn render_shop_changed(shop: &MealName, food: bool, changed: ShopChanged) -> String {
+    let name = terminal_text(shop.as_str());
+    match (food, changed.was_known) {
+        (true, true) => format!("{name}: sells food\n"),
+        (true, false) => format!(
+            "{name}: sells food. The store has seen no shop with this name: check the spelling against `qm shops --list`\n"
+        ),
+        (false, true) => format!(
+            "{name}: sells no food; its name and {} order(s) are removed\n",
+            changed.orders_removed
+        ),
+        (false, false) => format!(
+            "{name}: the store has seen no shop with this name, so nothing was removed. Check the spelling against `qm shops --list`\n"
+        ),
+    }
+}
+
+/// What `qm shops --list` prints, and what `qm shops` prints when it cannot ask: the shops
+/// that sell food, the shops that wait, and how many shops sell no food.
+pub fn render_shops(known: &KnownShops) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("shops that sell food: {}\n", known.food.len()));
+    for shop in &known.food {
+        out.push_str(&format!("  {}\n", terminal_text(shop.as_str())));
+    }
+    out.push_str(&format!(
+        "shops that wait for your choice: {}\n",
+        known.waiting.len()
+    ));
+    for shop in &known.waiting {
+        out.push_str(&format!("  {}\n", terminal_text(shop.as_str())));
+    }
+    out.push_str(&format!(
+        "shops that sell no food: {} (their names are not kept)\n",
+        known.no_food
+    ));
+    out
 }
 
 /// Asks why an item is added, until an answer names a reason: its number or its text. `None`
@@ -946,6 +1062,103 @@ mod tests {
             ..MealReport::default()
         };
         assert!(render_meals(Platform::Grubhub, &conflict).ends_with(", conflicts 2\n"));
+    }
+
+    #[test]
+    fn the_question_about_a_shop_takes_four_answers_and_asks_again_for_another() {
+        let ask = |typed: &str| {
+            let mut shown = Vec::new();
+            let answer = ask_shop("Example\u{1b}[2J Bakery", typed.as_bytes(), &mut shown).unwrap();
+            (answer, String::from_utf8(shown).unwrap())
+        };
+        assert_eq!(ask("y\n").0, ShopAnswer::Food);
+        assert_eq!(ask("No\n").0, ShopAnswer::NoFood);
+        assert_eq!(ask("\n").0, ShopAnswer::Skip);
+        assert_eq!(ask("q\n").0, ShopAnswer::Quit);
+        // The input ends: no more answers.
+        assert_eq!(ask("").0, ShopAnswer::Quit);
+        // Another text: the question comes again, and the next answer counts.
+        let (answer, shown) = ask("maybe\nyes\n");
+        assert_eq!(answer, ShopAnswer::Food);
+        assert_eq!(shown.matches("does it sell food?").count(), 2);
+        // The name of a shop is text of a receipt: a control character is shown as text.
+        assert!(
+            shown.starts_with("Example\\u{1b}[2J Bakery: does it sell food?"),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn the_line_of_a_choice_says_when_the_store_did_not_know_the_shop() {
+        use crate::domain::meal::MealName;
+        let shop = MealName::parse("Example Clinic").unwrap();
+        let known = ShopChanged {
+            was_known: true,
+            orders_removed: 3,
+        };
+        let unknown = ShopChanged {
+            was_known: false,
+            orders_removed: 0,
+        };
+        assert_eq!(
+            render_shop_changed(&shop, false, known),
+            "Example Clinic: sells no food; its name and 3 order(s) are removed\n"
+        );
+        assert!(render_shop_changed(&shop, false, unknown).contains("nothing was removed"));
+        assert_eq!(
+            render_shop_changed(&shop, true, known),
+            "Example Clinic: sells food\n"
+        );
+        assert!(render_shop_changed(&shop, true, unknown).contains("check the spelling"));
+    }
+
+    #[test]
+    fn the_list_of_the_shops_names_the_shops_with_food_and_counts_the_others() {
+        use crate::domain::meal::MealName;
+        let name = |text: &str| MealName::parse(text).unwrap();
+        let known = KnownShops {
+            food: vec![name("Example Bakery")],
+            waiting: vec![name("Example Books"), name("Example Cafe")],
+            no_food: 3,
+        };
+        assert_eq!(
+            render_shops(&known),
+            "shops that sell food: 1\n  Example Bakery\n\
+             shops that wait for your choice: 2\n  Example Books\n  Example Cafe\n\
+             shops that sell no food: 3 (their names are not kept)\n"
+        );
+    }
+
+    #[test]
+    fn the_report_of_a_platform_says_when_shops_wait_for_a_choice() {
+        use crate::application::meals::MealReport;
+        let report = MealReport {
+            parsed: 2,
+            unsupported: 1,
+            no_food: 1,
+            waiting_for_a_choice: 5,
+            ..MealReport::default()
+        };
+        assert_eq!(
+            render_meals(Platform::Square, &report),
+            "square receipts parsed 2, partial 0, failed 0, unsupported 1, dish rows not read 0, of shops without food 1\n\
+             5 square receipt(s) are of shops that wait for your choice: run `qm shops`, then import again\n"
+        );
+        // The control: a run with no shop that waits has no such line.
+        let quiet = MealReport {
+            parsed: 2,
+            ..MealReport::default()
+        };
+        assert!(!render_meals(Platform::Square, &quiet).contains("choice"));
+        // A run that read nothing and has receipts that wait says so.
+        let only_waiting = MealReport {
+            waiting_for_a_choice: 1,
+            ..MealReport::default()
+        };
+        assert_eq!(
+            render_meals(Platform::Square, &only_waiting),
+            "1 square receipt(s) are of shops that wait for your choice: run `qm shops`, then import again\n"
+        );
     }
 
     #[test]

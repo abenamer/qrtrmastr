@@ -189,6 +189,16 @@ def seeds() -> dict[str, bytes]:
             "<tr><td>Subtotal</td><td>$29.50</td></tr><tr><td>Tax</td><td>$2.62</td></tr>"
             "<tr><td>Total</td><td>$32.12</td></tr></table></body></html>"
         ).encode("utf-8"),
+        # A made-up receipt of a shop that uses Square, for the parser of that form.
+        "receipt/square-2026": (
+            "<html><body><div>Receipt for $18.79 at Example Bakery on Mar 14 2026 at 9:05 AM.</div>"
+            "<div>Example Bakery</div>"
+            "<table><tr><td>Latte</td><td>$5.50</td></tr><tr><td colspan=2>Oat milk</td></tr>"
+            "<tr><td>Croissant x 2</td><td>$9.00</td></tr>"
+            "<tr><td>Purchase Subtotal</td><td>$14.50</td></tr>"
+            "<tr><td>Sales Tax (8.875%)</td><td>$1.29</td></tr><tr><td>Tip</td><td>$3.00</td></tr>"
+            "<tr><td>Total</td><td>$18.79</td></tr></table></body></html>"
+        ).encode("utf-8"),
         # The JSON of the Gmail adapter: a page of the list, the last page, a message.
         "gmail_json/list-page": b'{"messages":[{"id":"18c2a9f0e1","threadId":"18c2a9f0e1"},{"id":"18c2a9f0e2","threadId":"t"}],"nextPageToken":"0123","resultSizeEstimate":2}',
         "gmail_json/list-last-page": b'{"resultSizeEstimate":0}',

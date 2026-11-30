@@ -223,7 +223,7 @@ pub fn parse_page(html: &str) -> MealAttempt {
 }
 
 /// The parsers of restaurant receipts, behind the [`MealParsing`] port: one for Seamless and
-/// Grubhub and one for Toast. Square, Clover and DoorDash have none.
+/// Grubhub, one for Toast and one for Square. Clover and DoorDash have none.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct MealParsers;
 
@@ -232,9 +232,11 @@ impl MealParsing for MealParsers {
         match platform {
             Platform::Seamless | Platform::Grubhub => parse_page(html),
             Platform::Toast => super::toast::parse_page(html),
-            // A Clover receipt names the shop and the total and no item. A Square receipt
-            // has items, and many shops that use Square sell no food (ADR 0025).
-            Platform::Freshdirect | Platform::Square | Platform::Clover | Platform::Doordash => {
+            // Many shops that use Square sell no food: the parse step asks the choice of
+            // the user for the shop before it stores a receipt (ADR 0026).
+            Platform::Square => super::square::parse_page(html),
+            // A Clover receipt names the shop and the total and no item (ADR 0025).
+            Platform::Freshdirect | Platform::Clover | Platform::Doordash => {
                 MealAttempt::Unsupported
             }
         }

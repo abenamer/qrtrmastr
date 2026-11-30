@@ -116,12 +116,13 @@ use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 
 use crate::application::ports::{
-    AliasOverview, AliasRequest, Catalog, GroceryStore, InsertOutcome, MealFinish, MealStore,
-    MealWritten, NewAddition, NewRawMessage, ParseFinish, PendingMessage, ProductLabel,
-    RawMessageStore, ShoppingList,
+    AliasOverview, AliasRequest, Catalog, GroceryStore, InsertOutcome, KnownShops, MealFinish,
+    MealStore, MealWritten, NewAddition, NewRawMessage, ParseFinish, PendingMessage, ProductLabel,
+    RawMessageStore, ShopChanged, ShopChoice, ShopChoices, ShoppingList,
 };
 use crate::domain::ids::{AdditionId, AliasId, MessageKey, OrderNumber, ProductId, RawMessageId};
 use crate::domain::list::{Addition, ItemText};
+use crate::domain::meal::MealName;
 use crate::domain::merge::{AliasFacts, Move};
 use crate::domain::money::{Money, Quantity};
 use crate::domain::recommend::Purchase;
@@ -616,6 +617,132 @@ impl ShoppingList for PostgresStore {
             .await
             .map_err(|e| database_error("drop an addition", e))?;
         Ok(done.rows_affected() == 1)
+    }
+}
+
+// The key of a shop is the SHA-256 of its name in small letters, made by the database:
+// `sha256(convert_to(lower($2), 'UTF8'))` in each statement below.
+impl ShopChoices for PostgresStore {
+    async fn choice_of(
+        &self,
+        platform: Platform,
+        shop: &MealName,
+    ) -> Result<ShopChoice, StoreError> {
+        sqlx::query(
+            "insert into shop_choices (platform, name_sha256, name) \
+             values ($1, sha256(convert_to(lower($2), 'UTF8')), $2) \
+             on conflict (platform, name_sha256) do nothing",
+        )
+        .bind(platform.as_str())
+        .bind(shop.as_str())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| database_error("remember shop", e))?;
+        let (food,): (Option<bool>,) = sqlx::query_as(
+            "select food from shop_choices \
+             where platform = $1 and name_sha256 = sha256(convert_to(lower($2), 'UTF8'))",
+        )
+        .bind(platform.as_str())
+        .bind(shop.as_str())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| database_error("read shop choice", e))?;
+        Ok(match food {
+            Some(true) => ShopChoice::Food,
+            Some(false) => ShopChoice::NoFood,
+            None => ShopChoice::Waiting,
+        })
+    }
+
+    async fn choose(
+        &self,
+        platform: Platform,
+        shop: &MealName,
+        food: bool,
+    ) -> Result<ShopChanged, StoreError> {
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| database_error("begin", e))?;
+        let (was_known,): (bool,) = sqlx::query_as(
+            "select exists (select 1 from shop_choices \
+             where platform = $1 and name_sha256 = sha256(convert_to(lower($2), 'UTF8')))",
+        )
+        .bind(platform.as_str())
+        .bind(shop.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| database_error("look for the shop", e))?;
+        // The name stays for a shop that sells food and goes for one that sells none, and
+        // with it the time when the store saw the shop first.
+        sqlx::query(
+            "insert into shop_choices (platform, name_sha256, name, food, first_seen) \
+             values ($1, sha256(convert_to(lower($2), 'UTF8')), case when $3 then $2 end, $3, \
+                     case when $3 then now() else to_timestamp(0) end) \
+             on conflict (platform, name_sha256) do update \
+             set food = excluded.food, name = excluded.name, \
+                 first_seen = case when excluded.food then shop_choices.first_seen \
+                                   else to_timestamp(0) end",
+        )
+        .bind(platform.as_str())
+        .bind(shop.as_str())
+        .bind(food)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| database_error("store shop choice", e))?;
+        let mut orders_removed = 0;
+        if !food {
+            // The messages of the orders wait again: when the user says "food" later, the
+            // next import reads them. A message in the state `parsed` is not read again.
+            sqlx::query(
+                "update raw_messages set parse_state = 'unsupported', version = version + 1 \
+                 where id in (select receipt_raw_message_id from restaurant_orders \
+                              where platform = $1 and lower(restaurant_name) = lower($2))",
+            )
+            .bind(platform.as_str())
+            .bind(shop.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database_error("let the messages of the shop wait again", e))?;
+            orders_removed = sqlx::query(
+                "delete from restaurant_orders where platform = $1 and lower(restaurant_name) = lower($2)",
+            )
+            .bind(platform.as_str())
+            .bind(shop.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database_error("delete the orders of a shop without food", e))?
+            .rows_affected();
+        }
+        tx.commit().await.map_err(|e| database_error("commit", e))?;
+        Ok(ShopChanged {
+            was_known,
+            orders_removed,
+        })
+    }
+
+    async fn known_shops(&self, platform: Platform) -> Result<KnownShops, StoreError> {
+        let rows: Vec<(Option<String>, Option<bool>)> = sqlx::query_as(
+            "select name, food from shop_choices where platform = $1 order by lower(name), first_seen",
+        )
+        .bind(platform.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list shops", e))?;
+        let mut known = KnownShops::default();
+        for (name, food) in rows {
+            let parsed = |name: Option<String>| {
+                MealName::parse(name.as_deref().unwrap_or_default())
+                    .map_err(|e| invalid_row("shop_choices", 0, &e))
+            };
+            match food {
+                Some(true) => known.food.push(parsed(name)?),
+                None => known.waiting.push(parsed(name)?),
+                Some(false) => known.no_food = known.no_food.saturating_add(1),
+            }
+        }
+        Ok(known)
     }
 }
 

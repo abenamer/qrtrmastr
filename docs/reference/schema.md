@@ -41,6 +41,7 @@ Migrations live in `migrations/` and only add. `qm migrate` applies them; SQLx r
 | `order_line_anomalies` | A receipt row no rule classified, with its raw cells. | identity | 0002 |
 | `restaurant_orders` | One restaurant order as the receipt states it: the platform, the restaurant, the day, the subtotal of the dishes, the total, and whether the dishes sum to the subtotal (ADR 0024). | identity; `receipt_raw_message_id` unique; `(platform, order_ref)` unique where the number is there | 0008, 0009 |
 | `restaurant_order_lines` | One dish of one restaurant order: its place, name, options, count and price. | identity; `(order_id, line_no)` unique | 0008 |
+| `shop_choices` | One shop of a platform whose shops are of many kinds, and whether it sells food (ADR 0026). The name is there while the shop waits for the choice or sells food; for a shop without food only the hash of the name is there. | `(platform, name_sha256)` | 0010 |
 | `product_preferences` | Per product: muted, note. | `product_id` | 0002 |
 | `list_additions` | What the user added to the next order by hand: text, reason (`AddReason`), day, and the product when the text names one. | `id` | 0005, 0006 |
 | `purchases` (view) | Lines joined through alias and product to their order's delivery date. What the recommendation reads. | — | 0002 |
