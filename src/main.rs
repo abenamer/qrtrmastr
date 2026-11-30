@@ -16,8 +16,8 @@ use qrtrmastr::adapters::cli::page::{render_eaten_page, render_habit_page};
 use qrtrmastr::adapters::cli::wire::{DueReportJson, HabitReportJson, SimpleReportJson};
 use qrtrmastr::adapters::cli::{
     Cli, Command, GmailAction, MergeAction, NOTHING_NEW, ShopAnswer, SwapAction, ask_reason,
-    ask_shop, json_text, log_line_is_safe, render_added, render_due, render_eaten, render_habit,
-    render_import, render_meals, render_outline, render_recipe, render_recipes,
+    ask_shop, json_text, log_line_is_safe, render_added, render_basket, render_due, render_eaten,
+    render_habit, render_import, render_meals, render_outline, render_recipe, render_recipes,
     render_shop_changed, render_shops, render_simple, render_swaps, render_unread_rows,
     terminal_lines, terminal_text,
 };
@@ -30,6 +30,7 @@ use qrtrmastr::adapters::receipts::outline::page_outline;
 use qrtrmastr::adapters::receipts::registry::Registry;
 use qrtrmastr::adapters::receipts::seamless::MealParsers;
 use qrtrmastr::adapters::recipes;
+use qrtrmastr::application::basket::FillBasket;
 use qrtrmastr::application::eaten::{EatenOptions, WhatWeEat};
 use qrtrmastr::application::import::ImportMail;
 use qrtrmastr::application::list::ManageList;
@@ -43,6 +44,7 @@ use qrtrmastr::application::recommend::{Due, DueOptions, HabitOptions};
 use qrtrmastr::domain::ids::AdditionId;
 use qrtrmastr::domain::list::ItemText;
 use qrtrmastr::domain::meal::MealName;
+use qrtrmastr::domain::recipe::Recipe;
 use qrtrmastr::domain::recommend::days_between;
 use qrtrmastr::domain::states::Platform;
 use qrtrmastr::domain::swap::Swap;
@@ -410,6 +412,31 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             // The swaps of the user are read on top of the recipe.
             let swaps = connect(&settings).await?.swaps().await?;
             print!("{}", render_recipe(recipe, &swaps));
+            Ok(())
+        }
+        Command::Basket { names } => {
+            let book = recipes::built_in()?;
+            if names.iter().all(|name| name.trim().is_empty()) {
+                println!("name the dishes: qm basket \"tuna roll\" \"pepperoni pizza\"");
+                print!("{}", render_recipes(&book));
+                return Ok(());
+            }
+            let mut chosen = Vec::new();
+            for name in &names {
+                let Some(recipe) = book.named(name) else {
+                    anyhow::bail!(
+                        "no recipe is named {}; `qm recipe` lists the recipes",
+                        terminal_text(name)
+                    );
+                };
+                // A dish that is named two times is in the basket one time.
+                if !chosen.iter().any(|c: &&Recipe| c.name == recipe.name) {
+                    chosen.push(recipe);
+                }
+            }
+            let store = connect(&settings).await?;
+            let baskets = FillBasket::new(store).baskets(&chosen, &book).await?;
+            print!("{}", render_basket(&baskets));
             Ok(())
         }
         Command::Swap { action } => {

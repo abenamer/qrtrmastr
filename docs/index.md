@@ -69,6 +69,7 @@ This project follows the [REAS engineering standard](https://github.com/abenamer
 * [ADR 0027](decisions/0027-what-the-household-eats-most.md) - The report of the most ordered dishes gives each dish with the options that it usually has.
 * [ADR 0028](decisions/0028-recipes-for-the-dishes-that-are-ordered-most.md) - The recipes are a file of the program, written from published pages; `qm recipe` prints one.
 * [ADR 0029](decisions/0029-home-swaps-in-plain-words.md) - The household says in plain words what it uses at home in place of an ingredient; a swap applies to each recipe.
+* [ADR 0030](decisions/0030-the-basket-of-a-dish.md) - What the list to buy for a dish holds, how a thing of a recipe finds a product of the orders, and which things are of the pantry.
 
 # Log
 

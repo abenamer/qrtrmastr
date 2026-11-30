@@ -18,6 +18,7 @@ use crate::application::outline::OutlineReport;
 use crate::application::parse::ParseReport;
 use crate::application::ports::{KnownShops, ShopChanged};
 use crate::application::recommend::{DueReport, HabitReport, SimpleReport};
+use crate::domain::basket::DishBasket;
 use crate::domain::eaten::{Eaten, OptionCount};
 use crate::domain::meal::MealName;
 use crate::domain::recipe::{Recipe, RecipeBook};
@@ -198,6 +199,16 @@ pub enum Command {
         /// The name of a recipe or of a dish: `qm recipe margherita pizza`.
         #[arg(value_name = "NAME")]
         name: Vec<String>,
+    },
+    /// What to buy to cook dishes at home: `qm basket "tuna roll" "pepperoni pizza"`. For
+    /// each dish the list leads with the things that the dish is made of and names, for
+    /// each, the product of that kind that you bought last; a thing that you never bought
+    /// is in plain words. Salt, oil and the like are in one line after them. Your home
+    /// swaps are applied. The amounts are in `qm recipe`.
+    Basket {
+        /// The names of recipes or of dishes, each in quotation marks when it has a space.
+        #[arg(value_name = "NAME")]
+        names: Vec<String>,
     },
     /// What you use at home in place of what a recipe says: `qm swap add rice "brown rice"`.
     /// You say an ingredient in plain words, and the swap is for each ingredient of that
@@ -851,6 +862,61 @@ pub fn render_swaps(swaps: &[Swap], book: &RecipeBook) -> String {
     out
 }
 
+/// What `qm basket` prints: for each dish the things to buy, each with the product that the
+/// household bought last or the word `new`, then the things that a dish above lists, then
+/// the pantry in one line. No amount is printed; the recipe has the amounts.
+pub fn render_basket(baskets: &[DishBasket]) -> String {
+    let mut out = String::new();
+    for basket in baskets {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("{}\n", terminal_text(&basket.dish)));
+        for line in &basket.to_buy {
+            let mut text = format!("  {:<24} ", terminal_text(&line.want));
+            match &line.bought {
+                Some(bought) => text.push_str(&format!(
+                    "you buy: {} (last {})",
+                    terminal_text(&bought.shown),
+                    bought.last
+                )),
+                None => text.push_str("new to your orders"),
+            }
+            if line.optional {
+                text.push_str(" [optional]");
+            }
+            out.push_str(&text);
+            out.push('\n');
+            if let Some(says) = &line.recipe_says {
+                out.push_str(&format!(
+                    "      your swap; the recipe says {}\n",
+                    terminal_text(says)
+                ));
+            }
+            if !line.also_for.is_empty() {
+                out.push_str(&format!(
+                    "      also for: {}\n",
+                    terminal_text(&line.also_for.join(", "))
+                ));
+            }
+        }
+        if !basket.listed_above.is_empty() {
+            out.push_str(&format!(
+                "  listed above: {}\n",
+                terminal_text(&basket.listed_above.join(", "))
+            ));
+        }
+        if !basket.pantry.is_empty() {
+            out.push_str(&format!(
+                "  from the pantry, if you have none: {}\n",
+                terminal_text(&basket.pantry.join(", "))
+            ));
+        }
+    }
+    out.push_str("\nqm recipe NAME has the amounts; qm due has your usual order\n");
+    out
+}
+
 /// What `qm recipe` prints without a name: each recipe with what it makes, its source and
 /// the dishes that it is for.
 pub fn render_recipes(book: &RecipeBook) -> String {
@@ -1405,6 +1471,69 @@ mod tests {
             render_recipes(&book),
             "2 recipes\nMiso soup (two pizzas; Example Kitchen)\n    for: Miso Soup\n\
              Pizza (two pizzas; Example Kitchen)\n    for: Pepperoni Pie\nqm recipe NAME shows one\n"
+        );
+    }
+
+    #[test]
+    fn a_basket_prints_the_product_or_new_and_the_pantry_in_one_line_and_no_amount() {
+        use crate::domain::basket::{Bought, Line};
+        let line = |want: &str, bought: Option<Bought>| Line {
+            want: want.to_owned(),
+            recipe_says: None,
+            optional: false,
+            bought,
+            also_for: Vec::new(),
+        };
+        let baskets = [
+            DishBasket {
+                dish: "Tuna\u{1b}[2J roll".to_owned(),
+                to_buy: vec![
+                    Line {
+                        also_for: vec!["Salmon roll".to_owned()],
+                        ..line(
+                            "nori",
+                            Some(Bought {
+                                name: "Example Nori".to_owned(),
+                                shown: "Example\u{7} Nori - (5ct)".to_owned(),
+                                last: jiff::civil::date(2026, 2, 25),
+                                orders: 3,
+                            }),
+                        )
+                    },
+                    Line {
+                        recipe_says: Some("cooked rice".to_owned()),
+                        ..line("brown rice", None)
+                    },
+                    Line {
+                        optional: true,
+                        ..line("cucumber", None)
+                    },
+                ],
+                listed_above: Vec::new(),
+                pantry: vec!["rice vinegar".to_owned(), "sugar".to_owned()],
+            },
+            DishBasket {
+                dish: "Salmon roll".to_owned(),
+                to_buy: vec![line("salmon", None)],
+                listed_above: vec!["nori".to_owned()],
+                pantry: Vec::new(),
+            },
+        ];
+        assert_eq!(
+            render_basket(&baskets),
+            "Tuna\\u{1b}[2J roll\n\
+             \x20 nori                     you buy: Example\\u{7} Nori - (5ct) (last 2026-02-25)\n\
+             \x20     also for: Salmon roll\n\
+             \x20 brown rice               new to your orders\n\
+             \x20     your swap; the recipe says cooked rice\n\
+             \x20 cucumber                 new to your orders [optional]\n\
+             \x20 from the pantry, if you have none: rice vinegar, sugar\n\
+             \n\
+             Salmon roll\n\
+             \x20 salmon                   new to your orders\n\
+             \x20 listed above: nori\n\
+             \n\
+             qm recipe NAME has the amounts; qm due has your usual order\n"
         );
     }
 

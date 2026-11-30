@@ -2561,3 +2561,61 @@ async fn a_home_swap_is_stored_changed_and_removed_by_its_words(pool: PgPool) {
     assert!(store.put_swap(&hostile).await.expect("put"));
     assert_eq!(store.swaps().await.expect("two").len(), 2);
 }
+
+#[sqlx::test(migrations = false)]
+async fn a_basket_names_the_product_that_the_stored_orders_have_and_the_swap_of_the_store(
+    pool: PgPool,
+) {
+    use qrtrmastr::adapters::recipes;
+    use qrtrmastr::application::basket::FillBasket;
+    use qrtrmastr::application::ports::HomeSwaps;
+    use qrtrmastr::domain::swap::Swap;
+
+    let store = PostgresStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let mails = Mails(vec![
+        receipt_mail("12345678901", "Tuesday, March 3, 2026", "r1"),
+        receipt_mail("12345678902", "Tuesday, March 10, 2026", "r2"),
+    ]);
+    let imported = ImportMail::new(mails, reader(), store.clone())
+        .run()
+        .await
+        .expect("import");
+    ParsePending::new(store.clone(), Registry::default())
+        .run(Platform::Freshdirect, &imported.pages)
+        .await
+        .expect("parse");
+    let rice = Swap::new("rice", "brown rice", false).expect("swap");
+    store.put_swap(&rice).await.expect("put");
+
+    let book = recipes::built_in().expect("the recipes of the source");
+    let chosen = [book.named("Shrimp fried rice").expect("a recipe")];
+    let baskets = FillBasket::new(store)
+        .baskets(&chosen, &book)
+        .await
+        .expect("baskets");
+    let [basket] = baskets.as_slice() else {
+        panic!("one dish, one basket: {baskets:?}");
+    };
+    let line = |want: &str| basket.to_buy.iter().find(|line| line.want == want);
+
+    // The eggs are on the two orders; the product has the name and the date of the later one.
+    let eggs = line("eggs").and_then(|l| l.bought.as_ref()).expect("eggs");
+    assert_eq!(eggs.name, "Organic Large Brown Eggs");
+    assert_eq!(eggs.shown, "Organic Large Brown Eggs - (12 Count)");
+    assert_eq!(
+        (eggs.last, eggs.orders),
+        (jiff::civil::date(2026, 3, 10), 2)
+    );
+    // The receipt has no shrimp: the thing is in plain words.
+    assert_eq!(line("shrimp").map(|l| l.bought.is_none()), Some(true));
+    // The swap of the store is applied, and the basket keeps what the recipe says.
+    let brown = line("brown rice").expect("the swap");
+    assert!(
+        brown
+            .recipe_says
+            .as_deref()
+            .is_some_and(|s| s.ends_with("rice"))
+    );
+    assert!(line("jasmine rice").is_none() && line("cooked rice").is_none());
+}
