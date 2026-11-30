@@ -504,8 +504,11 @@ impl TokenFile {
         Ok(SecretString::from(stored.refresh_token))
     }
 
-    /// Writes the token to a new file with mode 0600 and moves it into place, so the token is
-    /// never in a file that others can read and a failed write leaves the old file.
+    /// Writes the token to a new file and moves it into place, so a failed write leaves the
+    /// old file. On Unix the new file has mode 0600 from its first byte, so the token is
+    /// never in a file that others can read. Windows has no such mode: there the file gets
+    /// the access rights of its folder, and the state folder of a user is in the profile of
+    /// that user, which other users of the machine cannot read unless someone changed that.
     ///
     /// # Errors
     ///
@@ -513,8 +516,6 @@ impl TokenFile {
     /// cannot be created (the state directory does not exist, for example), written, flushed
     /// to disk or moved into place.
     pub fn save(&self, refresh_token: &SecretString) -> Result<(), GmailError> {
-        use std::os::unix::fs::OpenOptionsExt;
-
         let text = serde_json::to_string(&StoredToken {
             refresh_token: refresh_token.expose_secret().to_owned(),
         })
@@ -522,10 +523,14 @@ impl TokenFile {
         let partial = self.path.with_extension("json.partial");
         // A partial file from an interrupted run is replaced.
         let _ = std::fs::remove_file(&partial);
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
             .open(&partial)
             .map_err(|e| self.failed(&format!("{}; does the state directory exist?", e.kind())))?;
         file.write_all(text.as_bytes())
@@ -1070,8 +1075,6 @@ mod tests {
 
     #[test]
     fn the_token_file_is_private_and_round_trips() {
-        use std::os::unix::fs::PermissionsExt;
-
         let dir = tempfile::tempdir().expect("dir");
         let file = TokenFile::in_dir(dir.path());
         assert!(matches!(file.load(), Err(GmailError::NoToken(_))));
@@ -1079,11 +1082,16 @@ mod tests {
         file.save(&SecretString::from("refresh-2"))
             .expect("save again");
         assert_eq!(file.load().expect("load").expose_secret(), "refresh-2");
-        let mode = std::fs::metadata(file.path())
-            .expect("meta")
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
+        // The mode is a thing of Unix; Windows gives the file the rights of its folder.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(file.path())
+                .expect("meta")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         assert_eq!(std::fs::read_dir(dir.path()).expect("list").count(), 1);
 
         // A file that is not a token file is refused without quoting it.
