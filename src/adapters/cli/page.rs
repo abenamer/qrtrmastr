@@ -6,6 +6,7 @@ use crate::application::eaten::EatenReport;
 use crate::application::recommend::{HabitReport, HabitRow};
 
 use super::{label_text, usual_options};
+use crate::domain::recipe::RecipeBook;
 
 /// A text as HTML character data or a quoted attribute value.
 fn escape(text: &str) -> String {
@@ -198,7 +199,7 @@ pub fn render_habit_page(report: &HabitReport) -> String {
 
 /// `qm eaten --html`: the dishes that are ordered most as one self-contained web page. Each
 /// text that came from a receipt is escaped, and the page loads nothing from the network.
-pub fn render_eaten_page(report: &EatenReport) -> String {
+pub fn render_eaten_page(report: &EatenReport, book: &RecipeBook) -> String {
     let mut out = String::from(
         "<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
@@ -230,11 +231,17 @@ pub fn render_eaten_page(report: &EatenReport) -> String {
         );
         for dish in &report.dishes {
             let usual = usual_options(dish);
-            let meta = if usual.is_empty() {
+            let mut meta = if usual.is_empty() {
                 String::new()
             } else {
                 format!("<div class=\"meta\">{}</div>", escape(&usual))
             };
+            if let Some(recipe) = book.for_dish(&dish.name) {
+                meta.push_str(&format!(
+                    "<div class=\"meta\">recipe: {}</div>",
+                    escape(&recipe.name)
+                ));
+            }
             let price = dish
                 .price_of_one
                 .map_or_else(String::new, |price| format!("${}", price.as_decimal()));
@@ -478,7 +485,8 @@ mod tests {
             drinks_left_out: 4,
             on_five_orders_or_more: 0,
         };
-        let page = render_eaten_page(&report);
+        let book = RecipeBook::new(Vec::new()).unwrap();
+        let page = render_eaten_page(&report, &book);
         assert!(page.contains("Pizza &lt;img src=x onerror=alert(1)&gt; &amp; &quot;more&quot;"));
         assert!(page.contains("usually &lt;/li&gt;&lt;script&gt;alert(2)&lt;/script&gt;"));
         assert!(!page.contains("<img") && !page.contains("<script"));

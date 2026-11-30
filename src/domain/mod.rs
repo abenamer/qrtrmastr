@@ -15,5 +15,6 @@ pub mod outline;
 pub mod pack;
 pub(crate) mod pattern;
 pub mod receipt;
+pub mod recipe;
 pub mod recommend;
 pub mod states;
