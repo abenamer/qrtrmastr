@@ -7,7 +7,8 @@
 use libfuzzer_sys::fuzz_target;
 use qrtrmastr::adapters::receipts::outline::{LINES_MAX, page_outline};
 use qrtrmastr::adapters::receipts::registry::Registry;
-use qrtrmastr::adapters::receipts::seamless::parse_page;
+use qrtrmastr::adapters::receipts::seamless;
+use qrtrmastr::adapters::receipts::toast;
 use qrtrmastr::application::ports::MealAttempt;
 use qrtrmastr::domain::meal::NAME_MAX_BYTES;
 use qrtrmastr::application::ports::{ParseAttempt, ReceiptParsing};
@@ -71,7 +72,7 @@ fn check_outline(html: &str) {
 /// Properties of the parser of a restaurant receipt: one page gives one result; a failure
 /// says what failed; a receipt has dishes, numbered from 1 without a gap, each with a name
 /// that the store holds, and its sum is a result or the typed error of a sum out of range.
-fn check_meal(html: &str) {
+fn check_meal(html: &str, parse_page: fn(&str) -> MealAttempt) {
     let attempt = parse_page(html);
     assert_eq!(attempt, parse_page(html));
     match attempt {
@@ -101,7 +102,8 @@ fn check_meal(html: &str) {
 fuzz_target!(|data: &[u8]| {
     let html = String::from_utf8_lossy(data);
     check_outline(&html);
-    check_meal(&html);
+    check_meal(&html, seamless::parse_page);
+    check_meal(&html, toast::parse_page);
     let attempt = REGISTRY.with(|registry| registry.parse(&html));
     // Property: one text gives one result.
     assert_eq!(attempt, REGISTRY.with(|registry| registry.parse(&html)));
