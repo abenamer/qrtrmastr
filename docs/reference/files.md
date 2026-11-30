@@ -4,7 +4,7 @@ title: Files and their authority class
 description: Each committed file of the repository with its authority class, who or what writes it, and how to change it.
 tags: [documentation, repository, files]
 generated: { by: "process:claude-code", at: "2026-11-21T20:50:00Z" }
-updated: 2026-11-21
+updated: 2026-11-30
 sources:
   - id: reas-doc-002
     resource: ../../standards/reas/standard/documentation.md
@@ -63,6 +63,7 @@ A new file at the top of the repository, and a file in a new directory at the to
 | `tests/` | Authored | The integration tests, the tests of the documentation checker, and the synthetic receipts. |
 | `examples/` | Authored | The planted lint violations. |
 | `migrations/` | Authored | A migration that is merged is not edited; a new migration adds to it. |
+| `migrations-sqlite/` | Authored | The schema of the store in SQLite ([ADR 0032](/decisions/0032-the-store-is-one-sqlite-file.md)). Its first file can change until `SqliteStore` is the store of the commands; after that, a migration that is merged is not edited. |
 | `scripts/` | Authored | The checks, the privacy canary, the page script, the two scripts for the unsafe count and its paths, and the backup with its restore drill. |
 | `.claude/` | Authored | The hooks, the rules for a session and the permission settings. |
 | `.github/` | Authored | The two workflows and the Dependabot settings. |

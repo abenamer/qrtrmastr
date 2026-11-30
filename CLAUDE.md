@@ -38,5 +38,5 @@ This project follows the [REAS standard](https://github.com/abenamer/reas). Its 
 # Gotchas
 
 - Migrations only add. A check constraint that lists values is named `<table>_<column>_check` and matches a `text_enum!` in `domain::states`.
-- `cargo audit` ignores RUSTSEC-2026-0459 with the reason in `.cargo/audit.toml`; the SQLite crate is in the lockfile through sqlx and is never compiled.
+- The store moves to SQLite (ADR 0032). `src/adapters/sqlite` and `migrations-sqlite/` are the new store; `src/adapters/postgres` stays the store of each command until the new one has every port. The SQLite crate is compiled at a version that RUSTSEC-2026-0459 does not affect; `cargo audit` ignores nothing.
 - The hooks in `.claude/settings.json` format Rust after each edit and run the checks and the privacy canary before a turn ends; reading `.env`, the local fixtures, `backups/` or the mail export is denied there, and the guard hook refuses the common forms of `docker compose down -v`, `docker volume rm`, a forced push, a push to main, and a command that prints an export. The hook is best effort; the denies, the prompts and branch protection are the controls.
