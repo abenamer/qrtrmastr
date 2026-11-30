@@ -4,14 +4,14 @@ title: Product identity
 description: How a printed product name becomes a product, why aliases sit between lines and products, and how a mistake is corrected.
 tags: [identity, aliases, normalization]
 generated: { by: "process:claude-code", at: "2026-11-13T21:00:00Z" }
-updated: 2026-11-29
+updated: 2026-11-30
 sources:
   - id: identity
     resource: ../../src/domain/identity.rs
     title: Normalization
   - id: catalog
-    resource: ../../src/adapters/postgres/mod.rs
-    title: Catalog on PostgresStore
+    resource: ../../src/adapters/sqlite/store.rs
+    title: Catalog on SqliteStore
 ---
 
 # Product identity

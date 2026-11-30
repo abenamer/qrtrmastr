@@ -33,10 +33,6 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// The address of a PostgreSQL store that no test connects to: only the one-time copy reads
-/// the variable, and each other command leaves it.
-const NO_DATABASE: (&str, &str) = ("DATABASE_URL", "postgres://nobody@127.0.0.1:1/none");
-
 #[test]
 fn a_command_makes_its_database_file_and_needs_no_variable_and_no_migration_by_hand() {
     let dir = tempfile::tempdir().expect("a directory");
@@ -105,53 +101,6 @@ fn a_command_makes_its_database_file_and_needs_no_variable_and_no_migration_by_h
 }
 
 #[test]
-fn the_copy_of_the_store_of_before_needs_its_address_and_no_other_command_reads_it() {
-    let dir = tempfile::tempdir().expect("a directory");
-    let output = qm(dir.path(), &[], &["copy-from-postgres"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(
-        stderr(&output).contains("DATABASE_URL"),
-        "{}",
-        stderr(&output)
-    );
-    assert_eq!(stdout(&output), "");
-    // The control: another command with the same address does not connect to it.
-    let output = qm(dir.path(), &[NO_DATABASE], &["due", "--simple"]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-}
-
-#[test]
-fn the_size_of_the_pool_is_a_positive_number_or_the_command_fails() {
-    let dir = tempfile::tempdir().expect("a directory");
-    for value in ["0", "-1", "many", ""] {
-        let output = qm(
-            dir.path(),
-            &[NO_DATABASE, ("DB_MAX_CONNECTIONS", value)],
-            &["gmail", "login"],
-        );
-        assert_eq!(output.status.code(), Some(1), "{value:?}");
-        assert!(
-            stderr(&output).contains("DB_MAX_CONNECTIONS"),
-            "{value:?}: {}",
-            stderr(&output)
-        );
-    }
-    // The control: with a positive number the command goes on to its next question, which
-    // here is the client of the Gmail API.
-    for value in ["1", " 5 "] {
-        let output = qm(
-            dir.path(),
-            &[NO_DATABASE, ("DB_MAX_CONNECTIONS", value)],
-            &["gmail", "login"],
-        );
-        assert_eq!(output.status.code(), Some(1), "{value:?}");
-        let text = stderr(&output);
-        assert!(!text.contains("DB_MAX_CONNECTIONS"), "{value:?}: {text}");
-        assert!(text.contains("QM_GMAIL_CLIENT_ID"), "{value:?}: {text}");
-    }
-}
-
-#[test]
 fn the_sign_in_needs_both_values_of_the_client_and_a_terminal() {
     let dir = tempfile::tempdir().expect("a directory");
     let state = dir.path().join("state");
@@ -169,7 +118,7 @@ fn the_sign_in_needs_both_values_of_the_client_and_a_terminal() {
             ("QM_GMAIL_CLIENT_SECRET", "secret-1"),
         ],
     ] {
-        let mut all = vec![NO_DATABASE, ("QM_STATE", state)];
+        let mut all = vec![("QM_STATE", state)];
         all.extend(variables.iter().copied());
         let output = qm(dir.path(), &all, &["gmail", "login"]);
         assert_eq!(output.status.code(), Some(1), "{variables:?}");
@@ -182,7 +131,6 @@ fn the_sign_in_needs_both_values_of_the_client_and_a_terminal() {
     let output = qm(
         dir.path(),
         &[
-            NO_DATABASE,
             ("QM_STATE", state),
             ("QM_GMAIL_CLIENT_ID", "id.apps.example"),
             ("QM_GMAIL_CLIENT_SECRET", "secret-1"),
@@ -203,7 +151,6 @@ fn the_token_of_the_sign_in_is_looked_for_in_the_state_directory_that_is_set() {
     // `qm fetch` reads the token before it opens a connection, so its error names the place.
     let dir = tempfile::tempdir().expect("a directory");
     let client = [
-        NO_DATABASE,
         ("QM_GMAIL_CLIENT_ID", "id.apps.example"),
         ("QM_GMAIL_CLIENT_SECRET", "secret-1"),
     ];
@@ -248,11 +195,7 @@ fn an_import_needs_no_redaction_terms_and_goes_on_to_the_export() {
          [recommend]\nmin_purchases = 3\n",
     )
     .expect("the file");
-    let output = qm(
-        dir.path(),
-        &[NO_DATABASE],
-        &["import", "--takeout", "/no/such/export"],
-    );
+    let output = qm(dir.path(), &[], &["import", "--takeout", "/no/such/export"]);
     assert_eq!(output.status.code(), Some(1));
     let text = stderr(&output);
     // The section of a file of before is not read: no key of it is an error, and no value
@@ -269,7 +212,7 @@ fn an_import_needs_no_redaction_terms_and_goes_on_to_the_export() {
 #[test]
 fn an_addition_without_a_reason_and_without_a_terminal_is_refused() {
     let dir = tempfile::tempdir().expect("a directory");
-    let output = qm(dir.path(), &[NO_DATABASE], &["add", "miso", "paste"]);
+    let output = qm(dir.path(), &[], &["add", "miso", "paste"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(
         stderr(&output).contains("say why with --reason"),

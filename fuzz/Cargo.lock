@@ -1018,16 +1018,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jiff-sqlx"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a4996ad290ff7f7081becdda47e28556fbebb81618c599eac5d09182b5a60e38"
-dependencies = [
- "jiff",
- "sqlx",
-]
-
-[[package]]
 name = "jiff-static"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1500,7 +1490,6 @@ dependencies = [
  "getrandom 0.4.3",
  "hex",
  "jiff",
- "jiff-sqlx",
  "mail-parser",
  "regex",
  "rust_decimal",
@@ -2011,8 +2000,6 @@ dependencies = [
  "log",
  "memchr",
  "percent-encoding",
- "rust_decimal",
- "rustls",
  "serde",
  "serde_json",
  "sha2",
@@ -2022,7 +2009,6 @@ dependencies = [
  "tokio-stream",
  "tracing",
  "url",
- "webpki-roots",
 ]
 
 [[package]]
@@ -2055,8 +2041,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqlx-core",
- "sqlx-mysql",
- "sqlx-postgres",
  "sqlx-sqlite",
  "syn 2.0.119",
  "thiserror",
@@ -2082,7 +2066,6 @@ dependencies = [
  "generic-array",
  "log",
  "percent-encoding",
- "rust_decimal",
  "serde",
  "sha1",
  "sha2",
@@ -2115,7 +2098,6 @@ dependencies = [
  "md-5",
  "memchr",
  "rand 0.10.3",
- "rust_decimal",
  "serde",
  "serde_json",
  "sha2",

@@ -1,13 +1,13 @@
 # Quartermaster, the `qm` command, built in one stage and run from a small image in the next.
-# The binary needs no database at build time: the migrations are embedded from ./migrations and
-# there are no compile-time checked queries yet (SQLX_OFFLINE is set so that stays true).
+# The binary needs no database at build time: the migrations are embedded from
+# ./migrations-sqlite and there are no compile-time checked queries (SQLX_OFFLINE is set so
+# that stays true). The build compiles the C source of SQLite that a dependency carries.
 # Base images are pinned by digest; Dependabot proposes the moves.
 FROM rust:1.100-slim-bookworm@sha256:7c7d4eb4d05b7781187a327809466cfddf29753f6defdc3d19a0e291951b7a37 AS builder
 WORKDIR /build
 ENV SQLX_OFFLINE=true
 COPY Cargo.toml Cargo.lock ./
 COPY src ./src
-COPY migrations ./migrations
 COPY migrations-sqlite ./migrations-sqlite
 RUN cargo build --release --locked --bin qm
 

@@ -1,51 +1,21 @@
-# Quartermaster: the PostgreSQL service and the `qm` command as a container beside it.
+# Quartermaster: the `qm` command as a container. It needs no other service: the database is
+# one SQLite file in the state folder of the host (ADR 0032).
 #
-#   docker compose up -d                       starts the database (the qm service has a profile,
-#                                              so it does not start on its own)
-#   docker compose run --rm qm migrate         runs one command and removes the container
+#   docker compose build qm                    builds the command
 #   docker compose run --rm qm import --takeout /data/<folder of Takeout archives>
-#   docker compose run --rm qm due
+#   docker compose run --rm qm due             runs one command and removes the container
 #
-# The named volume below holds the data. Normal operations (stop, start, restart, down, up,
-# host reboots) keep it. `docker compose down -v` DELETES it. Do not use -v (REAS-DATA-003).
+# The data is the file qm.sqlite in QM_STATE_DIR on the host, not in a volume of Docker. A
+# backup is a copy of that file (docs/runbooks/backup-and-restore.md).
 name: qrtrmastr
 
 services:
-  qm-postgres:
-    image: postgres:17-alpine
-    container_name: qm-postgres
-    restart: unless-stopped
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-qm}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
-      POSTGRES_DB: ${POSTGRES_DB:-qrtrmastr}
-      POSTGRES_INITDB_ARGS: "--data-checksums"
-    volumes:
-      - qm_postgres_data:/var/lib/postgresql/data
-      - ./backups:/backups
-    ports:
-      # Loopback only. 5434 by default: 5432 is often taken by a host PostgreSQL.
-      - "127.0.0.1:${QM_DB_PORT:-5434}:5432"
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-qm} -d ${POSTGRES_DB:-qrtrmastr}"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
-    shm_size: 128mb
-    security_opt:
-      - no-new-privileges:true
-
   qm:
     build: .
     image: qrtrmastr:latest
     # A profile keeps `docker compose up` from starting it; `docker compose run qm ...` still works.
     profiles: ["tool"]
-    depends_on:
-      qm-postgres:
-        condition: service_healthy
     environment:
-      DATABASE_URL: postgres://${POSTGRES_USER:-qm}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@qm-postgres:5432/${POSTGRES_DB:-qrtrmastr}
       QM_CONFIG: /config/config.toml
       # The database file of the SQLite store (ADR 0032), in the state folder.
       QM_DATABASE: /state/qm.sqlite
@@ -62,8 +32,8 @@ services:
       - ${QM_DATA_DIR:-${HOME}/qm-data}:/data:ro
       # The configuration file, read-only.
       - ${QM_CONFIG_DIR:-${HOME}/.config/qrtrmastr}:/config:ro
-      # What the tool remembers between runs: the Gmail refresh token, in a file only you can
-      # read. Create the directory first (mkdir -p), or Docker creates it as root.
+      # What the tool keeps between runs: the database file and the Gmail refresh token.
+      # Create the directory first (mkdir -p), or Docker creates it as root.
       - ${QM_STATE_DIR:-${HOME}/.local/state/qrtrmastr}:/state
     # Runs as your host user so files it writes under /state are yours; set QM_UID and QM_GID in
     # .env if `id -u` and `id -g` are not 1000.
@@ -75,7 +45,3 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
-
-volumes:
-  qm_postgres_data:
-    name: qm_postgres_data

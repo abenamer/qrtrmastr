@@ -26,7 +26,7 @@ if [ -n "$upstream" ]; then
   changed="$changed"$'\n'"$(git -c core.quotePath=false diff --name-only "$upstream...HEAD" 2>/dev/null)"
 fi
 
-rust=$(echo "$changed" | grep -E '^(src|tests|migrations|examples|benches|\.sqlx|\.cargo)/|^Cargo\.(toml|lock)$|^build\.rs$|^clippy\.toml$|^rust-toolchain\.toml$' | head -1)
+rust=$(echo "$changed" | grep -E '^(src|tests|migrations-sqlite|examples|benches|\.sqlx|\.cargo)/|^Cargo\.(toml|lock)$|^build\.rs$|^clippy\.toml$|^rust-toolchain\.toml$' | head -1)
 docs=$(echo "$changed" | grep -iE '\.(md|markdown)"?$|^scripts/check_docs\.py$|^tests/docs/|^requirements-docs\.txt$' | head -1)
 hooks=$(echo "$changed" | grep -E '^\.claude/hooks/|^scripts/check(\.test)?\.sh$|^scripts/pii_canary(\.test)?\.sh$|^\.github/workflows/|^CLAUDE\.md$|^README\.md$|^docs/runbooks/develop\.md$' | head -1)
 

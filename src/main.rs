@@ -5,7 +5,6 @@
 use std::process::ExitCode;
 
 use clap::Parser;
-use secrecy::ExposeSecret;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::filter::filter_fn;
 use tracing_subscriber::layer::SubscriberExt;
@@ -25,7 +24,6 @@ use qrtrmastr::adapters::config::{ConfigError, Settings};
 use qrtrmastr::adapters::mail::PlatformMail;
 use qrtrmastr::adapters::mail::gmail::{self, Endpoints, GmailApi, GmailError, SignIn, TokenFile};
 use qrtrmastr::adapters::mail::takeout::TakeoutExport;
-use qrtrmastr::adapters::postgres::PostgresStore;
 use qrtrmastr::adapters::receipts::outline::page_outline;
 use qrtrmastr::adapters::receipts::registry::Registry;
 use qrtrmastr::adapters::receipts::seamless::MealParsers;
@@ -540,22 +538,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     );
                 }
             }
-            Ok(())
-        }
-        Command::CopyFromPostgres => {
-            let Some(url) = &settings.postgres_url else {
-                anyhow::bail!(
-                    "DATABASE_URL is not set: it is the address of the PostgreSQL database to copy from"
-                );
-            };
-            let postgres =
-                PostgresStore::connect(url.expose_secret(), settings.db_max_connections).await?;
-            let store = connect(&settings).await?;
-            let copied = store.copy_from_postgres(postgres.pool()).await?;
-            for (table, rows) in &copied.0 {
-                println!("{rows:>6} {table}");
-            }
-            println!("copied; PostgreSQL is as it was");
             Ok(())
         }
     }

@@ -1,7 +1,7 @@
 ---
 type: Runbook
 title: Develop and run
-description: Running qm through Docker Compose, the toolchain for development, the database options, the checks, and the pull-request flow.
+description: Running qm through Docker Compose, the toolchain for development, the checks, and the pull-request flow.
 tags: [runbook, development, docker]
 generated: { by: "process:claude-code", at: "2026-11-13T23:30:00Z" }
 updated: 2026-11-30
@@ -21,17 +21,17 @@ sources:
 
 ## Run it: Docker Compose
 
-Nothing of the project is installed on the host. The database and the `qm` command run as containers, as nbastats does.
+Nothing of the project is installed on the host. The `qm` command runs as a container. It needs no other service: the database is one SQLite file in your state folder ([ADR 0032](/decisions/0032-the-store-is-one-sqlite-file.md)).
 
 1. `cp .env.example .env` and set `POSTGRES_PASSWORD`. Set `QM_DATA_DIR` and `QM_CONFIG_DIR` if your Takeout exports and your `config.toml` are not under `~/qm-data` and `~/.config/qrtrmastr`.
-2. `docker compose up -d`. This starts the database only; the `qm` service has a profile and does not start by itself. The database listens on `127.0.0.1:5434` (`QM_DB_PORT`) and keeps its data in the named volume `qm_postgres_data`.
+2. `mkdir -p ~/.local/state/qrtrmastr`, or the folder that `QM_STATE_DIR` names: the database file `qm.sqlite` is kept there. The first command makes the file.
 3. `docker compose build qm`. The first build compiles every dependency and takes several minutes; later builds reuse the layers.
 4. Run commands with `docker compose run --rm qm <command>`:
 
        docker compose run --rm qm import --takeout /data/<folder inside your exports directory>
        docker compose run --rm qm due
 
-   Expected result: the same output the native binary gives ([Command line](/reference/cli.md)). `--rm` removes the container when the command ends; the data stays in the database volume.
+   Expected result: the same output the native binary gives ([Command line](/reference/cli.md)). `--rm` removes the container when the command ends; the data stays in the database file.
 
 Inside the container, your exports directory is `/data` (read-only), and your configuration directory is `/config` (read-only). The container has a read-only root file system, no capabilities, and runs as an unprivileged user.
 
@@ -40,7 +40,7 @@ Never run `docker compose down -v`: it deletes the volume. The guard hook refuse
 ## Develop: toolchain
 
 * Rust, in the version that `rust-toolchain.toml` names, with `rustfmt` and `clippy`. rustup reads the file and installs that version when you run `cargo` in the repository. CI uses the same version and fails when the workflow and the file differ. The image in the `Dockerfile` is the same minor version. To move to a newer Rust, change the file, the workflow and the image in one pull request; a newer Clippy can report findings that the old one did not.
-* `cargo install sqlx-cli --no-default-features --features postgres,rustls --locked`, `cargo install cargo-audit cargo-deny --locked`: toolchain utilities, not project binaries. For the `unsafe` group also `cargo install cargo-geiger --version 0.13.0 --locked`; the group runs with that version only.
+* `cargo install cargo-audit cargo-deny --locked`: toolchain utilities, not project binaries. For the `unsafe` group also `cargo install cargo-geiger --version 0.13.0 --locked`; the group runs with that version only.
 * Python 3 with `pip install -r requirements-docs.txt` for the docs checker.
 * The project's own binary is never installed on the host: `cargo build` puts it under `target/`, and `docker compose run --rm qm` runs it.
 
@@ -55,7 +55,7 @@ Never run `docker compose down -v`: it deletes the volume. The guard hook refuse
 * A slice, a vector or a text is read with `get`, `first`, a slice pattern or an iterator; `v[i]`, `v[a..b]` and `&text[a..b]` do not pass outside test code (`clippy::indexing_slicing`, `clippy::string_slice`). `clippy.toml` leaves an index free in test code. The index of a capture group, `caps[1]`, is not covered: use it only for a group that takes part in every match of the pattern.
 * A public item has a doc comment (`missing_docs`). A public function that returns `Result` has an `# Errors` section that names each variant and its condition, and a public function that can panic has a `# Panics` section (`clippy::missing_errors_doc`, `clippy::missing_panics_doc`, REAS-RUST-009). Say what the reader cannot see from the name and the type, and state only what the code does: read the function and what it calls. Clippy does not see a panic in a function that is called.
 * To suppress a lint, write `#[expect(lint, reason = "...")]`. `#[allow]` does not pass. When the suppressed finding goes away, the compiler reports the attribute, and you remove it.
-* `clippy.toml` leaves `unwrap` and `expect` free inside a test function and a test module. A helper function in `tests/` is outside both; `tests/database.rs` has one attribute for the file.
+* `clippy.toml` leaves `unwrap` and `expect` free inside a test function and a test module. A helper function in `tests/` is outside both; `tests/sqlite_store.rs` has one attribute for the file.
 
 * `examples/lint_canary.rs` holds one planted violation of each lint of the table, compiled only with the flag `lint_canary`. `scripts/check.sh planted` runs Clippy on it with that flag and fails unless each lint fires there at the level of `Cargo.toml`, and unless the table and the list `LINT_LEVELS` of the script name the same lints at the same levels. It also fails on a line of the lint table in another form than `name = "level"`, on a second lint table, on a setting of `clippy.toml` beside the three allowances for test code, and on the flag in `src/` or `tests/`. It proves the levels of the table; that a warning fails the build is the `-D warnings` of the Clippy command in the `rust` group. When you add a lint to `Cargo.toml`, add its violation to that file and its name to that list in the same change. An `#[expect]` on a planted violation proves nothing: it switches the lint on for its own scope.
 
@@ -127,7 +127,7 @@ Other rules:
 `cargo mutants` changes the program in one small place at a time, for example `>` to `>=`, and runs the tests on each change (REAS-TEST-001). A change that no test notices is a mutant that was missed: a rule that no test holds, or a change that makes no difference. It is not a group of `scripts/check.sh` and no job of CI runs it: a run over the whole program with one job was not made; by the rate of the partial runs it takes about an hour.
 
 1. Once: `cargo install cargo-mutants --version 27.1.0 --locked`. `qm` itself does not need it.
-2. With `DATABASE_URL` set, so that the integration tests run too: `cargo mutants --jobs 1`. The tool works on copies of the tree and writes its result to `mutants.out/`, which git ignores. Use one job with a database: the test library gives the database of a test a name that it makes from the path of the test, the same name in each copy of the tree, and drops and makes that database when the test starts. Two jobs on one server therefore take the database of each other, a test fails, and a mutant counts as caught that no test caught. The run of 2026-11-21 used four jobs first; 69 of its catches had such a failure in their log, the 59 with no other failure and one more were run again with one job, and 20 of them were missed.
+2. `cargo mutants --jobs 1`, which runs the integration tests too. The tool works on copies of the tree and writes its result to `mutants.out/`, which git ignores. Use one job with a database: the test library gives the database of a test a name that it makes from the path of the test, the same name in each copy of the tree, and drops and makes that database when the test starts. Two jobs on one server therefore take the database of each other, a test fails, and a mutant counts as caught that no test caught. The run of 2026-11-21 used four jobs first; 69 of its catches had such a failure in their log, the 59 with no other failure and one more were run again with one job, and 20 of them were missed.
 3. Before a review, for the lines of a change only: write the change to a file outside the repository, `git diff main > /tmp/change.diff`, then `cargo mutants --in-diff /tmp/change.diff`.
 4. Read `mutants.out/missed.txt`. For each line, add the test that holds the rule, or say in the log why no test can: the mutant changes nothing, or the code runs only in the composition root.
 
@@ -144,8 +144,7 @@ The log entry of step 10, of 2026-11-21, has that run and what was done with eac
 | `layers` | A search of `src/domain` and `src/application` for a dependency that the script does not list for the layer, a serde or SQLx attribute, a module of the standard library for files, the network, the environment or the process and, in the domain, a read of the clock | `rust`, as a part of the `rust` group |
 | `planted` | Clippy on `examples/lint_canary.rs` with its flag: each of the 18 lints of `Cargo.toml` fires on its planted violation at its level | `rust`, as a part of the `rust` group |
 | `compile` | `cargo check` only | none; the Stop hook |
-| `sqlx` | The migrations on the database of `DATABASE_URL`, then `cargo sqlx prepare --check` | `rust`, on an empty database |
-| `database` | `cargo test` for every test target, with the integration tests; needs `DATABASE_URL` | `rust` |
+| `database` | `cargo test` for every test target, with the tests of the store in SQLite; needs no server | `rust` |
 | `deny` | `cargo deny check` | `deny`, through a pinned action with its own version of the tool |
 | `audit` | `cargo audit` for the lockfile of the program and for the lockfile of the fuzz package | `audit` |
 | `docs` | The documentation checker and its tests | `docs` |
@@ -157,7 +156,7 @@ The log entry of step 10, of 2026-11-21, has that run and what was done with eac
 | `fuzz` | The `targets` group, a build of the targets for this machine, then each fuzz target for `QM_FUZZ_SECONDS`, 30 when not set | `fuzz`, in the workflow `fuzz.yml`; not one of the seven required jobs |
 | `lists` | The gate below, and the `targets` group | `privacy` |
 
-`scripts/check.sh all` runs every group except `sqlx` and `fuzz`. Its last line names what it did not run: `sqlx`, the `database` group without `DATABASE_URL`, the `unsafe` group on a machine without `cargo-geiger`, and the canary with your terms on a machine without the terms file.
+`scripts/check.sh all` runs every group except `fuzz`. Its last line names what it did not run: the `unsafe` group on a machine without `cargo-geiger`, and the canary with your terms on a machine without the terms file.
 
 Two jobs are actions with no command in the script: `secrets` (gitleaks over the history) and `dependency-review` (the dependencies that a pull request changes). A second workflow, `scan.yml`, runs the audit and the deny check once a day on `main`, because an advisory arrives without a change to the code. Its jobs are named `daily-audit` and `daily-deny`; a failed run sends a notification and blocks nothing.
 
@@ -195,7 +194,7 @@ Which job reads a path that a change can touch:
 
 | Path | Read by |
 | --- | --- |
-| `src/`, `tests/`, `examples/`, `migrations/`, `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `rust-toolchain.toml`, `.sqlx/` when it exists | `rust` |
+| `src/`, `tests/`, `examples/`, `migrations-sqlite/`, `Cargo.toml`, `Cargo.lock`, `clippy.toml`, `rust-toolchain.toml`, `.sqlx/` when it exists | `rust` |
 | `fuzz/`, `scripts/fuzz_seeds.py` | `fuzz` builds and runs the targets; `privacy` runs the `targets` group; `audit` reads the lockfile. No job runs Clippy or `cargo deny` on the fuzz package. |
 | `Cargo.toml`, `Cargo.lock`, `deny.toml`, `.cargo/audit.toml` | `deny`, `audit`, `dependency-review` |
 | `Cargo.lock`, `unsafe-baseline.tsv`, `scripts/unsafe_count.py` | `rust` runs the `unsafe` group; `privacy` runs the test of the script in the `hooks` group. No job runs `scripts/outside_data_paths.py`. |
@@ -206,28 +205,13 @@ Which job reads a path that a change can touch:
 | Each tracked file, without the synthetic inputs, images and lockfiles | `privacy`, the canary, for the shapes of personal data. It fails when it does not read ten named files or leaves out more files than its number allows. |
 | `standards/` | `docs` for the links of its Markdown files; `dependency-review` for its lockfiles. No job compiles or reads its Rust files, manifests and corpus files. |
 | `Dockerfile`, `compose.yaml`, `.dockerignore` | No job. Nothing in CI builds the image. |
-| `scripts/due_page.sh`, `scripts/restore_drill.sh`, `.claude/hooks/format.sh` | No job runs a test of these scripts. |
+| `scripts/due_page.sh`, `.claude/hooks/format.sh` | No job runs a test of these scripts. |
 | `.claude/settings.json` | `privacy`: the `rules` group compares its `Read` deny rules with the page on privacy, and the canary reads it. No job checks its other rules or its hooks section. |
 | `.github/dependabot.yml`, `.gitleaks.toml`, `.gitignore`, `.env.example`, `LICENSE`, `backups/.gitkeep` | No job, except `secrets` and the canary. |
 
-## Develop: a database for the tests
+## Develop: the tests need no database server
 
-The integration tests create a fresh database per test from `DATABASE_URL`, so they need a server where that user may create databases. Two options.
-
-### Option A: the Compose database
-
-With `docker compose up -d` running: `DATABASE_URL=postgres://qm:<password>@127.0.0.1:5434/qrtrmastr`. The `qm` user owns the database and may create test databases.
-
-### Option B: a user-owned local server
-
-When Docker is not running, a PostgreSQL cluster owned by your user works for development and tests. It needs no sudo.
-
-1. `/usr/lib/postgresql/15/bin/initdb -D ~/qm-data/pgdev -U $USER --auth=trust --encoding=UTF8`
-2. `/usr/lib/postgresql/15/bin/pg_ctl -D ~/qm-data/pgdev -o "-p 5433 -k /tmp -c listen_addresses=127.0.0.1" -l ~/qm-data/pgdev.log start`
-3. `psql -h 127.0.0.1 -p 5433 -d postgres -c "create database qrtrmastr"`
-4. `DATABASE_URL=postgres://$USER@127.0.0.1:5433/qrtrmastr`
-
-Expected result: `psql -h 127.0.0.1 -p 5433 -d qrtrmastr -c "select 1"` prints `1`. Stop it with `pg_ctl -D ~/qm-data/pgdev stop`. Trust authentication on loopback is acceptable only for a single-user development machine.
+The store is SQLite. A test opens a database in memory or in a file of a temporary folder, so `cargo test` and `scripts/check.sh all` run on a machine with the Rust toolchain and a C compiler, and with nothing else. The first build compiles the C source of SQLite that a dependency carries.
 
 ## Make a change
 
@@ -236,15 +220,14 @@ Expected result: `psql -h 127.0.0.1 -p 5433 -d qrtrmastr -c "select 1"` prints `
 3. Run the checks:
 
        cargo fmt --all
-       DATABASE_URL=... scripts/check.sh all
+       scripts/check.sh all
 
-   Expected result: the last line starts with `PASS: all` and names what did not run: always the `sqlx` group, and the integration tests when `DATABASE_URL` is not set.
+   Expected result: the last line starts with `PASS: all` and names what did not run: the `fuzz` group, and the `unsafe` group on a machine without `cargo-geiger`.
 4. Run the `/security-review` skill in Claude Code over the pending changes. Record the result in the log entry of the day.
 5. Commit, push the branch, and open a pull request: `gh pr create --fill`.
 6. Merge when all CI jobs pass. The jobs are listed in [ADR 0002](/decisions/0002-pull-requests-and-the-security-review-on-every-commit.md).
 
 ## Recover
 
-* A failed migration leaves `_sqlx_migrations` with `success = false` for that version; fix the SQL and run `qm migrate` again.
-* To start the development database over: `psql -h 127.0.0.1 -p 5433 -d postgres -c "drop database qrtrmastr"` then step 3 of option B. Never do this to the Compose volume without a backup.
-* A container that will not start: `docker compose logs qm-postgres`, then `docker compose up -d` again. The volume is untouched by a restart.
+* A failed migration: SQLite runs a migration in a transaction, so the database is as before; fix the SQL and run the command again.
+* To start over with an empty database, move the file `qm.sqlite` away while no command runs. The next command makes a new one. Keep the old file until you are sure.

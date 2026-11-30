@@ -4,7 +4,6 @@
 //! This step has the schema and no other port. The PostgreSQL store stays the store of each
 //! command until this one has every port.
 
-mod copy;
 mod store;
 mod values;
 
@@ -13,8 +12,6 @@ use std::time::Duration;
 
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
-
-pub use copy::Copied;
 
 use crate::application::ports::{MigrationReport, SchemaStore, StoreError};
 

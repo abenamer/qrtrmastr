@@ -41,15 +41,13 @@ expect() {
 lists() { scripts/check.sh lists "$ci" "$hook" "$scan" "$fuzzing"; }
 
 # Usage.
-expect 2 "usage: scripts/check.sh {rust|layers|planted|toolchain|compile|database|sqlx|deny|audit|docs|privacy|rules|hooks|targets|unsafe|fuzz|lists|all}" \
+expect 2 "usage: scripts/check.sh {rust|layers|planted|toolchain|compile|database|deny|audit|docs|privacy|rules|hooks|targets|unsafe|fuzz|lists|all}" \
   scripts/check.sh no-such-group
-expect 2 "needs DATABASE_URL" env -u DATABASE_URL scripts/check.sh database
-expect 2 "needs DATABASE_URL" env -u DATABASE_URL scripts/check.sh sqlx
 expect 1 "QM_CANARY_TERMS names a file that cannot be read" env QM_CANARY_TERMS="$work/absent.txt" scripts/check.sh privacy
 # Each group that the head of the script describes is a group that it runs, and the reverse.
 described=$(sed -n 's|^#   scripts/check\.sh \([a-z]*\) .*|\1|p' scripts/check.sh | tr '\n' ' ')
 cases=$((cases + 1))
-if [ "$described" != "rust layers planted toolchain compile database sqlx deny audit docs privacy rules hooks targets unsafe fuzz lists all " ]; then
+if [ "$described" != "rust layers planted toolchain compile database deny audit docs privacy rules hooks targets unsafe fuzz lists all " ]; then
   echo "FAIL: the head of scripts/check.sh describes: $described" >&2
   failed=1
 fi
@@ -99,7 +97,7 @@ printf '%s\n' '      # cargo test runs through scripts/check.sh' >> "$ci"
 expect 0 "PASS: lists" lists
 
 # A group that the workflow no longer calls: the line removed, made a comment, or made a text.
-for group in toolchain rust sqlx database unsafe audit docs privacy hooks lists; do
+for group in toolchain rust database unsafe audit docs privacy hooks lists; do
   fresh
   grep -v "run: scripts/check\.sh $group\$" .github/workflows/ci.yml > "$ci"
   expect 1 "does not run scripts/check.sh $group in one step" lists
@@ -218,7 +216,7 @@ domain_may_use=" hex jiff regex rust_decimal thiserror unicode_normalization pro
 application_may_use=" jiff thiserror tokio proptest rstest "
 dependencies=$(awk '/^\[/{on=($0=="[dependencies]"||$0=="[dev-dependencies]")} on&&/^[A-Za-z0-9_-]+ *=/{sub(/ *=.*/,"");gsub(/-/,"_");print}' Cargo.toml)
 # The floors are written here a second time too: a floor that is lowered fails this test.
-for floor in DOMAIN_FLOOR=10 APPLICATION_FLOOR=7 DEPENDENCY_FLOOR=30; do
+for floor in DOMAIN_FLOOR=10 APPLICATION_FLOOR=7 DEPENDENCY_FLOOR=29; do
   cases=$((cases + 1))
   if ! grep -qx "$floor" scripts/check.sh; then
     echo "FAIL: scripts/check.sh does not hold the line $floor" >&2
@@ -263,8 +261,8 @@ for planted in \
   '    #[sqlx(rename = "id")]' \
   '#[derive(Debug, ::sqlx::FromRow)]' \
   '    let rows = sqlx::query("select 1").fetch_all(pool).await?;' \
-  '    let stored: jiff_sqlx::Timestamp = at.to_sqlx();' \
-  'use jiff_sqlx::ToSqlx;' \
+  '    let digest = sha2::Sha256::digest(bytes);' \
+  'use sha2::Digest;' \
   '    let page = (ureq::get(address).call()?);' \
   'use std::fs;' \
   '    let text = std::fs::read_to_string(path)?;' \
@@ -409,7 +407,7 @@ sed -i '/^\[dependencies\]$/,/^\[dev-dependencies\]$/ { /^sqlx = /d }' "$manifes
 sed -i '/^clap = /d; /^ureq = /d' "$manifest"
 expect 0 "PASS: layers" layers
 sed -i '/^zip = /d' "$manifest"
-expect 1 "names 29 dependencies, fewer than the floor of 30" layers
+expect 1 "names 28 dependencies, fewer than the floor of 29" layers
 # The `rust` group, which CI runs, holds the two groups that have no step of their own.
 for part in layers planted; do
   cases=$((cases + 1))
@@ -982,7 +980,7 @@ fresh
 sed -i 's/cargo-geiger@0\.13\.0/cargo-geiger@0.12.0/' "$ci"
 expect 1 "does not install cargo-geiger@0.13.0, the version of the unsafe group" lists
 fresh
-sed -i 's/,cargo-geiger@0\.13\.0//' "$ci"
+sed -i 's/cargo-geiger@0\.13\.0/cargo-nextest/' "$ci"
 expect 1 "does not install cargo-geiger@0.13.0" lists
 fresh
 sed -i 's/cargo-geiger@0\.13\.0/cargo-geiger/' "$ci"
@@ -1013,7 +1011,7 @@ if [ "$failed" != 0 ]; then
   echo "FAIL: scripts/check.sh does not do what its test expects" >&2
   exit 1
 fi
-if [ "$cases" -lt 630 ]; then
+if [ "$cases" -lt 625 ]; then
   echo "FAIL: only $cases cases ran" >&2
   exit 1
 fi

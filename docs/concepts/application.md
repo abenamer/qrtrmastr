@@ -4,7 +4,7 @@ title: Application overview
 description: What Quartermaster does, how its layers fit together, and the code path of a command.
 tags: [architecture, overview]
 generated: { by: "process:claude-code", at: "2026-11-13T18:00:00Z" }
-updated: 2026-11-27
+updated: 2026-11-30
 sources:
   - id: lib
     resource: ../../src/lib.rs
@@ -40,7 +40,7 @@ The code has three layers and one composition root. Dependencies point inward (R
 | --- | --- | --- | --- |
 | Domain | `src/domain` | Identifier newtypes, money and quantities, stored labels and the `ParseState` lifecycle, and the rules that act on them. | I/O, the clock, SQLx, file or network types. |
 | Application | `src/application` | Use cases, and the ports (traits) they need from the outside. | Any adapter type. |
-| Adapters | `src/adapters` | `PostgresStore`, the settings reader, the command line; later the mbox reader and the receipt parsers. | Business rules. |
+| Adapters | `src/adapters` | `SqliteStore`, the settings reader, the command line; later the mbox reader and the receipt parsers. | Business rules. |
 | Composition root | `src/main.rs` | Builds the adapters and the use cases and runs one command. | Anything else. |
 
 A use case takes its adapter as a type parameter bound by the port (REAS-ARCH-006): `Migrate<S: SchemaStore>`. The concrete adapter is visible in `main.rs` and nowhere else.
@@ -50,9 +50,9 @@ A use case takes its adapter as a type parameter bound by the port (REAS-ARCH-00
 `qm migrate` follows the REAS-ARCH-001 order:
 
 1. The command-line adapter (`adapters::cli`) parses the arguments into `Command::Migrate`.
-2. The composition root reads the settings, connects `PostgresStore`, and builds `Migrate`.
+2. The composition root reads the settings, opens the database file as `SqliteStore`, and builds `Migrate`.
 3. The use case calls the `SchemaStore::migrate` port.
-4. `PostgresStore` applies the embedded migrations and reports which were new.
+4. `SqliteStore` applies the embedded migrations and reports which were new.
 5. The composition root prints the report. A failure prints the error and exits with status 1 (REAS-RUST-005).
 
 Every later command (`import`, `due`, `cart`) follows the same five steps with its own use case and ports.
@@ -67,7 +67,7 @@ A text from a receipt is outside data, also after the application stored it. The
 | A log line | The path of an export file or an archive. The other fields are counts and constant texts; a message body, a term and a database URL never go to a log. | The path is written in its debug form, in `src/adapters/mail/takeout.rs`: a line break or a control character of a file name is an escape, so one event is one line. The log library does not do that for a field written with `%`. A filter holds the lines of the HTML parser and the HTTP library ([ADR 0013](/decisions/0013-new-receipts-are-fetched-from-the-gmail-api.md)). | `a_file_name_with_control_characters_is_one_log_line_without_them`, `an_archive_name_with_control_characters_adds_no_log_line_either`, `no_setting_lets_a_library_print_mail_or_tokens` |
 | JSON, `qm due --json` | Every text of a report | The wire types in `src/adapters/cli/wire.rs` say which fields the JSON holds; the domain and the application layer have no serialization. `json_text` in `src/adapters/cli/mod.rs`: `serde_json` writes each string, and a pass over its output writes as `\uXXXX` each other character that a terminal obeys or hides, because standard output is often a terminal. The JSON value is the same. | `a_report_as_json_has_no_character_that_a_terminal_obeys_and_is_the_same_value`, and the test of the three sinks |
 | HTML, `qm due --html` | The names, the sizes, the additions | `escape` in `src/adapters/cli/page.rs`, for element text and for attribute values. The page takes the name as the receipt printed it, without the encoding of the terminal, so "Copy ticked" copies the name itself. The page loads nothing ([ADR 0012](/decisions/0012-the-next-order-as-a-page-that-is-a-file.md)). | `the_page_holds_every_list_escapes_its_texts_and_loads_nothing`, and the test of the three sinks |
-| SQL | Every stored value | Each value is a parameter of a statement in `src/adapters/postgres/`. No table name or column name comes from data. | `a_text_with_the_characters_of_sql_is_stored_and_read_back_as_that_text` in `tests/database.rs` |
+| SQL | Every stored value | Each value is a parameter of a statement in `src/adapters/sqlite/`. No table name or column name comes from data. | `a_text_with_the_characters_of_sql_is_stored_and_read_back_as_that_text` in `tests/sqlite_store.rs` |
 | A URL: the Gmail search, the sign-in address | The sender addresses and the client identifier, which are configuration; the moment of the newest stored mail | The `url` library and the HTTP library encode each parameter. `search_query` keeps only the characters of an address, so that a configured sender cannot add an operator to the search. | `the_search_names_the_senders_and_the_moment_and_nothing_else`, `the_authorization_address_asks_for_read_only_offline_access_with_pkce` |
 | An HTTP header | The access token, which is an answer of Google's token endpoint | The HTTP library refuses a value with a line break, and sends nothing. | `a_token_with_a_line_break_sends_no_request` |
 

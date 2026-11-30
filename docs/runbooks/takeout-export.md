@@ -61,4 +61,4 @@ Request a new Takeout export, put the archive in the same folder and import the 
 ## Recover
 
 * A failed import is re-run as is; the import is idempotent.
-* To start over, truncate the tables in a `psql` session and run `qm migrate` again. Never delete the Compose volume without a backup.
+* To start over, move the database file `qm.sqlite` away while no command runs; the next import makes a new one. Keep the old file until you are sure.

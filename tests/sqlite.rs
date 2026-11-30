@@ -316,3 +316,45 @@ async fn a_stored_time_has_the_one_form_that_sorts() {
     );
     assert!(created.parse::<jiff::Timestamp>().is_ok());
 }
+
+#[tokio::test]
+async fn a_copy_of_the_file_is_a_backup_that_opens_with_each_row() {
+    use qrtrmastr::application::ports::HomeSwaps;
+    use qrtrmastr::domain::swap::Swap;
+
+    // REAS-DATA-003: the backup of the store is a copy of its file, and this is the restore.
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("qm.sqlite");
+    let store = SqliteStore::open(&path).await.expect("open");
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let rice = Swap::new("rice", "brown rice", false).expect("swap");
+    store.put_swap(&rice).await.expect("put");
+    // The copy is made while the store is open and no statement runs, as between two
+    // commands: the file is whole, and no second file holds a part of it.
+    let names: Vec<String> = std::fs::read_dir(folder.path())
+        .expect("the folder")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(names, ["qm.sqlite"]);
+    let backup = folder.path().join("backup.sqlite");
+    std::fs::copy(&path, &backup).expect("the copy");
+
+    // A row after the backup is in the store and not in the backup.
+    let oil = Swap::new("coconut oil", "canola oil", true).expect("swap");
+    store.put_swap(&oil).await.expect("put");
+    let restored = SqliteStore::open(&backup).await.expect("open the backup");
+    assert_eq!(
+        restored.swaps().await.expect("swaps"),
+        std::slice::from_ref(&rice)
+    );
+    assert_eq!(store.swaps().await.expect("swaps"), [rice, oil]);
+    // The backup has its schema: a migration run on it applies nothing.
+    let report = Migrate::new(restored).run().await.expect("migrations");
+    assert_eq!((report.applied.len(), report.already_applied), (0, 1));
+}
