@@ -168,15 +168,11 @@ pub enum Command {
         #[arg(long, default_value_t = 3, value_name = "N")]
         top: usize,
     },
-    /// Empty the mail text that an earlier version stored: the redacted subject and body of
-    /// each message. Your orders and their items stay. Without --yes it only counts the rows.
-    /// The subject and the body cannot be read back afterwards; the mail stays in Gmail and
-    /// in your export. Run an import one time before it.
-    EraseStoredMail {
-        /// Do it. Without this flag the command counts the rows and changes nothing.
-        #[arg(long)]
-        yes: bool,
-    },
+    /// Copy the orders, the products, the shops and the swaps of the PostgreSQL database of
+    /// an earlier version into the database file of this version. Run it one time, on a new
+    /// database file; it refuses a file that holds a row. It reads `DATABASE_URL` and
+    /// changes nothing in PostgreSQL. No subject and no body of a mail is copied.
+    CopyFromPostgres,
     /// The dishes that you order most from restaurants, each with the options that it
     /// usually has: a "Margherita Pizza" that you order large with pepperoni each time is
     /// listed so. Drinks are left out unless you ask for them.
@@ -1196,14 +1192,11 @@ mod tests {
                 ..
             }
         ));
-        // The command that empties stored mail text does nothing without its flag.
-        for (arguments, expected) in [
-            (vec!["qm", "erase-stored-mail"], false),
-            (vec!["qm", "erase-stored-mail", "--yes"], true),
-        ] {
-            let cli = Cli::try_parse_from(arguments).expect("valid");
-            assert!(matches!(cli.command, Command::EraseStoredMail { yes } if yes == expected));
-        }
+        // The command that emptied stored mail text went with the PostgreSQL store; the
+        // one-time copy of that store takes no flag.
+        assert!(Cli::try_parse_from(["qm", "erase-stored-mail"]).is_err());
+        let cli = Cli::try_parse_from(["qm", "copy-from-postgres"]).expect("valid");
+        assert!(matches!(cli.command, Command::CopyFromPostgres));
         // The command of before 2026-11-24 that wrote a stored mail to a file is gone.
         assert!(Cli::try_parse_from(["qm", "fixture", "add", "abc@mail.example"]).is_err());
         let cli = Cli::try_parse_from(["qm", "gmail", "login"]).expect("valid");

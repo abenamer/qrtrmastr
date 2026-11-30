@@ -30,6 +30,7 @@ use qrtrmastr::adapters::receipts::outline::page_outline;
 use qrtrmastr::adapters::receipts::registry::Registry;
 use qrtrmastr::adapters::receipts::seamless::MealParsers;
 use qrtrmastr::adapters::recipes;
+use qrtrmastr::adapters::sqlite::SqliteStore;
 use qrtrmastr::application::basket::FillBasket;
 use qrtrmastr::application::eaten::{EatenOptions, WhatWeEat};
 use qrtrmastr::application::import::ImportMail;
@@ -94,12 +95,21 @@ fn main() -> ExitCode {
     }
 }
 
-async fn connect(settings: &Settings) -> anyhow::Result<PostgresStore> {
-    Ok(PostgresStore::connect(
-        settings.database_url.expose_secret(),
-        settings.db_max_connections,
-    )
-    .await?)
+/// Opens the file of the database and makes it, with its folder, when it is not there.
+async fn open(settings: &Settings) -> anyhow::Result<SqliteStore> {
+    if let Some(folder) = settings.database.parent() {
+        std::fs::create_dir_all(folder)
+            .map_err(|e| anyhow::anyhow!("cannot make the folder of the database: {e}"))?;
+    }
+    Ok(SqliteStore::open(&settings.database).await?)
+}
+
+/// The store of a command: the database file with its schema. A person who installs the
+/// program runs no migration by hand (ADR 0032); `qm migrate` shows what a run applies.
+async fn connect(settings: &Settings) -> anyhow::Result<SqliteStore> {
+    let store = open(settings).await?;
+    Migrate::new(store.clone()).run().await?;
+    Ok(store)
 }
 
 fn token_file(settings: &Settings) -> anyhow::Result<TokenFile> {
@@ -209,7 +219,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     let settings = Settings::load()?;
     match cli.command {
         Command::Migrate => {
-            let store = connect(&settings).await?;
+            let store = open(&settings).await?;
             let report = Migrate::new(store).run().await?;
             for applied in &report.applied {
                 println!("applied {}", terminal_text(&applied.to_string()));
@@ -532,39 +542,20 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        Command::EraseStoredMail { yes } => {
+        Command::CopyFromPostgres => {
+            let Some(url) = &settings.postgres_url else {
+                anyhow::bail!(
+                    "DATABASE_URL is not set: it is the address of the PostgreSQL database to copy from"
+                );
+            };
+            let postgres =
+                PostgresStore::connect(url.expose_secret(), settings.db_max_connections).await?;
             let store = connect(&settings).await?;
-            if yes {
-                let erased = store.erase_stored_mail_text().await?;
-                println!(
-                    "emptied the stored subject and body of {} message(s) and the stored cells of \
-                     {} anomaly row(s); the orders and their lines are as they were",
-                    erased.messages, erased.anomalies
-                );
-                if erased.never_parsed > 0 {
-                    println!(
-                        "{} of the messages were receipts that no parser had read; they get an \
-                         order when you import their mail again",
-                        erased.never_parsed
-                    );
-                }
-            } else {
-                let held = store.stored_mail_text().await?;
-                println!(
-                    "{} message(s) hold a stored subject or body, and {} anomaly row(s) hold \
-                     stored cells; nothing is changed. Run `qm erase-stored-mail --yes` to empty \
-                     them. The subject and the body cannot be read back afterwards.",
-                    held.messages, held.anomalies
-                );
-                if held.never_parsed > 0 {
-                    println!(
-                        "{} of the messages are receipts that no parser has read yet. Run \
-                         `qm import` or `qm fetch` one time first: it parses them from their \
-                         stored page. After `--yes` they wait for a new import of their mail.",
-                        held.never_parsed
-                    );
-                }
+            let copied = store.copy_from_postgres(postgres.pool()).await?;
+            for (table, rows) in &copied.0 {
+                println!("{rows:>6} {table}");
             }
+            println!("copied; PostgreSQL is as it was");
             Ok(())
         }
     }

@@ -4,7 +4,7 @@ title: Back up the database and restore it
 description: How to take a backup of the Compose database, how to prove that it restores, where to keep it, and how to restore after the volume is lost.
 tags: [runbook, database, backup, operations]
 generated: { by: "process:claude-code", at: "2026-11-22T02:30:00Z" }
-updated: 2026-11-27
+updated: 2026-11-30
 sources:
   - id: script
     resource: ../../scripts/restore_drill.sh
@@ -69,7 +69,7 @@ If the script prints `FAIL`, do not copy its output into the log, an issue or a 
 
 Copy the file that the last line of the drill names to another disk or another machine. The backup in `backups/` protects you from a lost volume. It does not protect you from a lost machine.
 
-The file holds the database: what you bought and when, and for each row of before 2026-11-24 the redacted mail, until `qm erase-stored-mail --yes` empties those rows ([ADR 0021](/decisions/0021-store-the-extracted-items-and-not-the-mail.md)). A backup that was made before that command still holds the redacted mail. Keep the file as private as the mail. Do not put it into a repository.
+The file holds the database: what you bought and when, and, in a PostgreSQL database that a version of before 2026-11-24 filled, the redacted mail of those rows ([ADR 0021](/decisions/0021-store-the-extracted-items-and-not-the-mail.md)). The database file of SQLite has no column for it. Keep the file as private as the mail. Do not put it into a repository.
 
 ## 3. A backup without the proof
 
@@ -121,3 +121,13 @@ Step 2 was not run against Docker. Step 3 is what each drill runs, into a databa
 * The drill compares the rows of the tables of the schema `public`. It does not compare the view, the indexes, the constraints or the roles of the server; the restore makes them, and an error there fails the drill.
 * The second container comes from the image that the database runs, by its identifier. A newer image of the same name is not used.
 * The backup does not hold your configuration file, the Gmail token or `.env`. Each is on your machine, outside the database ([Configuration](/reference/configuration.md)). The token can be made again with `qm gmail login`.
+
+## The database file of SQLite
+
+Since [ADR 0032](/decisions/0032-the-store-is-one-sqlite-file.md) the commands keep their data in one file: `qm.sqlite` in your state folder, `~/.local/state/qrtrmastr` unless `QM_STATE_DIR` or `QM_DATABASE` names another place. The steps above are for the PostgreSQL database of before, which stays until the move is done.
+
+* A backup is a copy of the file, made while no `qm` command runs. The file is whole between two commands: the program keeps no second file beside it.
+* To restore, put the copy in the place of the file.
+* To move the data of the PostgreSQL database into the file, one time: take a backup of PostgreSQL with the drill above, then `docker compose run --rm qm copy-from-postgres`. It changes nothing in PostgreSQL and refuses a file that holds a row.
+* Keep the file as private as the mail.
+

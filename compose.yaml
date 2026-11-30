@@ -47,6 +47,8 @@ services:
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-qm}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@qm-postgres:5432/${POSTGRES_DB:-qrtrmastr}
       QM_CONFIG: /config/config.toml
+      # The database file of the SQLite store (ADR 0032), in the state folder.
+      QM_DATABASE: /state/qm.sqlite
       # `qm gmail login` and `qm fetch`: the OAuth client of your own Google Cloud project
       # (docs/runbooks/gmail-fetch.md). Empty until you set them in .env.
       QM_GMAIL_CLIENT_ID: ${QM_GMAIL_CLIENT_ID:-}

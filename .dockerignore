@@ -4,3 +4,4 @@
 !Cargo.lock
 !src/
 !migrations/
+!migrations-sqlite/

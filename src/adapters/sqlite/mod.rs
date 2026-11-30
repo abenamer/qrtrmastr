@@ -4,6 +4,7 @@
 //! This step has the schema and no other port. The PostgreSQL store stays the store of each
 //! command until this one has every port.
 
+mod copy;
 mod store;
 mod values;
 
@@ -12,6 +13,8 @@ use std::time::Duration;
 
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions};
+
+pub use copy::Copied;
 
 use crate::application::ports::{MigrationReport, SchemaStore, StoreError};
 
@@ -41,8 +44,10 @@ fn options() -> SqliteConnectOptions {
 
 impl SqliteStore {
     /// Opens the database in the file at `path` and makes the file when it is not there. The
-    /// folder of the file must be there. The journal is a write-ahead log, so a reader does
-    /// not wait for the writer.
+    /// folder of the file must be there. The journal is a rollback journal that SQLite
+    /// deletes after each transaction, so the database is one file when no statement runs,
+    /// and a copy of that file is a backup. A write-ahead log would keep the newest rows in
+    /// a second file until a connection closes it with care.
     ///
     /// # Errors
     ///
@@ -52,7 +57,7 @@ impl SqliteStore {
         let options = options()
             .filename(path)
             .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal);
+            .journal_mode(SqliteJournalMode::Delete);
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
             .connect_with(options)
