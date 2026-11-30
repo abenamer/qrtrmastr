@@ -12,7 +12,7 @@ async fn migrating_twice_applies_everything_once(pool: PgPool) {
 
     let first = migrate.run().await.expect("first migration run");
     assert_eq!(first.already_applied, 0);
-    assert_eq!(first.applied.len(), 10, "{:?}", first.applied);
+    assert_eq!(first.applied.len(), 11, "{:?}", first.applied);
     assert!(
         first.applied[0].ends_with("raw mail"),
         "{:?}",
@@ -21,7 +21,7 @@ async fn migrating_twice_applies_everything_once(pool: PgPool) {
 
     let second = migrate.run().await.expect("second migration run");
     assert!(second.applied.is_empty(), "{:?}", second.applied);
-    assert_eq!(second.already_applied, 10);
+    assert_eq!(second.already_applied, 11);
 }
 
 #[sqlx::test(migrations = false)]
@@ -45,6 +45,7 @@ async fn the_schema_has_the_tables_the_mvp_reads(pool: PgPool) {
             "_sqlx_migrations",
             "grocery_order_lines",
             "grocery_orders",
+            "home_swaps",
             "list_additions",
             "order_line_anomalies",
             "parse_attempts",
@@ -2526,4 +2527,37 @@ async fn the_dishes_of_the_stored_orders_are_counted_with_their_options(pool: Pg
         soda.price_of_one.map(|p| p.as_decimal().to_string()),
         Some("1.50".to_owned())
     );
+}
+
+#[sqlx::test(migrations = false)]
+async fn a_home_swap_is_stored_changed_and_removed_by_its_words(pool: PgPool) {
+    use qrtrmastr::application::ports::HomeSwaps;
+    use qrtrmastr::domain::swap::Swap;
+
+    let store = PostgresStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    assert!(store.swaps().await.expect("none").is_empty());
+
+    let rice = Swap::new("Rice", "brown rice", false).expect("swap");
+    let oil = Swap::new("coconut oil", "canola oil", true).expect("swap");
+    assert!(store.put_swap(&rice).await.expect("put"));
+    assert!(store.put_swap(&oil).await.expect("put"));
+    assert_eq!(
+        store.swaps().await.expect("two"),
+        [rice.clone(), oil.clone()]
+    );
+
+    // The same words again: the swap is changed, and it keeps its place.
+    let other = Swap::new("rice", "cauliflower rice", true).expect("swap");
+    assert!(!store.put_swap(&other).await.expect("put again"));
+    assert_eq!(store.swaps().await.expect("two"), [other, oil.clone()]);
+
+    // Removed by its words, in other capitals and spaces; a second time there is none.
+    assert!(store.remove_swap("  RICE ").await.expect("remove"));
+    assert!(!store.remove_swap("rice").await.expect("remove again"));
+    assert_eq!(store.swaps().await.expect("one"), [oil]);
+    // A text with the signs of SQL is a text.
+    let hostile = Swap::new("x'); drop table home_swaps; --", "y", false).expect("swap");
+    assert!(store.put_swap(&hostile).await.expect("put"));
+    assert_eq!(store.swaps().await.expect("two").len(), 2);
 }

@@ -152,6 +152,39 @@ mod tests {
     }
 
     #[test]
+    fn the_two_swaps_of_the_maintainer_touch_what_he_means_in_the_built_in_recipes() {
+        use crate::domain::swap::{Swap, touches};
+        let book = built_in().expect("a book");
+        // Rice in plain words: each recipe with a rice in it, and no rice vinegar.
+        let rice = Swap::new("rice", "brown rice", false).expect("swap");
+        let touched = touches(&rice, &book);
+        let names: Vec<&str> = touched
+            .iter()
+            .map(|(recipe, _)| recipe.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "Sushi rice",
+                "Salmon avocado roll",
+                "Salmon roll",
+                "Tuna roll",
+                "Tuna avocado roll",
+                "Shrimp fried rice",
+                "Coconut rice",
+            ]
+        );
+        assert!(
+            touched
+                .iter()
+                .all(|(_, items)| items.iter().all(|item| !item.contains("vinegar")))
+        );
+        // The oil of the coconut is in none of these recipes: the coconut rice has the milk.
+        let oil = Swap::new("coconut oil", "canola oil", true).expect("swap");
+        assert!(touches(&oil, &book).is_empty());
+    }
+
+    #[test]
     fn a_file_with_a_key_that_the_reader_does_not_know_or_with_a_broken_rule_is_refused() {
         let good = "[[recipe]]\nname = \"Soup\"\ndishes = []\nmakes = \"2\"\nsource = \"S\"\n\
             title = \"T\"\nurl = \"https://recipes.example\"\nread_on = \"2026-11-29\"\n\

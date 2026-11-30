@@ -116,9 +116,9 @@ use jiff_sqlx::ToSqlx;
 use rust_decimal::Decimal;
 
 use crate::application::ports::{
-    AliasOverview, AliasRequest, Catalog, GroceryStore, InsertOutcome, KnownShops, MealFinish,
-    MealStore, MealWritten, NewAddition, NewRawMessage, ParseFinish, PendingMessage, ProductLabel,
-    RawMessageStore, ShopChanged, ShopChoice, ShopChoices, ShoppingList,
+    AliasOverview, AliasRequest, Catalog, GroceryStore, HomeSwaps, InsertOutcome, KnownShops,
+    MealFinish, MealStore, MealWritten, NewAddition, NewRawMessage, ParseFinish, PendingMessage,
+    ProductLabel, RawMessageStore, ShopChanged, ShopChoice, ShopChoices, ShoppingList,
 };
 use crate::domain::eaten::DishLine;
 use crate::domain::ids::{AdditionId, AliasId, MessageKey, OrderNumber, ProductId, RawMessageId};
@@ -128,6 +128,7 @@ use crate::domain::merge::{AliasFacts, Move};
 use crate::domain::money::{Money, Quantity};
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{AddReason, KeyKind, MessageKind, ParseState, Platform, SoldBy};
+use crate::domain::swap::Swap;
 
 fn invalid_row(table: &'static str, id: i64, reason: &dyn std::fmt::Display) -> StoreError {
     StoreError::InvalidRow {
@@ -618,6 +619,49 @@ impl ShoppingList for PostgresStore {
             .await
             .map_err(|e| database_error("drop an addition", e))?;
         Ok(done.rows_affected() == 1)
+    }
+}
+
+impl HomeSwaps for PostgresStore {
+    async fn swaps(&self) -> Result<Vec<Swap>, StoreError> {
+        let rows: Vec<(i64, String, String, bool)> =
+            sqlx::query_as("select id, recipe_says, at_home, dietary from home_swaps order by id")
+                .fetch_all(&self.pool)
+                .await
+                .map_err(|e| database_error("list home swaps", e))?;
+        rows.into_iter()
+            .map(|(id, says, at_home, dietary)| {
+                Swap::new(&says, &at_home, dietary).map_err(|e| invalid_row("home_swaps", id, &e))
+            })
+            .collect()
+    }
+
+    async fn put_swap(&self, swap: &Swap) -> Result<bool, StoreError> {
+        // `xmax = 0` is true for a row that this statement inserted and false for one that
+        // it updated.
+        let (new,): (bool,) = sqlx::query_as(
+            "insert into home_swaps (recipe_says, at_home, dietary) values ($1, $2, $3) \
+             on conflict (recipe_says) do update \
+             set at_home = excluded.at_home, dietary = excluded.dietary \
+             returning (xmax = 0)",
+        )
+        .bind(swap.says())
+        .bind(swap.at_home())
+        .bind(swap.dietary())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| database_error("store home swap", e))?;
+        Ok(new)
+    }
+
+    async fn remove_swap(&self, says: &str) -> Result<bool, StoreError> {
+        let removed = sqlx::query("delete from home_swaps where recipe_says = lower($1)")
+            .bind(says.split_whitespace().collect::<Vec<_>>().join(" "))
+            .execute(&self.pool)
+            .await
+            .map_err(|e| database_error("remove home swap", e))?
+            .rows_affected();
+        Ok(removed > 0)
     }
 }
 

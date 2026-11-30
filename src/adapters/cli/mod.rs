@@ -23,6 +23,7 @@ use crate::domain::meal::MealName;
 use crate::domain::recipe::{Recipe, RecipeBook};
 use crate::domain::recommend::Status;
 use crate::domain::states::{AddReason, MessageKind, Platform};
+use crate::domain::swap::{Swap, swap_for, touches};
 
 /// The arguments of one run of `qm`, as `clap` parses them. The help text of the program is
 /// in the `about` and `long_about` of the attribute below, not in this comment.
@@ -198,6 +199,16 @@ pub enum Command {
         #[arg(value_name = "NAME")]
         name: Vec<String>,
     },
+    /// What you use at home in place of what a recipe says: `qm swap add rice "brown rice"`.
+    /// You say an ingredient in plain words, and the swap is for each ingredient of that
+    /// kind in each recipe: `rice` is the sushi rice and the jasmine rice, and not the rice
+    /// vinegar. A recipe is not changed; `qm recipe` shows the swap beside the ingredient.
+    /// Without an action the command lists your swaps and the recipes that each touches.
+    Swap {
+        /// What to do; nothing lists the swaps.
+        #[command(subcommand)]
+        action: Option<SwapAction>,
+    },
     /// Say which shops of Square sell food. Square is the payment system of shops of every
     /// kind, and `qm` stores the receipts of the shops that you name as food and of no
     /// other. Without an option the command asks about each shop that waits. After your
@@ -222,6 +233,31 @@ pub enum Command {
         /// What to do.
         #[command(subcommand)]
         action: MergeAction,
+    },
+}
+
+/// The actions of `qm swap`.
+#[derive(Debug, Subcommand)]
+pub enum SwapAction {
+    /// Add a swap, or change the one for the same words: `qm swap add "coconut oil"
+    /// "canola oil" --dietary`.
+    Add {
+        /// What a recipe says, in plain words: `rice`, `coconut oil`.
+        #[arg(value_name = "RECIPE_SAYS")]
+        says: String,
+        /// What you use at home: `brown rice`.
+        #[arg(value_name = "AT_HOME")]
+        at_home: String,
+        /// You avoid the ingredient for a reason of diet. `qm` is a help for shopping and
+        /// gives no advice about a diet.
+        #[arg(long)]
+        dietary: bool,
+    },
+    /// Remove the swap for these words: `qm swap remove rice`.
+    Remove {
+        /// What a recipe says, as you gave it when you added the swap.
+        #[arg(value_name = "RECIPE_SAYS")]
+        says: String,
     },
 }
 
@@ -783,6 +819,38 @@ pub fn render_eaten(report: &EatenReport, book: &RecipeBook) -> String {
     out
 }
 
+/// What `qm swap` prints: each swap with the recipes that it touches and the ingredient that
+/// it means in each. A swap that touches no recipe says so: it waits for a recipe that has
+/// the ingredient.
+pub fn render_swaps(swaps: &[Swap], book: &RecipeBook) -> String {
+    if swaps.is_empty() {
+        return "no home swaps; add one with: qm swap add rice \"brown rice\"\n".to_owned();
+    }
+    let mut out = format!("{} home swap(s)\n", swaps.len());
+    for swap in swaps {
+        out.push_str(&format!(
+            "{} -> {}{}\n",
+            terminal_text(swap.says()),
+            terminal_text(swap.at_home()),
+            if swap.dietary() { " [dietary]" } else { "" }
+        ));
+        let touched = touches(swap, book);
+        if touched.is_empty() {
+            out.push_str("    touches no recipe yet\n");
+            continue;
+        }
+        out.push_str(&format!("    touches {} recipe(s):\n", touched.len()));
+        for (recipe, items) in touched {
+            out.push_str(&format!(
+                "      {} ({})\n",
+                terminal_text(&recipe.name),
+                terminal_text(&items.join(", "))
+            ));
+        }
+    }
+    out
+}
+
 /// What `qm recipe` prints without a name: each recipe with what it makes, its source and
 /// the dishes that it is for.
 pub fn render_recipes(book: &RecipeBook) -> String {
@@ -808,7 +876,7 @@ pub fn render_recipes(book: &RecipeBook) -> String {
 /// What `qm recipe NAME` prints: the recipe with its ingredients by part, the recipes that
 /// it needs, its note, and its page. The file of the recipes is a part of the source, and
 /// its text still goes through [`terminal_text`], as each text that the program did not make.
-pub fn render_recipe(recipe: &Recipe) -> String {
+pub fn render_recipe(recipe: &Recipe, swaps: &[Swap]) -> String {
     let mut out = format!(
         "{}\nmakes {}\n",
         terminal_text(&recipe.name),
@@ -835,6 +903,14 @@ pub fn render_recipe(recipe: &Recipe) -> String {
         }
         out.push_str(line.trim_end());
         out.push('\n');
+        // The recipe stays as its page prints it; the swap of the user is a line below.
+        if let Some(swap) = swap_for(swaps, ingredient) {
+            out.push_str(&format!(
+                "      at home you use {}{}\n",
+                terminal_text(swap.at_home()),
+                if swap.dietary() { " (dietary)" } else { "" }
+            ));
+        }
     }
     if !recipe.uses.is_empty() {
         out.push_str(&format!(
@@ -1319,7 +1395,7 @@ mod tests {
     fn a_recipe_is_printed_with_its_parts_its_page_and_what_it_needs() {
         let book = book_with_a_pizza();
         assert_eq!(
-            render_recipe(book.named("pizza").unwrap()),
+            render_recipe(book.named("pizza").unwrap(), &[]),
             "Pizza\nmakes two pizzas\n\nDough\n  bread flour              3/4 cup (or 00 flour)\n\n\
              Top\n  pepperoni                16 slices\n  anchovy                  4 [optional]\n\n\
              needs first: Miso soup\n\nnote: Ordered with pepperoni.\n\n\
@@ -1330,6 +1406,33 @@ mod tests {
             "2 recipes\nMiso soup (two pizzas; Example Kitchen)\n    for: Miso Soup\n\
              Pizza (two pizzas; Example Kitchen)\n    for: Pepperoni Pie\nqm recipe NAME shows one\n"
         );
+    }
+
+    #[test]
+    fn a_swap_is_a_line_below_its_ingredient_and_the_list_says_what_each_swap_touches() {
+        let book = book_with_a_pizza();
+        let swaps = [
+            Swap::new("flour", "whole wheat flour", false).unwrap(),
+            Swap::new("anchovy", "capers", true).unwrap(),
+            Swap::new("coconut oil", "canola oil", true).unwrap(),
+        ];
+        let text = render_recipe(book.named("pizza").unwrap(), &swaps);
+        // The line of the recipe is as the page prints it, and the swap is below it.
+        assert!(text.contains(
+            "  bread flour              3/4 cup (or 00 flour)\n      at home you use whole wheat flour\n"
+        ));
+        assert!(text.contains(
+            "  anchovy                  4 [optional]\n      at home you use capers (dietary)\n"
+        ));
+        // The control: an ingredient that no swap means has no such line.
+        assert!(text.contains("  pepperoni                16 slices\n  anchovy"));
+        assert_eq!(
+            render_swaps(&swaps, &book),
+            "3 home swap(s)\nflour -> whole wheat flour\n    touches 1 recipe(s):\n      Pizza (bread flour)\n\
+             anchovy -> capers [dietary]\n    touches 1 recipe(s):\n      Pizza (anchovy)\n\
+             coconut oil -> canola oil [dietary]\n    touches no recipe yet\n"
+        );
+        assert!(render_swaps(&[], &book).starts_with("no home swaps"));
     }
 
     #[test]
