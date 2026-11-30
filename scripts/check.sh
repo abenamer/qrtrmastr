@@ -540,6 +540,11 @@ unsafe() {
   fi
   report=$(mktemp)
   log=$(mktemp)
+  # The counter reads which files a build used from the folder of that build. A folder of a
+  # build of before, such as the one that the cache of CI brings back, names the files of a
+  # package that the lockfile no longer has; the counter then stops, or counts them. So the
+  # count starts from an empty folder each time.
+  rm -rf "${CARGO_TARGET_DIR:-target}/unsafe-count"
   printf '\n$ cargo geiger --locked --output-format Json\n'
   if ! CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/unsafe-count" cargo geiger --locked --output-format Json > "$report" 2> "$log"; then
     tail -n 20 "$log" >&2
