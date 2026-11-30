@@ -864,7 +864,10 @@ pub fn render_swaps(swaps: &[Swap], book: &RecipeBook) -> String {
 
 /// What `qm basket` prints: for each dish the things to buy, each with the product that the
 /// household bought last or the word `new`, then the things that a dish above lists, then
-/// the pantry in one line. No amount is printed; the recipe has the amounts.
+/// the pantry in one line, then what the things cost at the prices last paid and what the
+/// dish costs ordered. The two prices are not of the same amount of food, and the text says
+/// what each is of; the program does not say which is less. No amount of an ingredient is
+/// printed; the recipe has the amounts.
 pub fn render_basket(baskets: &[DishBasket]) -> String {
     let mut out = String::new();
     for basket in baskets {
@@ -876,9 +879,10 @@ pub fn render_basket(baskets: &[DishBasket]) -> String {
             let mut text = format!("  {:<24} ", terminal_text(&line.want));
             match &line.bought {
                 Some(bought) => text.push_str(&format!(
-                    "you buy: {} (last {})",
+                    "you buy: {} (last {}, {})",
                     terminal_text(&bought.shown),
-                    bought.last
+                    bought.last,
+                    bought.price
                 )),
                 None => text.push_str("new to your orders"),
             }
@@ -910,6 +914,27 @@ pub fn render_basket(baskets: &[DishBasket]) -> String {
             out.push_str(&format!(
                 "  from the pantry, if you have none: {}\n",
                 terminal_text(&basket.pantry.join(", "))
+            ));
+        }
+        let cost = basket.at_home;
+        if cost.priced == 0 {
+            out.push_str("  at home, your version: no thing has a price yet\n");
+        } else {
+            out.push_str(&format!(
+                "  at home, your version: {} for {} of the {} things, each at the price \
+                 that you last paid for a pack; the recipe: {}\n",
+                cost.sum,
+                cost.priced,
+                cost.things,
+                terminal_text(&basket.makes)
+            ));
+        }
+        if let Some(ordered) = &basket.ordered {
+            out.push_str(&format!(
+                "  ordered: about {} for one {}, on {} order(s)\n",
+                ordered.price_of_one,
+                terminal_text(&ordered.dish),
+                ordered.orders
             ));
         }
     }
@@ -1476,7 +1501,8 @@ mod tests {
 
     #[test]
     fn a_basket_prints_the_product_or_new_and_the_pantry_in_one_line_and_no_amount() {
-        use crate::domain::basket::{Bought, Line};
+        use crate::domain::basket::{Bought, HomeCost, Line, Ordered};
+        use crate::domain::money::Money;
         let line = |want: &str, bought: Option<Bought>| Line {
             want: want.to_owned(),
             recipe_says: None,
@@ -1497,6 +1523,7 @@ mod tests {
                                 shown: "Example\u{7} Nori - (5ct)".to_owned(),
                                 last: jiff::civil::date(2026, 2, 25),
                                 orders: 3,
+                                price: Money::from_cents(399),
                             }),
                         )
                     },
@@ -1511,27 +1538,49 @@ mod tests {
                 ],
                 listed_above: Vec::new(),
                 pantry: vec!["rice vinegar".to_owned(), "sugar".to_owned()],
+                makes: "6 thin\u{7} rolls".to_owned(),
+                at_home: HomeCost {
+                    things: 3,
+                    priced: 1,
+                    sum: Money::from_cents(399),
+                },
+                ordered: Some(Ordered {
+                    dish: "Tuna\u{7} Roll".to_owned(),
+                    price_of_one: Money::from_cents(650),
+                    orders: 12,
+                }),
             },
             DishBasket {
                 dish: "Salmon roll".to_owned(),
                 to_buy: vec![line("salmon", None)],
                 listed_above: vec!["nori".to_owned()],
                 pantry: Vec::new(),
+                makes: "2 rolls".to_owned(),
+                at_home: HomeCost {
+                    things: 2,
+                    priced: 0,
+                    sum: Money::ZERO,
+                },
+                ordered: None,
             },
         ];
         assert_eq!(
             render_basket(&baskets),
             "Tuna\\u{1b}[2J roll\n\
-             \x20 nori                     you buy: Example\\u{7} Nori - (5ct) (last 2026-02-25)\n\
+             \x20 nori                     you buy: Example\\u{7} Nori - (5ct) (last 2026-02-25, $3.99)\n\
              \x20     also for: Salmon roll\n\
              \x20 brown rice               new to your orders\n\
              \x20     your swap; the recipe says cooked rice\n\
              \x20 cucumber                 new to your orders [optional]\n\
              \x20 from the pantry, if you have none: rice vinegar, sugar\n\
+             \x20 at home, your version: $3.99 for 1 of the 3 things, each at the price \
+             that you last paid for a pack; the recipe: 6 thin\\u{7} rolls\n\
+             \x20 ordered: about $6.50 for one Tuna\\u{7} Roll, on 12 order(s)\n\
              \n\
              Salmon roll\n\
              \x20 salmon                   new to your orders\n\
              \x20 listed above: nori\n\
+             \x20 at home, your version: no thing has a price yet\n\
              \n\
              qm recipe NAME has the amounts; qm due has your usual order\n"
         );

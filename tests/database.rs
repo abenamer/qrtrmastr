@@ -2607,6 +2607,12 @@ async fn a_basket_names_the_product_that_the_stored_orders_have_and_the_swap_of_
         (eggs.last, eggs.orders),
         (jiff::civil::date(2026, 3, 10), 2)
     );
+    // The cost at home has the price that the later receipt charged for the eggs, and no
+    // other: no other thing of the dish has a product. No restaurant order is stored.
+    assert_eq!(basket.at_home.priced, 1);
+    assert_eq!(basket.at_home.sum, eggs.price);
+    assert!(!eggs.price.is_negative() && eggs.price != qrtrmastr::domain::money::Money::ZERO);
+    assert!(basket.at_home.things > 1 && basket.ordered.is_none());
     // The receipt has no shrimp: the thing is in plain words.
     assert_eq!(line("shrimp").map(|l| l.bought.is_none()), Some(true));
     // The swap of the store is applied, and the basket keeps what the recipe says.
