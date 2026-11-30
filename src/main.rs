@@ -17,8 +17,9 @@ use qrtrmastr::adapters::cli::wire::{DueReportJson, HabitReportJson, SimpleRepor
 use qrtrmastr::adapters::cli::{
     Cli, Command, GmailAction, MergeAction, NOTHING_NEW, ShopAnswer, ask_reason, ask_shop,
     json_text, log_line_is_safe, render_added, render_due, render_eaten, render_habit,
-    render_import, render_meals, render_outline, render_shop_changed, render_shops, render_simple,
-    render_unread_rows, terminal_lines, terminal_text,
+    render_import, render_meals, render_outline, render_recipe, render_recipes,
+    render_shop_changed, render_shops, render_simple, render_unread_rows, terminal_lines,
+    terminal_text,
 };
 use qrtrmastr::adapters::config::{ConfigError, Settings};
 use qrtrmastr::adapters::mail::PlatformMail;
@@ -28,6 +29,7 @@ use qrtrmastr::adapters::postgres::PostgresStore;
 use qrtrmastr::adapters::receipts::outline::page_outline;
 use qrtrmastr::adapters::receipts::registry::Registry;
 use qrtrmastr::adapters::receipts::seamless::MealParsers;
+use qrtrmastr::adapters::recipes;
 use qrtrmastr::application::eaten::{EatenOptions, WhatWeEat};
 use qrtrmastr::application::import::ImportMail;
 use qrtrmastr::application::list::ManageList;
@@ -386,11 +388,25 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             let report = WhatWeEat::new(store)
                 .report(EatenOptions { top, drinks })
                 .await?;
+            let book = recipes::built_in()?;
             if html {
-                print!("{}", render_eaten_page(&report));
+                print!("{}", render_eaten_page(&report, &book));
             } else {
-                print!("{}", render_eaten(&report));
+                print!("{}", render_eaten(&report, &book));
             }
+            Ok(())
+        }
+        Command::Recipe { name } => {
+            let book = recipes::built_in()?;
+            let name = name.join(" ");
+            if name.trim().is_empty() {
+                print!("{}", render_recipes(&book));
+                return Ok(());
+            }
+            let Some(recipe) = book.named(&name) else {
+                anyhow::bail!("no recipe for that name; `qm recipe` lists the recipes");
+            };
+            print!("{}", render_recipe(recipe));
             Ok(())
         }
         Command::Shops {

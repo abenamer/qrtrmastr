@@ -20,6 +20,7 @@ use crate::application::ports::{KnownShops, ShopChanged};
 use crate::application::recommend::{DueReport, HabitReport, SimpleReport};
 use crate::domain::eaten::{Eaten, OptionCount};
 use crate::domain::meal::MealName;
+use crate::domain::recipe::{Recipe, RecipeBook};
 use crate::domain::recommend::Status;
 use crate::domain::states::{AddReason, MessageKind, Platform};
 
@@ -188,6 +189,14 @@ pub enum Command {
         /// open the file in a browser.
         #[arg(long)]
         html: bool,
+    },
+    /// The recipe for a dish that you order: its ingredients with their amounts, and the
+    /// page that it is from. Without a name the command lists the recipes. The recipes are
+    /// a part of the program; `qm` looks up nothing on the web.
+    Recipe {
+        /// The name of a recipe or of a dish: `qm recipe margherita pizza`.
+        #[arg(value_name = "NAME")]
+        name: Vec<String>,
     },
     /// Say which shops of Square sell food. Square is the payment system of shops of every
     /// kind, and `qm` stores the receipts of the shops that you name as food and of no
@@ -735,7 +744,7 @@ pub fn usual_options(dish: &Eaten) -> String {
 /// What `qm eaten` prints: one line for each dish with its orders, its restaurants, the
 /// median price of one and the day of the last order, and below it the options that it
 /// usually has. A name and an option are text of a receipt and go through [`terminal_text`].
-pub fn render_eaten(report: &EatenReport) -> String {
+pub fn render_eaten(report: &EatenReport, book: &RecipeBook) -> String {
     let mut out = format!(
         "{} dishes in your restaurant orders, {} of them on five orders or more\n",
         report.all_dishes, report.on_five_orders_or_more
@@ -761,6 +770,9 @@ pub fn render_eaten(report: &EatenReport) -> String {
         if !usual.is_empty() {
             out.push_str(&format!("    {}\n", terminal_text(&usual)));
         }
+        if let Some(recipe) = book.for_dish(&dish.name) {
+            out.push_str(&format!("    recipe: {}\n", terminal_text(&recipe.name)));
+        }
     }
     if report.drinks_left_out > 0 {
         out.push_str(&format!(
@@ -768,6 +780,78 @@ pub fn render_eaten(report: &EatenReport) -> String {
             report.drinks_left_out
         ));
     }
+    out
+}
+
+/// What `qm recipe` prints without a name: each recipe with what it makes, its source and
+/// the dishes that it is for.
+pub fn render_recipes(book: &RecipeBook) -> String {
+    let mut out = format!("{} recipes\n", book.recipes().len());
+    for recipe in book.recipes() {
+        out.push_str(&format!(
+            "{} ({}; {})\n",
+            terminal_text(&recipe.name),
+            terminal_text(&recipe.makes),
+            terminal_text(&recipe.source)
+        ));
+        if !recipe.dishes.is_empty() {
+            out.push_str(&format!(
+                "    for: {}\n",
+                terminal_text(&recipe.dishes.join(", "))
+            ));
+        }
+    }
+    out.push_str("qm recipe NAME shows one\n");
+    out
+}
+
+/// What `qm recipe NAME` prints: the recipe with its ingredients by part, the recipes that
+/// it needs, its note, and its page. The file of the recipes is a part of the source, and
+/// its text still goes through [`terminal_text`], as each text that the program did not make.
+pub fn render_recipe(recipe: &Recipe) -> String {
+    let mut out = format!(
+        "{}\nmakes {}\n",
+        terminal_text(&recipe.name),
+        terminal_text(&recipe.makes)
+    );
+    let mut part: Option<&str> = None;
+    for ingredient in &recipe.ingredients {
+        if ingredient.part.as_deref() != part {
+            part = ingredient.part.as_deref();
+            if let Some(part) = part {
+                out.push_str(&format!("\n{}\n", terminal_text(part)));
+            }
+        }
+        let mut line = format!(
+            "  {:<24} {}",
+            terminal_text(&ingredient.item),
+            terminal_text(&ingredient.amount)
+        );
+        if let Some(detail) = &ingredient.detail {
+            line.push_str(&format!(" ({})", terminal_text(detail)));
+        }
+        if ingredient.optional {
+            line.push_str(" [optional]");
+        }
+        out.push_str(line.trim_end());
+        out.push('\n');
+    }
+    if !recipe.uses.is_empty() {
+        out.push_str(&format!(
+            "\nneeds first: {}\n",
+            terminal_text(&recipe.uses.join(", "))
+        ));
+    }
+    if let Some(note) = &recipe.note {
+        out.push_str(&format!("\nnote: {}\n", terminal_text(note)));
+    }
+    out.push_str(&format!(
+        "\nfrom: {}, \"{}\"\n{}\nread on {}\n",
+        terminal_text(&recipe.source),
+        terminal_text(&recipe.title),
+        terminal_text(&recipe.url),
+        recipe.read_on
+    ));
     out
 }
 
@@ -1189,6 +1273,65 @@ mod tests {
         }
     }
 
+    fn book_with_a_pizza() -> RecipeBook {
+        use crate::domain::recipe::Ingredient;
+        let ingredient = |part: Option<&str>, item: &str, amount: &str, optional| Ingredient {
+            part: part.map(str::to_owned),
+            item: item.to_owned(),
+            amount: amount.to_owned(),
+            detail: (item == "bread flour").then(|| "or 00 flour".to_owned()),
+            optional,
+        };
+        let recipe = |name: &str, dish: &str, uses: &[&str], ingredients| Recipe {
+            name: name.to_owned(),
+            dishes: vec![dish.to_owned()],
+            makes: "two pizzas".to_owned(),
+            source: "Example Kitchen".to_owned(),
+            title: "A Pizza".to_owned(),
+            url: "https://recipes.example/pizza".to_owned(),
+            read_on: jiff::civil::date(2026, 11, 29),
+            note: (name == "Pizza").then(|| "Ordered with pepperoni.".to_owned()),
+            uses: uses.iter().map(|u| (*u).to_owned()).collect(),
+            ingredients,
+        };
+        RecipeBook::new(vec![
+            recipe(
+                "Miso soup",
+                "Miso Soup",
+                &[],
+                vec![ingredient(None, "miso", "1 tbsp", false)],
+            ),
+            recipe(
+                "Pizza",
+                "Pepperoni Pie",
+                &["Miso soup"],
+                vec![
+                    ingredient(Some("Dough"), "bread flour", "3/4 cup", false),
+                    ingredient(Some("Top"), "pepperoni", "16 slices", false),
+                    ingredient(Some("Top"), "anchovy", "4", true),
+                ],
+            ),
+        ])
+        .unwrap()
+    }
+
+    #[test]
+    fn a_recipe_is_printed_with_its_parts_its_page_and_what_it_needs() {
+        let book = book_with_a_pizza();
+        assert_eq!(
+            render_recipe(book.named("pizza").unwrap()),
+            "Pizza\nmakes two pizzas\n\nDough\n  bread flour              3/4 cup (or 00 flour)\n\n\
+             Top\n  pepperoni                16 slices\n  anchovy                  4 [optional]\n\n\
+             needs first: Miso soup\n\nnote: Ordered with pepperoni.\n\n\
+             from: Example Kitchen, \"A Pizza\"\nhttps://recipes.example/pizza\nread on 2026-11-29\n"
+        );
+        assert_eq!(
+            render_recipes(&book),
+            "2 recipes\nMiso soup (two pizzas; Example Kitchen)\n    for: Miso Soup\n\
+             Pizza (two pizzas; Example Kitchen)\n    for: Pepperoni Pie\nqm recipe NAME shows one\n"
+        );
+    }
+
     #[test]
     fn the_table_of_the_dishes_gives_each_dish_with_its_usual_options() {
         let plain = Eaten {
@@ -1204,7 +1347,8 @@ mod tests {
             drinks_left_out: 12,
             on_five_orders_or_more: 82,
         };
-        let text = render_eaten(&report);
+        let book = book_with_a_pizza();
+        let text = render_eaten(&report, &book);
         assert_eq!(
             usual_options(&pizza()),
             "usually Pepperoni, Large; sometimes Sausage"
@@ -1221,17 +1365,19 @@ mod tests {
             "{text}"
         );
         assert_eq!(lines[3], "    usually Pepperoni, Large; sometimes Sausage");
-        // A dish without options has no second line, and one without a price has none.
+        // A dish without options has no second line, one without a price has none, and one
+        // with a recipe names it.
         assert!(lines[4].starts_with("Miso Soup"), "{text}");
-        assert_eq!(lines[5], "12 drinks are left out; --drinks lists them");
-        assert_eq!(lines.len(), 6);
+        assert_eq!(lines[5], "    recipe: Miso soup");
+        assert_eq!(lines[6], "12 drinks are left out; --drinks lists them");
+        assert_eq!(lines.len(), 7);
         let empty = EatenReport {
             dishes: Vec::new(),
             all_dishes: 0,
             drinks_left_out: 0,
             on_five_orders_or_more: 0,
         };
-        assert!(render_eaten(&empty).ends_with("no dish to list\n"));
+        assert!(render_eaten(&empty, &book).ends_with("no dish to list\n"));
     }
 
     #[test]

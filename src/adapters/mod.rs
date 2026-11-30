@@ -6,3 +6,4 @@ pub mod config;
 pub mod mail;
 pub mod postgres;
 pub mod receipts;
+pub mod recipes;
