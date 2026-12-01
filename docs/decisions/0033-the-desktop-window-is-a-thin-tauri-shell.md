@@ -48,7 +48,7 @@ The maintainer works on Windows 11 in WSL. The Linux side has no library of a de
 * `.github/workflows/app.yml` builds the installer for Windows and the application for macOS, for both processors of a Mac, on each pull request and on `main`, and keeps them as artifacts of the run for 14 days. It is the first place where the shell is compiled. Its jobs are not required by branch protection; the maintainer decides that.
 * `scripts/check.sh lists` knows the workflow: it must run no check of its own, have no line that lets a job pass without its build, and no job with the name of a required check. `scripts/check.sh audit` reads the lockfile of the shell.
 * `tauri` 2.13.0 and `tauri-build` 2.8.0 are pinned, the release of 2026-11-28. A session first pinned the release of 2026-11-18, for the preference of REAS-SEC-001 for a version that is more than a few days old. Its lockfile has `glib` 0.18.5, which has an advisory of moderate severity, and the required job `dependency-review` refuses it; the package is of the Linux side of Tauri and is not compiled here. The maintainer chose the newer release, whose lockfile does not have it, over an exception for the advisory.
-* The work has seven steps, each a pull request: (1) the shell, the workflow and the screen "What we eat"; (2) the next order; (3) a dish with its recipe, its basket and its prices; (4) the home swaps; (5) a Takeout file, the import and the shops; (6) the merge of products; (7) the first start, the backup and the finish.
+* The work has seven steps, each a pull request: (1) the shell, the workflow and the screen "What we eat"; (2) a Takeout file, the import and the shops; (3) the next order; (4) a dish with its recipe, its basket and its prices; (5) the home swaps; (6) the merge of products; (7) the first start, the backup and the finish. The import was step 5 at first; the maintainer opened the first installer and said that a window that cannot import is of no use.
 
 ## Consequences
 
@@ -57,6 +57,7 @@ The maintainer works on Windows 11 in WSL. The Linux side has no library of a de
 * The shell has no lint run and no test of its own. It is 60 lines that pass values through; `cargo clippy` for it on the two systems is a gap.
 * The lockfile of the shell, 538 packages, has one advisory that `cargo audit` reports as a warning and none as a vulnerability on 2026-11-30: `chrono` is unmaintained. The release of Tauri is two days old on that day. No dependency of the shell was reviewed. `cargo deny` and the unsafe count do not read the lockfile of the shell.
 * The data of the window is in another folder than the data of `qm` in WSL. A person who has both copies the file.
+* A database file must open in each build. The first installer for Windows refused a database that the Linux build made: "migration 1 was previously applied but has been modified". A checkout on Windows changed the line ends of the migration file, and with them its checksum. `.gitattributes` now gives each text file the line ends of Unix in each checkout. No test runs on Windows, so no test proves it; the maintainer opens the file in the next installer.
 * The screens of the JavaScript are a second language in the repository.
 
 ## Alternatives

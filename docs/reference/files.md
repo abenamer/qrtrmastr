@@ -85,6 +85,7 @@ A new file at the top of the repository, and a file in a new directory at the to
 | `.env.example` | Authored | The environment variables with example values. The password and the two values of the Gmail client are empty. |
 | `.gitignore` | Authored | What git does not track: the local fixtures, the backups, `.env`, the page of `qm due --html`, the Gmail token. |
 | `.gitleaks.toml` | Authored | The settings of the secret scan. |
+| `.gitattributes` | Authored | Each text file has the line ends of Unix in each checkout, so that a file that the program embeds, such as a migration with its checksum, is the same bytes in each build ([ADR 0033](/decisions/0033-the-desktop-window-is-a-thin-tauri-shell.md)). |
 
 ## What the table does not say
 
