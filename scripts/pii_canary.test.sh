@@ -150,16 +150,16 @@ if [ $? != 1 ] || ! printf '%s' "$output" | grep -qF "the canary does not read .
   failed=1
 fi
 
-# The cap on what is left out. Eight files of the kinds that the canary leaves out pass; one
-# more fails, whatever its kind: an exclusion that is added to the canary leaves out more.
+# The cap on what is left out. Thirteen files of the kinds that the canary leaves out pass;
+# one more fails, whatever its kind: an exclusion that is added to the canary leaves out more.
 fresh
-for n in 1 2 3 4 5 6 7 8; do printf 'x\n' > "$repo/image$n.png"; done
+for n in 1 2 3 4 5 6 7 8 9 10 11 12 13; do printf 'x\n' > "$repo/image$n.png"; done
 expect 0 "PASS: privacy canary (shape mode)" "$repo"
-printf 'x\n' > "$repo/image9.png"
-expect 1 "the canary leaves out 9 tracked files, more than 8" "$repo"
+printf 'x\n' > "$repo/image14.png"
+expect 1 "the canary leaves out 14 tracked files, more than 13" "$repo"
 cases=$((cases + 1))
-if ! grep -qx 'LEFT_OUT_MAX=8' "$canary"; then
-  echo "FAIL: case $cases: scripts/pii_canary.sh does not hold the line LEFT_OUT_MAX=8" >&2
+if ! grep -qx 'LEFT_OUT_MAX=13' "$canary"; then
+  echo "FAIL: case $cases: scripts/pii_canary.sh does not hold the line LEFT_OUT_MAX=13" >&2
   failed=1
 fi
 

@@ -146,7 +146,7 @@ The log entry of step 10, of 2026-11-21, has that run and what was done with eac
 | `compile` | `cargo check` only | none; the Stop hook |
 | `database` | `cargo test` for every test target, with the tests of the store in SQLite; needs no server | `rust` |
 | `deny` | `cargo deny check` | `deny`, through a pinned action with its own version of the tool |
-| `audit` | `cargo audit` for the lockfile of the program and for the lockfile of the fuzz package | `audit` |
+| `audit` | `cargo audit` for the lockfile of the program, of the fuzz package and of the package of the desktop window | `audit` |
 | `docs` | The documentation checker and its tests | `docs` |
 | `privacy` | The `rules` group, then the privacy canary over every tracked file: shapes, and your terms when the terms file exists | `privacy`, shapes only |
 | `rules` | The `Read` deny rules of `.claude/settings.json` are the ones that [Privacy](/concepts/privacy.md#what-a-claude-session-may-not-read) lists, and none names a home directory | `privacy`, as a part of the `privacy` group |

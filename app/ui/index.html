@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quartermaster</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <nav id="nav" aria-label="Screens">
+    <button type="button" class="on" data-screen="eaten"><span class="ico" aria-hidden="true">&#9776;</span>What we eat</button>
+    <div class="foot" id="foot"></div>
+  </nav>
+  <main>
+    <p class="problem" id="problem" hidden></p>
+    <section id="eaten" class="on" aria-labelledby="eaten-title">
+      <h1 id="eaten-title">What we eat</h1>
+      <p class="sub" id="eaten-sub">Reading your orders.</p>
+      <div class="chips">
+        <label class="chip"><input type="checkbox" id="eaten-drinks"> with the drinks</label>
+      </div>
+      <div class="card eat" id="eaten-list"></div>
+    </section>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

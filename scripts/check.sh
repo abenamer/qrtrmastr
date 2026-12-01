@@ -382,6 +382,8 @@ audit() {
   # The fuzz package has a lockfile of its own, with three packages that the program does not
   # have.
   run cargo audit --file fuzz/Cargo.lock
+  # The package of the desktop window has a lockfile of its own, with the packages of Tauri.
+  run cargo audit --file app/src-tauri/Cargo.lock
 }
 
 docs() {
@@ -611,7 +613,30 @@ lists() {
   local workflow="${1:-.github/workflows/ci.yml}" hook="${2:-.claude/hooks/stop-check.sh}"
   local scan="${3:-.github/workflows/scan.yml}"
   local fuzzing="${4:-$(dirname "${1:-.github/workflows/ci.yml}")/fuzz.yml}"
+  # The workflow that builds the desktop window (ADR 0033). It builds and runs no group of
+  # this script, so it is read for what it must not hold and for nothing more. A folder of
+  # workflows without it is in order: the test of this script has such folders.
+  local building
+  building="$(dirname "${1:-.github/workflows/ci.yml}")/app.yml"
   local failed=0 group file found trigger
+  if [ -e "$building" ]; then
+    found=$(code_lines "$building" | grep -E "$OWN_CHECK" || true)
+    if [ -n "$found" ]; then
+      echo "FAIL: $building names a check of its own; put it in scripts/check.sh:" >&2
+      echo "$found" >&2
+      failed=1
+    fi
+    found=$(code_lines "$building" | grep -E "$RISKY_KEY|pull_request_target" || true)
+    if [ -n "$found" ]; then
+      echo "FAIL: $building has a line that can make a job pass without its build:" >&2
+      echo "$found" >&2
+      failed=1
+    fi
+    if code_lines "$building" | grep -qE '^[0-9]+:  (rust|audit|deny|secrets|privacy|docs|dependency-review):$'; then
+      echo "FAIL: $building has a job with the name of a required check" >&2
+      failed=1
+    fi
+  fi
   for file in "$workflow" "$scan" "$fuzzing" "$hook"; do
     if [ ! -r "$file" ]; then
       echo "FAIL: cannot read $file" >&2
@@ -746,7 +771,7 @@ lists() {
   # A workflow that this script does not know is read by no line above.
   while IFS= read -r file; do
     case "$file" in
-      "$workflow" | "$scan" | "$fuzzing") ;;
+      "$workflow" | "$scan" | "$fuzzing" | "$building") ;;
       *)
         echo "FAIL: $file is a workflow that scripts/check.sh does not know" >&2
         failed=1

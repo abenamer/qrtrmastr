@@ -1,0 +1,9 @@
+# Each text file has the line ends of Unix in each checkout, on each operating system.
+# The program embeds text files at compile time: the migrations of the store, the recipes,
+# a page. SQLx keeps a checksum of each migration in the database and refuses a database
+# whose checksum is not the one of the program. A checkout on Windows that changes the line
+# ends changes the checksum, and a database of one build does not open in another.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary
