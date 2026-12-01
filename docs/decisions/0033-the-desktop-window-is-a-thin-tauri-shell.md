@@ -44,6 +44,8 @@ The maintainer works on Windows 11 in WSL. The Linux side has no library of a de
 * The system shall test each behaviour of a screen in the library, without a window: `tests/app.rs` compares the JSON that a screen gets.
 * The screens are plain HTML, CSS and JavaScript in `app/ui`, with no framework and no package of JavaScript. A text of the program goes into the page as text, never as HTML: a name of a dish is a text that a restaurant wrote. The content security policy lets the page load from itself only.
 * The window has the permissions of the core of Tauri and no other: no file access, no shell and no network from the page.
+* A person chooses a Takeout export in the file chooser of the operating system. The shell opens the chooser from Rust, with the dialog plugin of Tauri, keeps the path that the person chose, and shows it to the page; the import reads that path and no other. The page names no file, has no permission of the plugin and cannot open a file. The import is the import of `qm import`, with the senders that the program knows. One import runs at a time, and the page asks for the number of messages read while it waits.
+* An answer whether a shop of Square sells food is given in the window (ADR 0026). The receipts of a shop that sells food are read by an import of the same export after the answer, which the window offers; a mail that the store has is skipped.
 * The database of the window is `qm.sqlite` in the data folder that the operating system gives the program. The window makes it at the first start (ADR 0032). When it cannot open it, the window still opens and says why.
 * `.github/workflows/app.yml` builds the installer for Windows and the application for macOS, for both processors of a Mac, on each pull request and on `main`, and keeps them as artifacts of the run for 14 days. It is the first place where the shell is compiled. Its jobs are not required by branch protection; the maintainer decides that.
 * `scripts/check.sh lists` knows the workflow: it must run no check of its own, have no line that lets a job pass without its build, and no job with the name of a required check. `scripts/check.sh audit` reads the lockfile of the shell.
@@ -60,6 +62,12 @@ The maintainer works on Windows 11 in WSL. The Linux side has no library of a de
 * A database file must open in each build. The first installer for Windows refused a database that the Linux build made: "migration 1 was previously applied but has been modified". A checkout on Windows changed the line ends of the migration file, and with them its checksum. `.gitattributes` now gives each text file the line ends of Unix in each checkout. No test runs on Windows, so no test proves it; the maintainer opens the file in the next installer.
 * The screens of the JavaScript are a second language in the repository.
 
+## Later
+
+What the maintainer asked for and put after the seven steps:
+
+* The headers of a table sort the table (2026-11-30, for the screen "What we eat").
+
 ## Alternatives
 
 * **A toolkit in Rust only (egui, Slint, Dioxus).** Refused by the maintainer: the mock-up that he approved is HTML, and the screens are text, tables and links.
@@ -68,6 +76,8 @@ The maintainer works on Windows 11 in WSL. The Linux side has no library of a de
 * **The shell in the package of the program.** Not done: each check of the program would then need the libraries of a desktop, and the dependencies of Tauri would be the dependencies of the command.
 
 ## Runs
+
+* Step 2, on 2026-11-30. `tests/app.rs`, 3 more tests, 7 in all: an import of a mailbox file with a grocery receipt, two receipts of Square and a mail of another sender, then the two answers and a second import that reads the receipt of the shop that sells food; an export that is not there and a name that is none, each an error with a text, and an import after the error; of two imports at one time, one runs and the other is refused. The screen in a headless browser with a stand-in, read by a session, through the whole flow. A first form showed a line that the page had hidden, because a rule of a class won over the `hidden` attribute; a rule for `[hidden]` corrects it. `tauri-plugin-dialog` is pinned at 2.9.0, the release of that day: the release of a month before does not resolve with `tauri` 2.13.0.
 
 * Step 1, on 2026-11-30. `tests/app.rs`, 4 tests: the first start makes the database and the screen is empty; the screen has each dish with its options, its price and its recipe, as JSON; a file that is no database is an error with a text; the work of a screen can move between threads.
 * The screen in a headless browser with a stand-in, read by a session: with three dishes, with none, and with an error of the program. A dish whose name is an image tag with a script was shown as its text, and the script did not run.

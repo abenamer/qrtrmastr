@@ -183,3 +183,161 @@ async fn the_work_of_a_screen_can_move_between_threads() {
     fn shared<T: Send + Sync>() {}
     shared::<App>();
 }
+
+const RECEIPT: &str = include_str!("fixtures/synthetic/input/freshdirect/2026/receipt-basic.html");
+
+/// A mailbox file, as a Takeout export holds it, with a grocery receipt, two receipts of
+/// shops of Square and a mail of another sender. Each value is made up.
+fn write_export(path: &std::path::Path) {
+    let square = |id: &str, shop: &str, item: &str| {
+        format!(
+            "From: {shop} via Square <messenger@messaging.squareup.com>\n\
+             Subject: Receipt from {shop}\n\
+             Date: Sat, 14 Mar 2026 09:06:00 -0400\nMessage-ID: <{id}@mail.example>\n\
+             Content-Type: text/html; charset=utf-8\n\n\
+             <html><body><div>Receipt for $8.50 at {shop} on Mar 14 2026 at 9:05 AM.</div>\
+             <table><tr><td>{item}</td><td>$5.50</td></tr>\
+             <tr><td>Tip</td><td>$3.00</td></tr><tr><td>Total</td><td>$8.50</td></tr></table>\
+             </body></html>\n"
+        )
+    };
+    let grocery = format!(
+        "From: FreshDirect <service@freshdirect.com>\nTo: pat.example@example.com\n\
+         Subject: Your FreshDirect order is in the works! Here's your receipt\n\
+         Date: Tue, 3 Mar 2026 06:15:00 -0500\nMessage-ID: <r1@mail.example>\n\
+         Authentication-Results: mx.google.com; dkim=pass header.i=@freshdirect.com\n\
+         Content-Type: text/html; charset=utf-8\n\n{RECEIPT}\n"
+    );
+    let other = "From: Someone <someone@example.org>\nSubject: hello\n\
+                 Date: Tue, 3 Mar 2026 06:15:00 -0500\nMessage-ID: <o1@mail.example>\n\nhi\n";
+    let mut text = String::new();
+    for mail in [
+        grocery,
+        square("q1", "Example Bakery", "Latte"),
+        square("q2", "Example Family Clinic", "Co Payment"),
+        other.to_owned(),
+    ] {
+        text.push_str("From sender@mail.example Tue Mar  3 06:15:00 2026\n");
+        text.push_str(&mail);
+        text.push('\n');
+    }
+    std::fs::write(path, text).expect("the export");
+}
+
+#[tokio::test]
+async fn an_import_fills_the_store_and_a_shop_is_read_after_the_answer_about_it() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let export = folder.path().join("All mail");
+    write_export(&export);
+    let app = App::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+
+    let first = app.import_takeout(&export).await.expect("the import");
+    assert_eq!(
+        serde_json::to_value(&first).expect("json"),
+        serde_json::json!({
+            "read": 4,
+            "new_messages": 3,
+            "already_known": 0,
+            "grocery_orders": 1,
+            "grocery_unread": 0,
+            "restaurant_orders": 0,
+            "restaurant_unread": 0,
+            "waiting_for_a_shop": 2,
+        })
+    );
+    assert_eq!(app.import_progress(), 4);
+
+    // The two shops wait. The bakery sells food and the clinic sells none.
+    let shops = app.shops().await.expect("shops");
+    assert_eq!(
+        serde_json::to_value(&shops).expect("json"),
+        serde_json::json!({
+            "waiting": ["Example Bakery", "Example Family Clinic"],
+            "food": [],
+            "no_food": 0,
+        })
+    );
+    app.choose_shop("Example Bakery", true).await.expect("food");
+    let shops = app
+        .choose_shop("Example Family Clinic", false)
+        .await
+        .expect("no food");
+    assert_eq!(
+        (shops.waiting.len(), shops.food.as_slice(), shops.no_food),
+        (0, ["Example Bakery".to_owned()].as_slice(), 1)
+    );
+
+    // The same export again: no new mail, and the receipt of the bakery is an order now.
+    let second = app
+        .import_takeout(&export)
+        .await
+        .expect("the second import");
+    assert_eq!(
+        (second.read, second.new_messages, second.already_known),
+        (4, 0, 3)
+    );
+    assert_eq!(
+        (
+            second.grocery_orders,
+            second.restaurant_orders,
+            second.waiting_for_a_shop
+        ),
+        (0, 1, 0)
+    );
+    let eaten = app.eaten(25, true).await.expect("the screen");
+    let names: Vec<&str> = eaten.dishes.iter().map(|d| d.name.as_str()).collect();
+    assert_eq!(names, ["Latte"]);
+    // A third time changes nothing.
+    let third = app.import_takeout(&export).await.expect("the third import");
+    assert_eq!(
+        (
+            third.new_messages,
+            third.grocery_orders,
+            third.restaurant_orders
+        ),
+        (0, 0, 0)
+    );
+}
+
+#[tokio::test]
+async fn an_export_that_is_not_there_and_a_name_that_is_none_are_errors_with_a_text() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let app = App::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    let error = app
+        .import_takeout(&folder.path().join("no-such-export.zip"))
+        .await
+        .expect_err("no export");
+    assert!(
+        error.to_string().starts_with("cannot read the mail source"),
+        "{error}"
+    );
+    // After an error the next import starts: the first one is not left as running.
+    let export = folder.path().join("mail");
+    write_export(&export);
+    assert!(app.import_takeout(&export).await.is_ok());
+
+    let error = app.choose_shop("   ", true).await.expect_err("no name");
+    assert_eq!(error.to_string(), "that is no name of a shop");
+}
+
+#[tokio::test]
+async fn one_import_runs_at_a_time() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let export = folder.path().join("mail");
+    write_export(&export);
+    let app = App::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    let (first, second) = tokio::join!(app.import_takeout(&export), app.import_takeout(&export));
+    assert!(first.is_ok(), "{first:?}");
+    assert_eq!(
+        second.expect_err("the second waits its turn").to_string(),
+        "an import runs already; wait until it ends"
+    );
+    // When the first has ended, an import runs again.
+    assert!(app.import_takeout(&export).await.is_ok());
+}

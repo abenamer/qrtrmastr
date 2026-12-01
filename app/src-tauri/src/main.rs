@@ -5,12 +5,20 @@
 // No console window beside the program on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use qrtrmastr::adapters::app::{App, EatenView};
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use qrtrmastr::adapters::app::{App, EatenView, ImportView, ShopsView};
 use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
 
 /// The program behind the window, or the text of why it did not open. A screen shows the
 /// text; the window still opens, so that a person sees what is wrong.
 struct Opened(Result<App, String>);
+
+/// The export that the person chose in the file chooser. The import reads this path and no
+/// other: the page names no file, so a fault of the page cannot make the program read one.
+struct Chosen(Mutex<Option<PathBuf>>);
 
 impl Opened {
     fn app(&self) -> Result<&App, String> {
@@ -32,8 +40,91 @@ async fn eaten(
         .map_err(|error| error.to_string())
 }
 
+/// Opens the file chooser of the operating system for a Takeout export: one file when
+/// `folder` is false, a folder when it is true. Gives the path that the person chose, or
+/// nothing when the person closed the chooser. The page cannot open a file by itself.
+#[tauri::command]
+async fn choose_export(
+    app: tauri::AppHandle,
+    chosen_export: tauri::State<'_, Chosen>,
+    folder: bool,
+) -> Result<Option<String>, String> {
+    let chooser = app
+        .dialog()
+        .file()
+        .set_title("Choose your Google Takeout export");
+    let chosen = if folder {
+        chooser.blocking_pick_folder()
+    } else {
+        chooser
+            .add_filter("Takeout export", &["zip", "mbox"])
+            .add_filter("All files", &["*"])
+            .blocking_pick_file()
+    };
+    let Some(path) = chosen else {
+        return Ok(None);
+    };
+    let path = path.into_path().map_err(|error| error.to_string())?;
+    let shown = path.to_string_lossy().into_owned();
+    *chosen_export
+        .0
+        .lock()
+        .map_err(|_| "the program lost its place; start it again".to_owned())? = Some(path);
+    Ok(Some(shown))
+}
+
+/// Reads the mail of the export that the person chose last, and the receipts in it.
+#[tauri::command]
+async fn import_takeout(
+    opened: tauri::State<'_, Opened>,
+    chosen_export: tauri::State<'_, Chosen>,
+) -> Result<ImportView, String> {
+    let path = chosen_export
+        .0
+        .lock()
+        .map_err(|_| "the program lost its place; start it again".to_owned())?
+        .clone()
+        .ok_or_else(|| "choose an export first".to_owned())?;
+    opened
+        .app()?
+        .import_takeout(&path)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// How many messages the import that runs has read.
+#[tauri::command]
+fn import_progress(opened: tauri::State<'_, Opened>) -> Result<usize, String> {
+    Ok(opened.app()?.import_progress())
+}
+
+/// The shops of Square and whether each sells food.
+#[tauri::command]
+async fn shops(opened: tauri::State<'_, Opened>) -> Result<ShopsView, String> {
+    opened
+        .app()?
+        .shops()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Stores the answer whether a shop sells food.
+#[tauri::command]
+async fn choose_shop(
+    opened: tauri::State<'_, Opened>,
+    name: String,
+    food: bool,
+) -> Result<ShopsView, String> {
+    opened
+        .app()?
+        .choose_shop(&name, food)
+        .await
+        .map_err(|error| error.to_string())
+}
+
 fn main() {
     let run = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let opened = match app.path().app_data_dir() {
                 Ok(folder) => tauri::async_runtime::block_on(App::open(&folder.join("qm.sqlite")))
@@ -41,9 +132,17 @@ fn main() {
                 Err(error) => Err(format!("no data folder for the program: {error}")),
             };
             app.manage(Opened(opened));
+            app.manage(Chosen(Mutex::new(None)));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![eaten])
+        .invoke_handler(tauri::generate_handler![
+            eaten,
+            choose_export,
+            import_takeout,
+            import_progress,
+            shops,
+            choose_shop
+        ])
         .run(tauri::generate_context!());
     if let Err(error) = run {
         eprintln!("error: the window did not start: {error}");
