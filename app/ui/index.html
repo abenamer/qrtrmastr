@@ -10,6 +10,7 @@
 <div class="app">
   <nav id="nav" aria-label="Screens">
     <button type="button" class="on" data-screen="eaten"><span class="ico" aria-hidden="true">&#9776;</span>What we eat</button>
+    <button type="button" data-screen="import"><span class="ico" aria-hidden="true">&#8681;</span>Get your receipts</button>
     <div class="foot" id="foot"></div>
   </nav>
   <main>
@@ -21,6 +22,33 @@
         <label class="chip"><input type="checkbox" id="eaten-drinks"> with the drinks</label>
       </div>
       <div class="card eat" id="eaten-list"></div>
+    </section>
+    <section id="import" aria-labelledby="import-title">
+      <h1 id="import-title">Get your receipts</h1>
+      <p class="sub">Quartermaster reads the receipts in a copy of your mail. The copy stays on this computer.</p>
+      <div class="card steps">
+        <ol>
+          <li>Open <b>takeout.google.com</b> in your browser and sign in.</li>
+          <li>Choose <b>Deselect all</b>, then tick <b>Mail</b> only.</li>
+          <li>Create the export. Google sends a mail when it is ready, which can take some hours.</li>
+          <li>Download the file, or the files, and choose them here.</li>
+        </ol>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" id="import-file">Choose export file&hellip;</button>
+        <button type="button" class="btn quiet" id="import-folder">Choose a folder of export files&hellip;</button>
+      </div>
+      <p class="status" id="import-status" role="status" hidden></p>
+      <div class="card result" id="import-result" hidden></div>
+      <div id="shops" hidden>
+        <h2>Which of these sell food?</h2>
+        <p class="sub">Square is the payment system of shops of every kind. Quartermaster keeps the receipts of the shops that you name as food, and nothing of the others, not even the name.</p>
+        <div class="card shop" id="shops-list"></div>
+      </div>
+      <div class="actions" id="shops-after" hidden>
+        <span class="status">You answered for each shop.</span>
+        <button type="button" class="btn" id="shops-read">Read the receipts of the food shops</button>
+      </div>
     </section>
   </main>
 </div>

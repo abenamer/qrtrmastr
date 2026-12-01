@@ -19,6 +19,9 @@ tauri-build = { version = "=2.8.0", features = [] }
 [dependencies]
 qrtrmastr = { path = "../.." }
 tauri = { version = "=2.13.0", features = [] }
+# The file chooser of the operating system, which the shell opens from Rust. The page gets
+# no permission of the plugin.
+tauri-plugin-dialog = "=2.9.0"
 
 [lints.rust]
 unsafe_code = "forbid"
