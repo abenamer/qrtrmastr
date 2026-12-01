@@ -10,7 +10,9 @@ use crate::application::ports::{ParseAttempt, ReceiptParsing};
 /// The receipt parsers that the parse step tries on a stored body, behind the
 /// [`ReceiptParsing`] port. The default holds the one parser that exists, [`FreshDirect2026`].
 pub struct Registry {
-    parsers: Vec<Box<dyn ReceiptParser>>,
+    /// Each parser can move between threads: the desktop window runs an import on a pool
+    /// of threads (ADR 0033). A parser holds no state, so each one can.
+    parsers: Vec<Box<dyn ReceiptParser + Send + Sync>>,
 }
 
 impl Default for Registry {

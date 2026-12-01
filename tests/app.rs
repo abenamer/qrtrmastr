@@ -180,6 +180,17 @@ async fn the_work_of_a_screen_can_move_between_threads() {
     );
     let view = can_move(app.eaten(5, false)).await.expect("the screen");
     assert!(view.dishes.is_empty());
+    // Each thing that a screen does, also the import with its parsers.
+    let no_export = folder.path().join("no-such-export.zip");
+    assert!(can_move(app.import_takeout(&no_export)).await.is_err());
+    assert!(
+        can_move(app.shops())
+            .await
+            .expect("shops")
+            .waiting
+            .is_empty()
+    );
+    assert!(can_move(app.choose_shop("", true)).await.is_err());
     fn shared<T: Send + Sync>() {}
     shared::<App>();
 }
