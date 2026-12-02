@@ -4,7 +4,7 @@ title: Unsafe and native code in the dependencies
 description: The count of unsafe items for each package of the build, the dependencies that outside data reaches and that hold unsafe code, and what Miri cannot run in each.
 tags: [security, dependencies, native-code, unsafe]
 generated: { by: "process:claude-code", at: "2026-11-22T02:40:00Z" }
-updated: 2026-11-30
+updated: 2026-12-02
 sources:
   - id: baseline
     resource: ../../unsafe-baseline.tsv
@@ -57,7 +57,7 @@ How a package gets into the table:
 
 This is the dependency graph, not a trace of the data. It names a package when a reader can call it, also when no byte of a mail gets there. It is the larger of the two sets, on purpose.
 
-On 2026-11-30, after the PostgreSQL driver left the build and the SQLite driver came in ([ADR 0032](/decisions/0032-the-store-is-one-sqlite-file.md)): 190 packages are on a path of outside data in the graph. The counter names 159 of them; the other 31 belong to a feature that is off and are in no build. 104 hold unsafe code in a file of the build, with 31,648 unsafe items together. The two Unicode data packages above are not among the 107.
+On 2026-11-30, after the PostgreSQL driver left the build and the SQLite driver came in ([ADR 0032](/decisions/0032-the-store-is-one-sqlite-file.md)): 190 packages are on a path of outside data in the graph. The counter names 159 of them; the other 31 belong to a feature that is off and are in no build. 104 hold unsafe code in a file of the build, with 31,648 unsafe items together. On 2026-12-02, after 13 packages moved to newer versions, the same 104 hold 31,823 unsafe items: `zip` 9.9.0 has 303, was 131 in 9.7.0, and `anyhow` 1.0.105 has 383, was 380. The two Unicode data packages above are not among the 107.
 
 The last column is what Miri cannot run (REAS-NATIVE-004). Miri runs Rust code. It does not run a call into a foreign function, an intrinsic of one processor, or assembly. The script looks for the text of each in the Rust files of the package, outside its tests, and counts the C and assembly files that the package carries. A mark says that the text is there. It does not say that the build uses it or that a mail reaches it. The text `extern "C"` is also in a Rust function that another language can call, and the script does not find `naked_asm!` or a name that a `use` with braces brings in. 32 packages have a mark.
 
@@ -65,7 +65,7 @@ The last column is what Miri cannot run (REAS-NATIVE-004). Miri runs Rust code. 
 | --- | --- | --- | --- | --- |
 | `aho-corasick` | 1.1.5 | 1097 | `regex`, `tracing-subscriber` | processor intrinsic (2 files) |
 | `allocator-api2` | 0.2.21 | 862 | `sqlx` | foreign function (2 files) |
-| `anyhow` | 1.0.104 | 380 | `anyhow` | — |
+| `anyhow` | 1.0.105 | 383 | `anyhow` | — |
 | `arrayvec` | 0.7.8 | 353 | `rust_decimal` | — |
 | `base64` | 0.23.1 | 295 | `base64`, `ureq` | processor intrinsic (1 files) |
 | `block-buffer` | 0.12.1 | 76 | `sha2`, `sqlx` | — |
@@ -107,14 +107,14 @@ The last column is what Miri cannot run (REAS-NATIVE-004). Miri runs Rust code. 
 | `idna` | 1.1.0 | 31 | `sqlx`, `ureq`, `url` | — |
 | `indexmap` | 2.14.2 | 80 | `sqlx`, `ureq`, `zip` | — |
 | `itoa` | 1.0.19 | 149 | `rust_decimal`, `scraper`, `serde_json`, `sqlx`, `ureq` | — |
-| `jiff` | 1.0.1 | 172 | `jiff` | foreign function (2 files) |
-| `jiff-core` | 1.0.1 | 6 | `jiff` | — |
+| `jiff` | 1.0.3 | 172 | `jiff` | foreign function (2 files) |
+| `jiff-core` | 1.0.2 | 6 | `jiff` | — |
 | `lazy_static` | 1.5.1 | 8 | `tracing-subscriber` | — |
 | `libc` | 0.2.191 | 99 | `rust_decimal`, `scraper`, `sqlx`, `tokio`, `ureq`, `zip` | foreign function (126 files) |
 | `libsqlite3-sys` | 0.40.0 | 6 | `sqlx` | foreign function (7 files); C or assembly sources (2 files) |
 | `lock_api` | 0.4.14 | 739 | `scraper`, `sqlx` | — |
 | `log` | 0.4.35 | 21 | `jiff`, `scraper`, `sqlx`, `tracing`, `tracing-subscriber`, `ureq` | — |
-| `mail-parser` | 1.0.1 | 452 | `mail-parser` | processor intrinsic (2 files) |
+| `mail-parser` | 1.0.2 | 452 | `mail-parser` | processor intrinsic (2 files) |
 | `markup5ever` | 0.40.0 | 3 | `scraper` | — |
 | `matchers` | 0.2.0 | 3 | `tracing-subscriber` | — |
 | `memchr` | 2.8.3 | 2138 | `mail-parser`, `regex`, `rust_decimal`, `scraper`, `serde_json`, `sqlx`, `tracing-subscriber`, `ureq`, `zip` | processor intrinsic (9 files) |
@@ -164,7 +164,7 @@ The last column is what Miri cannot run (REAS-NATIVE-004). Miri runs Rust code. 
 | `zeroize` | 1.9.1 | 28 | `secrecy`, `ureq`, `zip` | processor intrinsic (3 files); assembly (1 files) |
 | `zerotrie` | 0.2.5 | 25 | `sqlx`, `ureq`, `url` | — |
 | `zerovec` | 0.11.9 | 541 | `sqlx`, `ureq`, `url` | — |
-| `zip` | 9.7.0 | 131 | `zip` | — |
+| `zip` | 9.9.0 | 303 | `zip` | — |
 | `zlib-rs` | 0.6.8 | 2932 | `zip` | foreign function (3 files); processor intrinsic (13 files); assembly (2 files) |
 | `zmij` | 1.0.23 | 629 | `rust_decimal`, `serde_json`, `sqlx`, `ureq` | processor intrinsic (2 files); assembly (1 files) |
 
