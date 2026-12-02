@@ -1,0 +1,112 @@
+---
+type: Architecture Decision
+title: A recipe from a page that the person chooses
+description: Why the desktop window reads the ingredients of a recipe from a page whose address the person pastes, with no language model and no search by the program, what the window says about a page, what is stored, what could go wrong, and the steps.
+tags: [decision, desktop, app, recipes, security]
+generated: { by: "process:claude-code", at: "2026-12-02T22:00:00Z" }
+updated: 2026-12-02
+sources:
+  - id: adapter
+    resource: ../../src/adapters/app/mod.rs
+    title: The inbound adapter of the window
+  - id: recipes
+    resource: ../../src/adapters/recipes/mod.rs
+    title: The recipes of the program
+  - id: adr-0028
+    resource: 0028-recipes-for-the-dishes-that-are-ordered-most.md
+    title: ADR 0028, recipes for the dishes that are ordered most
+  - id: adr-0030
+    resource: 0030-the-basket-of-a-dish.md
+    title: ADR 0030, the basket of a dish
+  - id: adr-0033
+    resource: 0033-the-desktop-window-is-a-thin-tauri-shell.md
+    title: ADR 0033, the desktop window is a thin Tauri shell
+---
+
+# ADR 0035: A recipe from a page that the person chooses
+
+## Status
+
+Proposed. The maintainer decided the points of the Context in a conversation on 2026-12-02. He has not read this record, and nothing of it is built.
+
+## Context
+
+The program knows the dishes that the household orders most from restaurants ([ADR 0027](/decisions/0027-what-the-household-eats-most.md)). It has recipes for ten of them, which a session wrote from published pages ([ADR 0028](/decisions/0028-recipes-for-the-dishes-that-are-ordered-most.md)), and `qm basket` says what to buy for a dish ([ADR 0030](/decisions/0030-the-basket-of-a-dish.md)). The maintainer wants the window to go from the meals that he likes to recipes for them, and from a recipe to items for the next order. His decisions:
+
+* No language model finds or writes a recipe. He said so two times: for a model inside the window, and for a session that writes more recipes.
+* The person chooses the recipe. In his words: "i like the more manual concept because often the recipes are crazy".
+* The window shows the meals that he eats most and suggests words to search with. He searches in his browser.
+* He pastes the address of a page, and the window says whether it can read the ingredients of that page.
+* Each meal has a text field of its own for that address.
+* He looks at cooking.nytimes.com first: its recipes are easier to make.
+
+What a session tried on 2026-12-02. A program that is not signed in got a recipe page of cooking.nytimes.com and read its recipe block: the name, how much it makes, and 15 ingredients, each a line of text such as "1 egg, beaten lightly with 1 teaspoon water". The block is the `application/ld+json` data of the type `Recipe` of schema.org, which many recipe sites put into a page. One page on one day was read; the site can change this.
+
+## Decision
+
+A dish and its recipe:
+
+* The window lists the dishes of "What we eat", the one on the most orders first. Each dish of the list has a text field for the address of a recipe page.
+* Beside the field the window suggests words to search with: the name of the dish and the word "recipe", and the same with the options that the dish usually has. It shows the address of a search of cooking.nytimes.com for the name of the dish, as text with a button that copies it. The window opens no browser and runs no search.
+* The person pastes the address of a recipe page into the field of the dish.
+* The window answers below the field with one of these: it read the recipe, with its title, how much it makes and each ingredient line; or the page cannot be reached; or the page holds no recipe that the program can read. Each answer names what to do next.
+* The person keeps the recipe for the dish, or does not. A dish has one kept recipe; a new one takes the place of the old one after the person says yes.
+* A dish with a kept recipe shows its address in the field, and opens to its ingredients.
+* For a kept recipe the window shows the basket of ADR 0030: for each ingredient the product that the household bought last, or that the thing is new to the orders. An ingredient that is new has a button that adds it to the next order, with the reason "making a recipe" ([ADR 0011](/decisions/0011-essentials-extras-reminders-and-additions-with-a-reason.md)).
+
+Reading a page:
+
+* The system shall read only an address that starts with `https://` and names a host by a name: no address of a number, no `localhost`, no port.
+* The system shall follow no redirect. When a page answers with one, the window says that the page moved and asks for its new address.
+* The system shall read at most 4 mebibytes of a page and wait at most 30 seconds, and shall send no cookie and no sign-in.
+* The system shall read the `application/ld+json` blocks of the page and nothing else of it, and shall run nothing of the page.
+* A page has a recipe when a block has the type `Recipe` and a list `recipeIngredient` with one line or more. The program takes the name, `recipeYield` and the lines. It takes no method, no picture and no text of a person.
+* An ingredient line gets its item, the plain name that the basket matches on, by a rule without a model: the amount, the unit and what is in parentheses or after a comma are taken off. The rule is version 1 of a parser. It is tested on fixtures that are made up, and its results on a list of real lines of public pages are in this record before the screen uses it.
+* The person sees each line and its item, and corrects an item that is wrong.
+
+What is stored:
+
+* A kept recipe is in the database of the person: the dish, the title, the address, how much it makes, the day it was read, and each ingredient line with its item. A migration adds the tables.
+* A page that was read and not kept leaves nothing.
+* The ten recipes of the program stay. A kept recipe of the person for a dish comes before the recipe of the program for it.
+* An ingredient line is a text that another party wrote. The store takes it as a parameter, and a screen shows it as text.
+
+Where the code is:
+
+* A reader of recipe pages in `src/adapters`, with a port of the application layer, so that a test gives it a page without a connection. The methods of `App` call the use cases (ADR 0033).
+* The reader of the page gets a fuzz target with its seed, as each reader of outside bytes does ([ADR 0017](/decisions/0017-fuzz-targets-with-cargo-fuzz-and-a-budget-for-each-stage.md)).
+
+## What could go wrong
+
+1. The address names a machine of the person or of their network, and the window reads a page that the open web cannot. The system shall refuse an address without a host name, with a port, or with `localhost`, and shall follow no redirect. A name that leads to a private address is not prevented by this; the answer of such a page is read as a recipe page only, and nothing of it is shown but a recipe. Step 1 decides whether the reader also refuses a name that leads to a private address, after the name is looked up, and records the decision here.
+2. A page is very large, or never ends. The limits of size and time stop the reading.
+3. A page holds a text that is made to look like a part of the window, or a script, in the name of a recipe or in an ingredient. The system shall show each text of a page as text.
+4. The rule of the item reads a line wrongly, and the basket names a wrong product. The person sees the item beside the line and corrects it. The basket says which product it found.
+5. A site ends the reading by programs, or moves the ingredients behind its sign-in. The window then says that the page holds no recipe that it can read. Nothing else of the program needs the site.
+6. The terms of a site do not allow a program to read its pages. The window reads one page for one click of the person, for their own use, and no more. Whether that is allowed for a site is a question for the person; the screen says so once.
+7. The address of a page that the person pasted says what they want to cook. It is stored in the database of the person and sent to the site of the page, and to no other place.
+
+## Consequences
+
+* The window opens a connection of a second kind: to a site that the person names. The window of ADR 0033 opened none, and the fetch from Gmail (ADR 0034) talks to Google only.
+* No model is in the path: not in the window, and not in the making of a recipe.
+* The person does more by hand than with a search by the program: a search in the browser, a copy of an address, a look at the ingredients.
+* A recipe of the program and a recipe of the person have two forms: the first has items that a session wrote, the second has items that a rule made. The basket works on the items of both.
+* The window still cannot open the browser. The person copies the words or the address of the search.
+* Step 4 of ADR 0033, "a dish with its recipe, its basket and its prices", is this work. The price of a dish at home and ordered ([ADR 0031](/decisions/0031-the-price-of-a-dish-at-home-and-ordered.md)) comes with the basket.
+
+## The steps
+
+Each is a pull request:
+
+1. The reader of a recipe page and the rule of the item, with their fixtures, the fuzz target and the results of the rule on real lines. No screen.
+2. The tables and the kept recipe: the use cases to try a page, to keep a recipe and to correct an item.
+3. The list of the dishes with a field for each: the search words, the field for the address, the answer, the ingredients and the basket, and the button that adds a new ingredient to the next order.
+
+## Alternatives
+
+* **A language model in the window finds a recipe.** Refused by the maintainer.
+* **A session writes more recipes of the program.** Refused by the maintainer: it is a model too.
+* **The program searches a site and shows the titles.** A session saw that a search of cooking.nytimes.com gives its recipe links to a program. Not chosen by the maintainer: he searches in his browser and pastes the address.
+* **Only cooking.nytimes.com.** The window would talk to one more host and no other. Not chosen in this record: the maintainer pastes addresses and wants to know whether each can be read, so the host is his choice. It can be the first limit if the review of step 1 asks for it.
+* **A search by Google from the program.** Google does not let a program read its result pages; its search API needs a key.
