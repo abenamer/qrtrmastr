@@ -7,7 +7,7 @@ anstream	1.0.0	8	0	no
 anstyle	1.0.14	6	0	no
 anstyle-parse	1.0.0	17	0	no
 anstyle-query	1.1.5	22	0	no
-anyhow	1.0.104	380	9	no
+anyhow	1.0.105	383	9	no
 arrayvec	0.7.8	353	0	no
 atoi	2.0.0	0	0	no
 base64	0.22.1	0	0	yes
@@ -20,9 +20,9 @@ bytemuck	1.25.2	0	618	no
 bytes	1.12.1	849	52	no
 cfg-if	1.0.5	0	0	no
 chacha20	0.10.2	0	1434	no
-clap	4.6.8	0	0	no
-clap_builder	4.6.7	0	0	yes
-clap_derive	4.6.8	0	0	yes
+clap	4.6.10	0	0	no
+clap_builder	4.6.10	0	0	yes
+clap_derive	4.6.9	0	0	yes
 clap_lex	1.1.1	16	0	no
 colorchoice	1.0.5	0	0	no
 const-oid	0.10.3	5	0	no
@@ -93,8 +93,8 @@ indexmap	2.14.2	80	5	no
 inlinable_string	0.1.15	113	0	no
 is_terminal_polyfill	1.70.2	0	0	no
 itoa	1.0.19	149	0	no
-jiff	1.0.1	172	46	no
-jiff-core	1.0.1	6	0	no
+jiff	1.0.3	172	46	no
+jiff-core	1.0.2	6	0	no
 jiff-tzdb	1.0.0	0	0	no
 lazy_static	1.5.1	8	0	no
 libc	0.2.191	99	1005	no
@@ -103,7 +103,7 @@ linux-raw-sys	0.12.1	0	19847	no
 litemap	0.8.3	0	0	no
 lock_api	0.4.14	739	0	no
 log	0.4.35	21	0	no
-mail-parser	1.0.1	452	68	no
+mail-parser	1.0.2	452	68	no
 markup5ever	0.40.0	3	0	no
 matchers	0.2.0	3	0	no
 memchr	2.8.3	2138	500	no
@@ -228,6 +228,6 @@ zeroize_derive	1.5.0	0	0	yes
 zerotrie	0.2.5	25	3	no
 zerovec	0.11.9	541	286	no
 zerovec-derive	0.11.7	0	1	no
-zip	9.7.0	131	3	no
+zip	9.9.0	303	3	no
 zlib-rs	0.6.8	2932	1063	no
 zmij	1.0.23	629	0	no

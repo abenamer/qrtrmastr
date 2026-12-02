@@ -2,6 +2,7 @@
 
 ## 0.1.0 — unreleased
 
+- Dependencies: 13 packages move to newer versions, among them `mail-parser` 1.0.2, `zip` 9.9.0, `jiff` 1.0.3 and `clap` 4.6.10. The commands and the stored data are as they were.
 - Development: the documentation checker uses PyYAML 6.0.4. Run `pip install -r requirements-docs.txt` again. Nothing changes in `qm`.
 - Process: the workflows use `taiki-e/install-action` 2.90.11 and `EmbarkStudios/cargo-deny-action` 2.1.5, which runs cargo-deny 0.22.2. Nothing changes in `qm`.
 - The image of `qm` runs on a newer Debian 12 (12.15): the digest of `debian:bookworm-slim` in `Dockerfile` moved. Build the image again to get it. The `qm` of the image does what it did.
