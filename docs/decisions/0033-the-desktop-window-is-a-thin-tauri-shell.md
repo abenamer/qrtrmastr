@@ -4,7 +4,7 @@ title: The desktop window is a thin Tauri shell
 description: Why the program gets a window built with Tauri for Windows and macOS, where the code of a screen lives, how the window is built and tested when it does not run on the machine of the developer, and what the first step holds.
 tags: [decision, desktop, app]
 generated: { by: "process:claude-code", at: "2026-12-01T00:30:00Z" }
-updated: 2026-11-30
+updated: 2026-12-02
 sources:
   - id: adapter
     resource: ../../src/adapters/app/mod.rs
@@ -67,6 +67,9 @@ The maintainer works on Windows 11 in WSL. The Linux side has no library of a de
 What the maintainer asked for and put after the seven steps:
 
 * The headers of a table sort the table (2026-11-30, for the screen "What we eat").
+* The import shows how much of the export is read, in percent of its bytes (2026-12-02). The number of messages of an export is not known before it is read; the size of each mailbox file is, also inside an archive. A mail with a large attachment moves the number more than a small mail.
+
+Before step 3, by a decision of the maintainer on 2026-12-02: the fetch from Gmail in the window, which is [ADR 0034](/decisions/0034-the-window-fetches-from-gmail-for-a-person-with-an-oauth-client.md). The page still opens no connection; the program behind it does, for a person who gives an OAuth client.
 
 ## Alternatives
 
