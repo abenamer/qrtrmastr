@@ -2,6 +2,7 @@
 
 ## 0.1.0 — unreleased
 
+- Development: the documentation checker uses PyYAML 6.0.4. Run `pip install -r requirements-docs.txt` again. Nothing changes in `qm`.
 - Process: the workflows use `taiki-e/install-action` 2.90.11 and `EmbarkStudios/cargo-deny-action` 2.1.5, which runs cargo-deny 0.22.2. Nothing changes in `qm`.
 - The image of `qm` runs on a newer Debian 12 (12.15): the digest of `debian:bookworm-slim` in `Dockerfile` moved. Build the image again to get it. The `qm` of the image does what it did.
 - The desktop window reads a Google Takeout export ([ADR 0033](docs/decisions/0033-the-desktop-window-is-a-thin-tauri-shell.md)): the screen "Get your receipts" says how to get the export, opens the file chooser, shows how many messages are read while the import runs, and says what it found. It then asks which shops of Square sell food and reads their receipts.
