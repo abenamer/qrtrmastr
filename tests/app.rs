@@ -1045,3 +1045,66 @@ async fn a_sign_in_file_with_an_empty_token_is_no_sign_in() {
     assert!(app.gmail().expect("the view").signed_in);
     assert_eq!(app.gmail_fetch().await.expect("the fetch").new_messages, 1);
 }
+
+#[tokio::test]
+async fn a_fetch_that_fails_does_not_move_the_moment_to_read_again_from() {
+    const SQUARE_AT: i64 = 1_769_954_760; // 2026-02-01T14:06:00Z
+    const GROCERY_AT: i64 = 1_772_536_500; // 2026-03-03T11:15:00Z
+    let folder = tempfile::tempdir().expect("a folder");
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let is_down = Arc::clone(&down);
+    let (endpoints, seen) = google(move |request| {
+        let t = &request.target;
+        if is_down.load(std::sync::atomic::Ordering::SeqCst) {
+            return (503, r#"{"error":"unavailable"}"#.to_owned());
+        }
+        if t.starts_with("/token") {
+            return (200, r#"{"access_token":"access-1"}"#.to_owned());
+        }
+        if t.starts_with("/gmail/v1/users/me/messages?") {
+            let after = after_of(t).unwrap_or(0);
+            let ids: Vec<String> = [("grocery", GROCERY_AT), ("square", SQUARE_AT)]
+                .iter()
+                .filter(|(_, at)| *at > after)
+                .map(|(id, _)| format!(r#"{{"id":"{id}"}}"#))
+                .collect();
+            return (200, format!(r#"{{"messages":[{}]}}"#, ids.join(",")));
+        }
+        let mail = if t.contains("/messages/square?") {
+            square_mail("old-1", "Sun, 1 Feb 2026 09:06:00 -0500", "Feb 1")
+        } else {
+            grocery_mail().replace('\n', "\r\n")
+        };
+        (
+            200,
+            format!(r#"{{"raw":"{}"}}"#, URL_SAFE_NO_PAD.encode(mail)),
+        )
+    });
+    let app = app_with(folder.path(), endpoints).await;
+    app.gmail_save_client(CLIENT_ID, CLIENT_SECRET, true)
+        .expect("the client");
+    write_sign_in(folder.path());
+
+    let first = app.gmail_fetch().await.expect("the fetch");
+    assert_eq!((first.read, first.waiting_for_a_shop), (2, 1));
+    // Google is down for one fetch. That fetch would have started a week before the
+    // grocery receipt.
+    down.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(app.gmail_fetch().await.is_err());
+    down.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    app.choose_shop("Example Bakery", true)
+        .await
+        .expect("the answer");
+    // The fetch again starts where the first fetch started, and reads the shop.
+    let again = app.gmail_fetch_again().await.expect("the fetch again");
+    assert_eq!((again.read, again.restaurant_orders), (2, 1));
+    let lists: Vec<Option<i64>> = seen
+        .lock()
+        .expect("seen")
+        .iter()
+        .filter(|call| call.target.starts_with("/gmail/v1/users/me/messages?"))
+        .map(|call| after_of(&call.target))
+        .collect();
+    assert_eq!(lists, vec![None, None]);
+}

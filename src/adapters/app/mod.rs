@@ -487,10 +487,6 @@ impl App {
                     reason: "the day of the newest stored message is out of range",
                 })?,
         };
-        *self
-            .fetched_from
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(after);
         let senders: Vec<String> = ImportConfig::default()
             .sender_platforms()
             .into_iter()
@@ -518,6 +514,12 @@ impl App {
         );
         let mut view = self.import_from(source).await?;
         view.limit_reached = view.read >= FETCH_MAX;
+        // Only a fetch that read is one to read again from: a fetch that failed moves
+        // nothing.
+        *self
+            .fetched_from
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(after);
         Ok(view)
     }
 
