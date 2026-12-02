@@ -27,7 +27,7 @@ sources:
 
 ## Status
 
-Proposed. The maintainer decided each point of the Context on 2026-12-02. He read the record on its branch on the same day and asked for one change, to the statement of the risk. He has not said that he accepts the record, and nothing of it is built.
+Accepted by the maintainer on 2026-12-02. He decided each point of the Context on that day, read the record on its branch, asked for one change, to the statement of the risk, and then accepted the record. Nothing of it is built.
 
 ## Context
 
