@@ -2,6 +2,7 @@
 
 ## 0.1.0 — unreleased
 
+- Process: the workflows use `taiki-e/install-action` 2.90.11 and `EmbarkStudios/cargo-deny-action` 2.1.5, which runs cargo-deny 0.22.2. Nothing changes in `qm`.
 - The image of `qm` runs on a newer Debian 12 (12.15): the digest of `debian:bookworm-slim` in `Dockerfile` moved. Build the image again to get it. The `qm` of the image does what it did.
 - The desktop window reads a Google Takeout export ([ADR 0033](docs/decisions/0033-the-desktop-window-is-a-thin-tauri-shell.md)): the screen "Get your receipts" says how to get the export, opens the file chooser, shows how many messages are read while the import runs, and says what it found. It then asks which shops of Square sell food and reads their receipts.
 - A desktop window, first step ([ADR 0033](docs/decisions/0033-the-desktop-window-is-a-thin-tauri-shell.md)): the program gets a window for Windows and macOS, with the screen "What we eat". Each pull request builds an installer for Windows and an application for macOS; they are not signed, so the operating system warns when you open one. The window keeps its own database file in the data folder that the operating system gives it. The `qm` command is as it was.
