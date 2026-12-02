@@ -8,7 +8,9 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use qrtrmastr::adapters::app::{App, EatenView, GmailView, ImportView, ShopsView};
+use qrtrmastr::adapters::app::{
+    App, EatenView, GmailView, ImportView, NextOrderView, ShopsView,
+};
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
@@ -24,6 +26,43 @@ impl Opened {
     fn app(&self) -> Result<&App, String> {
         self.0.as_ref().map_err(Clone::clone)
     }
+}
+
+/// The screen "Next order", as of today.
+#[tauri::command]
+async fn next_order(opened: tauri::State<'_, Opened>) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .next_order(App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Adds an item to the next order by hand, with its reason.
+#[tauri::command]
+async fn add_to_next_order(
+    opened: tauri::State<'_, Opened>,
+    item: String,
+    reason: String,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .add_to_next_order(&item, &reason, App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Takes an addition off the next order.
+#[tauri::command]
+async fn drop_from_next_order(
+    opened: tauri::State<'_, Opened>,
+    id: i64,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .drop_from_next_order(id, App::today())
+        .await
+        .map_err(|error| error.to_string())
 }
 
 /// The screen "What we eat".
@@ -179,6 +218,9 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            next_order,
+            add_to_next_order,
+            drop_from_next_order,
             eaten,
             choose_export,
             import_takeout,
