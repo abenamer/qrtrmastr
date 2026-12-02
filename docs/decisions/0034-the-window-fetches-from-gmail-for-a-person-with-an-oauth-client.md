@@ -27,7 +27,7 @@ sources:
 
 ## Status
 
-Proposed. The maintainer decided each point of the Context on 2026-12-02. He has not read this record, and nothing of it is built.
+Proposed. The maintainer decided each point of the Context on 2026-12-02. He read the record on its branch on the same day and asked for one change, to the statement of the risk. He has not said that he accepts the record, and nothing of it is built.
 
 ## Context
 
@@ -51,7 +51,7 @@ The screen:
 
 * The screen "Get your receipts" gets a part "Advanced: fetch from Gmail", below the export. It is closed at first.
 * The first text of the part is the warning of the maintainer, word for word and in capital letters: "DO NOT USE THIS OPTION IF YOU HAVE NEVER USED GOOGLE CLOUD TO ACCESS YOUR GMAIL BEFORE. THIS IS FOR EXPERIENCED DEVELOPERS ONLY."
-* Below it is the statement of the risk: "This gives the program permission to read your Gmail. You make and control that permission in your own Google account. The program asks Gmail for the mail of the senders of receipts and stores only the items that it finds, but the permission is for all your mail. The key is kept in a file on this computer, where each program that you run can read it. No person reviews this setup for you or helps you with it. You use it at your own risk. If you are not sure, use the export."
+* Below it is the statement of the risk: "This gives the program permission to read your Gmail. You make and control that permission in your own Google account. The program asks Gmail for the mail of the senders of receipts and stores only the items that it finds, but the permission is for all your mail. The client secret and the sign-in are kept in plain files on this computer. They are not encrypted. Each program that you run can read them, and so can each person who can open your files or a copy of them, such as a backup. A person or a program that has these files can read all your Gmail, until you end the permission in your Google account. No person reviews this setup for you or helps you with it. You use it at your own risk. If you are not sure, use the export."
 * The form does nothing until the person marks a box: "I understand, and I use this at my own risk."
 * The program, and not only the page, shall refuse an OAuth client, a sign-in and a fetch until the person marked the box.
 * The system shall keep the warning and the statement on the screen each time the part is open, also after the person gave an OAuth client.
@@ -101,7 +101,7 @@ The review of each change reads the change against this list. Each line that say
 2. The page starts a fetch or a sign-in that the person did not ask for. A text of a receipt is shown in the page; when the page shows it as HTML, a script of a restaurant can run. The system shall put each text of the program into the page as text (ADR 0033), and no command of this option shall take a host, an address of an API or a path from the page.
 3. Another program of the computer gives the window an answer of a sign-in. The system shall take the answer only from the address that the person pastes, and shall compare its state. No program listens on a port.
 4. The program talks to a host that is not one of Google. The system shall build each address from the three hosts in the code, shall follow no redirect, and shall take no host from a file of the person or from the page.
-5. Another program of the computer reads the file of the OAuth client or of the sign-in. Not prevented. Each program that the person runs can read the files, on each system. The statement of the risk says so.
+5. Another program of the computer, or a person who gets the files or a backup of them, reads the file of the OAuth client and of the sign-in. With the two, that program or person can read each mail of the mailbox, from any computer, until the person ends the permission in the Google account. Not prevented. The statement of the risk says so in these words, and the guide says it again where it tells how to end the permission.
 6. A mail body or a subject is stored or printed. The system shall store what an import stores and shall log no body and no subject.
 7. A person pastes another secret into the form, for example a password. The system shall refuse a value that has not the form of an OAuth client of Google, and shall not show it again.
 8. A step of the guide is wrong and a person gives away more than they know: an OAuth client that is shared, or a secret in a place that others read. The review reads the guide as it reads code.
@@ -121,7 +121,7 @@ Each commit of this option has the review of the commit protocol ([ADR 0002](/de
 
 * The window is no longer a program that opens no connection. A person who gives no OAuth client has a window that opens none, as before.
 * The client secret goes through the page one time. The page is the part of the window with the least protection. The maintainer chose the form over a file for the ease of it.
-* The client secret and the sign-in are in plain files. A store of secrets of the operating system is not used. It needs a dependency for each system, and the developer cannot run it (ADR 0033).
+* The client secret and the sign-in are in plain files, and the screen tells the person so, with what a person who has the files can do (a decision of the maintainer on 2026-12-02). A store of secrets of the operating system is not used. It needs a dependency for each system, and the developer cannot run it (ADR 0033).
 * A person copies an address two times for a sign-in. It is slow, and it needs no permission to open a browser and no port.
 * The developer cannot run the window. The screen is checked in a headless browser with a stand-in; the behaviour is tested in the library; the shell is compiled in the workflow.
 * The maintainer has an OAuth client and a sign-in in WSL. He gives the same client in the form and signs in again in the window, or copies `gmail-token.json` into the data folder of the window.
