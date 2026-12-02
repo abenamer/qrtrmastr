@@ -48,7 +48,10 @@ function show(screen) {
   }
   clearProblem();
   if (screen === "eaten") loadEaten();
-  if (screen === "import") loadShops();
+  if (screen === "import") {
+    loadShops();
+    loadGmail();
+  }
 }
 
 for (const button of document.querySelectorAll("#nav button")) {
@@ -116,6 +119,8 @@ byId("eaten-drinks").addEventListener("change", loadEaten);
 /** Whether an export was read: the program keeps its place for the import after an answer
  *  about a shop. The page names no file. */
 let lastExport = null;
+/** Whether the mail was read last by a fetch from Gmail and not from an export. */
+let lastWasFetch = false;
 let importing = false;
 /** Whether an answer of "food" was given since the last import: its receipts wait. */
 let foodAnswered = false;
@@ -125,6 +130,7 @@ function setImporting(on) {
   byId("import-file").disabled = on;
   byId("import-folder").disabled = on;
   byId("shops-read").disabled = on;
+  updateGmailButtons();
 }
 
 function renderImport(view) {
@@ -145,6 +151,9 @@ function renderImport(view) {
   if (unread > 0) {
     lines.push(count(unread, "receipt has", "receipts have") + " a form that Quartermaster does not read yet. Nothing of them is kept.");
   }
+  if (view.limit_reached) {
+    lines.push("This fetch read as many messages as one fetch reads. Older mail of the shops was possibly not read, and a later fetch does not go back to it. Use an export for the older mail.");
+  }
   if (view.waiting_for_a_shop > 0) {
     lines.push(count(view.waiting_for_a_shop, "receipt of Square waits", "receipts of Square wait") + " for your answer below.");
   }
@@ -152,36 +161,44 @@ function renderImport(view) {
   box.hidden = false;
 }
 
-async function runImport(name) {
-  if (importing) return;
+/** Runs one command that reads mail, an import or a fetch, with the count of messages
+ *  while it runs. Gives the view of what it found, or nothing when it failed. */
+async function readMail(command, what) {
+  if (importing) return null;
   clearProblem();
   setImporting(true);
   const status = byId("import-status");
   status.hidden = false;
-  status.textContent = "Reading your mail. A large export takes some minutes.";
+  status.textContent = what + ". A large mailbox takes some minutes.";
   byId("import-result").hidden = true;
   const timer = setInterval(async () => {
     try {
       const read = await ask("import_progress");
-      if (importing) status.textContent = "Reading your mail: " + read.toLocaleString() + " messages so far. A large export takes some minutes.";
+      if (importing) status.textContent = what + ": " + read.toLocaleString() + " messages so far. A large mailbox takes some minutes.";
     } catch (error) {
-      // The count is a help only; the import says what went wrong.
+      // The count is a help only; the command says what went wrong.
     }
   }, 700);
+  let view = null;
   try {
-    const view = await ask("import_takeout");
-    lastExport = name;
-    foodAnswered = false;
+    view = await ask(command);
     renderImport(view);
-    status.hidden = true;
+    foodAnswered = false;
+    lastWasFetch = command !== "import_takeout";
   } catch (error) {
-    status.hidden = true;
     showProblem(error);
   } finally {
+    status.hidden = true;
     clearInterval(timer);
     setImporting(false);
     await loadShops();
   }
+  return view;
+}
+
+async function runImport(name) {
+  const view = await readMail("import_takeout", "Reading your mail");
+  if (view) lastExport = name;
 }
 
 async function chooseAndImport(folder) {
@@ -198,7 +215,8 @@ async function chooseAndImport(folder) {
 byId("import-file").addEventListener("click", () => chooseAndImport(false));
 byId("import-folder").addEventListener("click", () => chooseAndImport(true));
 byId("shops-read").addEventListener("click", () => {
-  if (lastExport) runImport(lastExport);
+  if (lastWasFetch) fetchGmail("gmail_fetch_again");
+  else if (lastExport) runImport(lastExport);
 });
 
 function renderShops(view) {
@@ -236,7 +254,7 @@ async function answerShop(name, food) {
 }
 
 function updateReadButton(view) {
-  const ready = foodAnswered && lastExport !== null && view.waiting.length === 0;
+  const ready = foodAnswered && (lastExport !== null || lastWasFetch) && view.waiting.length === 0;
   byId("shops-after").hidden = !ready;
 }
 
@@ -251,4 +269,85 @@ async function loadShops() {
   }
 }
 
-loadEaten();
+// ---- Advanced: fetch from Gmail (ADR 0034). The page gives the client secret to the
+// program one time and never gets it back. It knows whether a client and a sign-in are
+// stored, and the client ID.
+
+/** What the program said last of the fetch from Gmail. */
+let gmailView = null;
+
+function updateGmailButtons() {
+  const understood = byId("gmail-understood").checked;
+  if (!understood) {
+    // What was typed does not stay in a field that the person cannot see into.
+    byId("gmail-client-id").value = "";
+    byId("gmail-client-secret").value = "";
+  }
+  byId("gmail-client-id").disabled = !understood;
+  byId("gmail-client-secret").disabled = !understood;
+  byId("gmail-save").disabled = !understood || importing;
+  const ready = gmailView !== null && gmailView.client_stored && gmailView.signed_in;
+  byId("gmail-fetch").disabled = !ready || importing;
+}
+
+function renderGmail(view) {
+  gmailView = view;
+  const parts = [];
+  if (view.client_stored) {
+    parts.push("An OAuth client is stored: " + view.client_id + ".");
+    parts.push(view.signed_in
+      ? "A sign-in to Google is stored."
+      : "No sign-in to Google is stored yet. This version cannot sign in: put the file gmail-token.json that `qm gmail login` made into the data folder of the program, and open this screen again.");
+  } else {
+    parts.push("No OAuth client is stored.");
+  }
+  byId("gmail-state").textContent = parts.join(" ");
+  updateGmailButtons();
+}
+
+async function loadGmail() {
+  try {
+    renderGmail(await ask("gmail"));
+    return true;
+  } catch (error) {
+    showProblem(error);
+    return false;
+  }
+}
+
+async function saveGmailClient() {
+  clearProblem();
+  const secret = byId("gmail-client-secret");
+  try {
+    const view = await ask("gmail_save_client", {
+      clientId: byId("gmail-client-id").value,
+      clientSecret: secret.value,
+      understood: byId("gmail-understood").checked,
+    });
+    byId("gmail-client-id").value = "";
+    renderGmail(view);
+  } catch (error) {
+    showProblem(error);
+  } finally {
+    // The secret does not stay in the page, also when the program refused it.
+    secret.value = "";
+  }
+}
+
+async function fetchGmail(command) {
+  const view = await readMail(command, "Reading your new mail from Gmail");
+  if (view) loadEaten();
+}
+
+byId("gmail-understood").addEventListener("change", updateGmailButtons);
+byId("gmail-save").addEventListener("click", saveGmailClient);
+byId("gmail-fetch").addEventListener("click", () => fetchGmail("gmail_fetch"));
+
+/** When the window opens: the dishes, and a fetch when an OAuth client and a sign-in are
+ *  stored. With no sign-in the window opens no connection by itself. */
+async function start() {
+  await loadEaten();
+  if (await loadGmail() && gmailView.client_stored && gmailView.signed_in) await fetchGmail("gmail_fetch");
+}
+
+start();

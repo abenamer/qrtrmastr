@@ -36,6 +36,17 @@ pub const SCOPE: &str = "https://www.googleapis.com/auth/gmail.readonly";
 pub const REDIRECT_URI: &str = "http://127.0.0.1:8765";
 /// The file in the state directory that holds the refresh token.
 pub const TOKEN_FILE_NAME: &str = "gmail-token.json";
+/// The name of the file that holds the OAuth client that a person gave in the desktop window
+/// (ADR 0034). The command reads its client from the environment and not from this file.
+pub const CLIENT_FILE_NAME: &str = "gmail-client.json";
+/// The end of each client ID of Google.
+const CLIENT_ID_END: &str = ".apps.googleusercontent.com";
+/// The most characters of a client ID before [`CLIENT_ID_END`], and the fewest and the most
+/// of a client secret. Google documents no length; the limits keep out a text that is
+/// plainly another thing.
+const CLIENT_ID_MAX: usize = 120;
+const CLIENT_SECRET_MIN: usize = 16;
+const CLIENT_SECRET_MAX: usize = 128;
 
 const CHANNEL_BOUND: usize = 8;
 const PAGE_SIZE: &str = "100";
@@ -123,6 +134,20 @@ pub enum GmailError {
         /// A fixed text that says what is wrong with the answer. Never a part of the answer.
         reason: &'static str,
     },
+    /// A text that a person gave as a client ID or a client secret has not the form of one.
+    /// The value is a fixed text that says which of the two and what is wrong. Never a part
+    /// of what the person gave.
+    #[error("that is no OAuth client of Google: {0}")]
+    ClientForm(&'static str),
+    /// The file of the OAuth client exists and cannot be read, does not hold an OAuth client,
+    /// or cannot be written.
+    #[error("the file of the OAuth client {path}: {reason}")]
+    ClientFile {
+        /// The path of the file.
+        path: PathBuf,
+        /// The kind of the file system error, or a fixed text. Never a part of the file.
+        reason: String,
+    },
     /// The operating system gave no random bytes for the PKCE verifier or the state of a
     /// sign-in attempt.
     #[error("the system gave no random numbers")]
@@ -163,6 +188,49 @@ pub struct Credentials {
     /// `QM_GMAIL_CLIENT_SECRET`, without spaces at its ends. It goes to the token endpoint
     /// only, in the body of the request.
     pub client_secret: SecretString,
+}
+
+impl Credentials {
+    /// Makes an OAuth client from the two texts that a person gave, without the spaces at
+    /// their ends. A client ID is letters, digits, `-` and `_` before
+    /// `.apps.googleusercontent.com`. A client secret is 16 to 128 letters, digits, `-` and
+    /// `_`. The check keeps out a text that is plainly another thing, such as an address or
+    /// a sentence; a password of such characters only passes it.
+    ///
+    /// # Errors
+    ///
+    /// [`GmailError::ClientForm`], with a fixed text, when one of the two has not that form.
+    /// The error holds nothing of what the person gave.
+    pub fn parse(client_id: &str, client_secret: &str) -> Result<Self, GmailError> {
+        let plain = |text: &str| {
+            text.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        };
+        let client_id = client_id.trim();
+        let name = client_id
+            .strip_suffix(CLIENT_ID_END)
+            .ok_or(GmailError::ClientForm(
+                "the client ID does not end with .apps.googleusercontent.com",
+            ))?;
+        if name.is_empty() || name.len() > CLIENT_ID_MAX || !plain(name) {
+            return Err(GmailError::ClientForm(
+                "the client ID has a character or a length that no client ID has",
+            ));
+        }
+        let client_secret = client_secret.trim();
+        if client_secret.len() < CLIENT_SECRET_MIN
+            || client_secret.len() > CLIENT_SECRET_MAX
+            || !plain(client_secret)
+        {
+            return Err(GmailError::ClientForm(
+                "the client secret has a character or a length that no client secret has",
+            ));
+        }
+        Ok(Self {
+            client_id: client_id.to_owned(),
+            client_secret: SecretString::from(client_secret.to_owned()),
+        })
+    }
 }
 
 /// The HTTP client with the limits of this module. `https_only` is false in tests only.
@@ -520,23 +588,109 @@ impl TokenFile {
             refresh_token: refresh_token.expose_secret().to_owned(),
         })
         .map_err(|_| self.failed(&"cannot be written"))?;
-        let partial = self.path.with_extension("json.partial");
-        // A partial file from an interrupted run is replaced.
-        let _ = std::fs::remove_file(&partial);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
+        write_private(&self.path, &text).map_err(|reason| self.failed(&reason))
+    }
+}
+
+/// Writes `text` to a new file beside `path` and moves it into place, so a failed write
+/// leaves the old file. On Unix the new file has mode 0600 from its first byte. Gives the
+/// kind of the file system error as a text; never a part of `text`.
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    let partial = path.with_extension("json.partial");
+    // A partial file from an interrupted run is replaced.
+    let _ = std::fs::remove_file(&partial);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&partial)
+        .map_err(|e| format!("{}; does the state directory exist?", e.kind()))?;
+    file.write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| e.kind().to_string())?;
+    std::fs::rename(&partial, path).map_err(|e| e.kind().to_string())
+}
+
+/// The file that holds the OAuth client of the desktop window (ADR 0034): the client ID, the
+/// client secret, and that the person said that they use the option at their own risk. The
+/// file is plain text and is not encrypted.
+#[derive(Debug, Clone)]
+pub struct ClientFile {
+    path: PathBuf,
+}
+
+#[derive(serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StoredClient {
+    client_id: String,
+    client_secret: String,
+    at_own_risk: bool,
+}
+
+impl ClientFile {
+    /// The file of the OAuth client of a data folder: the file named [`CLIENT_FILE_NAME`] in
+    /// it. Nothing is read or created here.
+    pub fn in_dir(data_dir: &Path) -> Self {
+        Self {
+            path: data_dir.join(CLIENT_FILE_NAME),
         }
-        let mut file = options
-            .open(&partial)
-            .map_err(|e| self.failed(&format!("{}; does the state directory exist?", e.kind())))?;
-        file.write_all(text.as_bytes())
-            .and_then(|()| file.sync_all())
-            .map_err(|e| self.failed(&e.kind()))?;
-        std::fs::rename(&partial, &self.path).map_err(|e| self.failed(&e.kind()))
+    }
+
+    fn failed(&self, reason: &dyn std::fmt::Display) -> GmailError {
+        GmailError::ClientFile {
+            path: self.path.clone(),
+            reason: reason.to_string(),
+        }
+    }
+
+    /// Reads the OAuth client that the window stored; `None` when no file is there, and
+    /// when the file does not say that the person uses the option at their own risk: such
+    /// a client is not used, and the person gives it again.
+    ///
+    /// # Errors
+    ///
+    /// [`GmailError::ClientFile`] when the file cannot be read, with the kind of the file
+    /// system error, or when its content is not an OAuth client of the form that
+    /// [`Credentials::parse`] takes. The error does not quote the file.
+    pub fn load(&self) -> Result<Option<Credentials>, GmailError> {
+        let text = match std::fs::read_to_string(&self.path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(self.failed(&e.kind())),
+        };
+        // An error of the JSON reader or of the parser would say what is wrong with a value
+        // of the file; say only that the file cannot be used.
+        let not_a_client = "not a file of an OAuth client; give the client again";
+        let stored: StoredClient =
+            serde_json::from_str(&text).map_err(|_| self.failed(&not_a_client))?;
+        if !stored.at_own_risk {
+            return Ok(None);
+        }
+        Credentials::parse(&stored.client_id, &stored.client_secret)
+            .map(Some)
+            .map_err(|_| self.failed(&not_a_client))
+    }
+
+    /// Stores an OAuth client, with the mark that the person uses the option at their own
+    /// risk. The file is written as [`TokenFile::save`] writes its file: a new file that is
+    /// moved into place, with mode 0600 on Unix.
+    ///
+    /// # Errors
+    ///
+    /// [`GmailError::ClientFile`], with the kind of the file system error, when the new file
+    /// cannot be created, written, flushed to disk or moved into place.
+    pub fn save(&self, credentials: &Credentials) -> Result<(), GmailError> {
+        let text = serde_json::to_string(&StoredClient {
+            client_id: credentials.client_id.clone(),
+            client_secret: credentials.client_secret.expose_secret().to_owned(),
+            at_own_risk: true,
+        })
+        .map_err(|_| self.failed(&"cannot be written"))?;
+        write_private(&self.path, &text).map_err(|reason| self.failed(&reason))
     }
 }
 
@@ -1050,6 +1204,179 @@ mod tests {
             search_query(&senders[..1], None),
             "from:(service@freshdirect.com)"
         );
+    }
+
+    /// A client ID with `n` characters before its end, and a secret of `n` characters.
+    fn client_id_of(n: usize) -> String {
+        format!("{}{CLIENT_ID_END}", "a".repeat(n))
+    }
+
+    #[test]
+    fn an_oauth_client_of_the_form_of_google_is_taken_without_the_spaces_at_its_ends() {
+        let client = Credentials::parse(
+            " 123456789012-abc_DEF.apps.googleusercontent.com\r\n",
+            "\tGOCSPX-made_up-0123456789 ",
+        )
+        .expect("a client");
+        assert_eq!(
+            client.client_id,
+            "123456789012-abc_DEF.apps.googleusercontent.com"
+        );
+        assert_eq!(
+            client.client_secret.expose_secret(),
+            "GOCSPX-made_up-0123456789"
+        );
+    }
+
+    #[test]
+    fn a_client_id_is_refused_below_and_above_its_lengths_and_with_another_character() {
+        let secret = "s".repeat(CLIENT_SECRET_MIN);
+        // At the limits it is taken: 1 and 120 characters before the end.
+        assert!(Credentials::parse(&client_id_of(1), &secret).is_ok());
+        assert!(Credentials::parse(&client_id_of(CLIENT_ID_MAX), &secret).is_ok());
+        for (client_id, said) in [
+            // Below and above.
+            (client_id_of(0), "a character or a length"),
+            (client_id_of(CLIENT_ID_MAX + 1), "a character or a length"),
+            // Another end, and the end inside.
+            ("abc.apps.example.com".to_owned(), "does not end with"),
+            (
+                format!("abc{CLIENT_ID_END}.example.com"),
+                "does not end with",
+            ),
+            (String::new(), "does not end with"),
+            // A character of an address, of a path, a space, a letter that is not ASCII.
+            (
+                format!("pat@example{CLIENT_ID_END}"),
+                "a character or a length",
+            ),
+            (
+                format!("https://x{CLIENT_ID_END}"),
+                "a character or a length",
+            ),
+            (format!("a b{CLIENT_ID_END}"), "a character or a length"),
+            (
+                format!("caf\u{e9}{CLIENT_ID_END}"),
+                "a character or a length",
+            ),
+            (format!("a.b{CLIENT_ID_END}"), "a character or a length"),
+        ] {
+            let error = Credentials::parse(&client_id, &secret).expect_err("no client ID");
+            assert!(matches!(error, GmailError::ClientForm(_)), "{error:?}");
+            let text = error.to_string();
+            assert!(
+                text.contains("the client ID") && text.contains(said),
+                "{client_id}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_client_secret_is_refused_below_and_above_its_lengths_and_with_another_character() {
+        let client_id = client_id_of(8);
+        // At the limits it is taken: 16 and 128 characters.
+        assert!(Credentials::parse(&client_id, &"s".repeat(CLIENT_SECRET_MIN)).is_ok());
+        assert!(Credentials::parse(&client_id, &"s".repeat(CLIENT_SECRET_MAX)).is_ok());
+        assert!(Credentials::parse(&client_id, "AZaz09-_AZaz09-_").is_ok());
+        for secret in [
+            // Below and above.
+            "s".repeat(CLIENT_SECRET_MIN - 1),
+            "s".repeat(CLIENT_SECRET_MAX + 1),
+            String::new(),
+            // A space inside, a sign of a password, a letter that is not ASCII.
+            "my pass phrase is long".to_owned(),
+            "Tr0ub4dor&3-Tr0ub4dor".to_owned(),
+            "p\u{e4}ssw\u{f6}rd-0123456789".to_owned(),
+            "line-one-0123456\nline-two-0123456".to_owned(),
+        ] {
+            let error = Credentials::parse(&client_id, &secret).expect_err("no client secret");
+            assert!(matches!(error, GmailError::ClientForm(_)), "{error:?}");
+            let text = format!("{error} {error:?}");
+            assert!(text.contains("the client secret"), "{text}");
+            // The refusal holds nothing of what was given.
+            assert!(secret.len() < 4 || !text.contains(&secret), "{text}");
+        }
+    }
+
+    #[test]
+    fn the_client_file_is_private_and_round_trips_with_the_mark_of_the_box() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = ClientFile::in_dir(dir.path());
+        assert_eq!(file.path, dir.path().join(CLIENT_FILE_NAME));
+        assert!(file.load().expect("no file").is_none());
+        let client =
+            Credentials::parse(&client_id_of(8), "GOCSPX-made_up-0123456789").expect("a client");
+        file.save(&client).expect("save");
+        // A second save replaces the first, and leaves no partial file.
+        file.save(&client).expect("save again");
+        assert!(!dir.path().join("gmail-client.json.partial").exists());
+        let stored = std::fs::read_to_string(dir.path().join(CLIENT_FILE_NAME)).expect("read");
+        assert!(stored.contains(r#""at_own_risk":true"#), "{stored}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join(CLIENT_FILE_NAME))
+                .expect("metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let loaded = file.load().expect("load").expect("a client");
+        assert_eq!(loaded.client_id, client.client_id);
+        assert_eq!(
+            loaded.client_secret.expose_secret(),
+            "GOCSPX-made_up-0123456789"
+        );
+        // The Debug form of a client does not hold the secret.
+        assert!(!format!("{loaded:?}").contains("made_up"));
+    }
+
+    #[test]
+    fn a_client_file_without_the_mark_is_no_client_and_a_broken_one_is_an_error_that_quotes_nothing()
+     {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = ClientFile::in_dir(dir.path());
+        let path = dir.path().join(CLIENT_FILE_NAME);
+        let id = client_id_of(8);
+        let write = |text: String| std::fs::write(&path, text).expect("write");
+
+        // The mark is false: the client is not used. With the mark, the same file is one.
+        write(format!(
+            r#"{{"client_id":"{id}","client_secret":"quoted-secret-0123456789","at_own_risk":false}}"#
+        ));
+        assert!(file.load().expect("readable").is_none());
+        write(format!(
+            r#"{{"client_id":"{id}","client_secret":"quoted-secret-0123456789","at_own_risk":true}}"#
+        ));
+        assert!(file.load().expect("readable").is_some());
+
+        for text in [
+            // Not JSON, no mark, a field that the program does not know, a client of another form.
+            "quoted-secret-0123456789".to_owned(),
+            format!(r#"{{"client_id":"{id}","client_secret":"quoted-secret-0123456789"}}"#),
+            format!(r#"{{"client_id":"{id}","client_secret":"quoted-secret-0123456789","at_own_risk":true,"api":"http://quoted.example"}}"#),
+            r#"{"client_id":"quoted@example.com","client_secret":"quoted-secret-0123456789","at_own_risk":true}"#.to_owned(),
+            format!(r#"{{"client_id":"{id}","client_secret":"quoted secret","at_own_risk":true}}"#),
+        ] {
+            write(text);
+            let error = file.load().expect_err("no client file");
+            assert!(matches!(&error, GmailError::ClientFile { path: p, .. } if p == &path), "{error:?}");
+            let said = format!("{error} {error:?}");
+            assert!(said.contains("give the client again"), "{said}");
+            assert!(!said.contains("quoted"), "{said}");
+        }
+
+        // The file cannot be read: a folder is in its place.
+        std::fs::remove_file(&path).expect("remove");
+        std::fs::create_dir(&path).expect("a folder");
+        assert!(matches!(file.load(), Err(GmailError::ClientFile { .. })));
+
+        // The folder of the file is not there: the save says so and writes nothing.
+        let missing = ClientFile::in_dir(&dir.path().join("absent"));
+        let client = Credentials::parse(&id, "quoted-secret-0123456789").expect("a client");
+        let error = missing.save(&client).expect_err("no folder");
+        assert!(matches!(error, GmailError::ClientFile { .. }), "{error:?}");
+        assert!(!format!("{error} {error:?}").contains("quoted"));
     }
 
     #[test]
