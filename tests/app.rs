@@ -1,6 +1,13 @@
 //! Tests of the inbound adapter of the desktop window (ADR 0033): what a screen gets, as
 //! the JSON that it reads. No window is needed.
-use qrtrmastr::adapters::app::App;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use qrtrmastr::adapters::app::{App, AppError, GMAIL_RISK, GMAIL_WARNING};
+use qrtrmastr::adapters::mail::gmail::{Endpoints, GmailError};
 use qrtrmastr::adapters::sqlite::SqliteStore;
 
 /// A dish of a test order: its name, its options and its price in cents.
@@ -191,11 +198,25 @@ async fn the_work_of_a_screen_can_move_between_threads() {
             .is_empty()
     );
     assert!(can_move(app.choose_shop("", true)).await.is_err());
+    // The fetch from Gmail, which the shell runs on its pool too. No client is stored.
+    assert!(can_move(app.gmail_fetch()).await.is_err());
+    assert!(can_move(app.gmail_fetch_again()).await.is_err());
     fn shared<T: Send + Sync>() {}
     shared::<App>();
 }
 
 const RECEIPT: &str = include_str!("fixtures/synthetic/input/freshdirect/2026/receipt-basic.html");
+
+/// A mail with a grocery receipt. Each value is made up.
+fn grocery_mail() -> String {
+    format!(
+        "From: FreshDirect <service@freshdirect.com>\nTo: pat.example@example.com\n\
+         Subject: Your FreshDirect order is in the works! Here's your receipt\n\
+         Date: Tue, 3 Mar 2026 06:15:00 -0500\nMessage-ID: <r1@mail.example>\n\
+         Authentication-Results: mx.google.com; dkim=pass header.i=@freshdirect.com\n\
+         Content-Type: text/html; charset=utf-8\n\n{RECEIPT}\n"
+    )
+}
 
 /// A mailbox file, as a Takeout export holds it, with a grocery receipt, two receipts of
 /// shops of Square and a mail of another sender. Each value is made up.
@@ -212,13 +233,7 @@ fn write_export(path: &std::path::Path) {
              </body></html>\n"
         )
     };
-    let grocery = format!(
-        "From: FreshDirect <service@freshdirect.com>\nTo: pat.example@example.com\n\
-         Subject: Your FreshDirect order is in the works! Here's your receipt\n\
-         Date: Tue, 3 Mar 2026 06:15:00 -0500\nMessage-ID: <r1@mail.example>\n\
-         Authentication-Results: mx.google.com; dkim=pass header.i=@freshdirect.com\n\
-         Content-Type: text/html; charset=utf-8\n\n{RECEIPT}\n"
-    );
+    let grocery = grocery_mail();
     let other = "From: Someone <someone@example.org>\nSubject: hello\n\
                  Date: Tue, 3 Mar 2026 06:15:00 -0500\nMessage-ID: <o1@mail.example>\n\nhi\n";
     let mut text = String::new();
@@ -256,6 +271,7 @@ async fn an_import_fills_the_store_and_a_shop_is_read_after_the_answer_about_it(
             "restaurant_orders": 0,
             "restaurant_unread": 0,
             "waiting_for_a_shop": 2,
+            "limit_reached": false,
         })
     );
     assert_eq!(app.import_progress(), 4);
@@ -347,8 +363,748 @@ async fn one_import_runs_at_a_time() {
     assert!(first.is_ok(), "{first:?}");
     assert_eq!(
         second.expect_err("the second waits its turn").to_string(),
-        "an import runs already; wait until it ends"
+        "an import or a fetch runs already; wait until it ends"
     );
     // When the first has ended, an import runs again.
     assert!(app.import_takeout(&export).await.is_ok());
+}
+
+// ---- The fetch from Gmail (ADR 0034).
+
+const PAGE: &str = include_str!("../app/ui/index.html");
+const SCRIPT: &str = include_str!("../app/ui/app.js");
+/// The decision record of the option, which holds the two texts as the maintainer decided them.
+const RECORD: &str = include_str!(
+    "../docs/decisions/0034-the-window-fetches-from-gmail-for-a-person-with-an-oauth-client.md"
+);
+
+/// A client ID and a client secret of the form that Google gives. Both are made up.
+const CLIENT_ID: &str = "123456789012-abcdefghijklmnop.apps.googleusercontent.com";
+const CLIENT_SECRET: &str = "GOCSPX-made_up-Secret0123456789";
+/// A made-up sign-in.
+const REFRESH: &str = "1//made-up-refresh-token";
+
+/// One request as the stand-in for Google saw it.
+#[derive(Debug, Clone)]
+struct Seen {
+    target: String,
+    authorization: Option<String>,
+    body: String,
+}
+
+/// A local server in the place of Google: it answers each request with what `answer` gives
+/// for it (status, JSON), and keeps what it saw.
+fn google(
+    answer: impl Fn(&Seen) -> (u16, String) + Send + 'static,
+) -> (Endpoints, Arc<Mutex<Vec<Seen>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&seen);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+            let mut request_line = String::new();
+            if reader.read_line(&mut request_line).unwrap_or(0) == 0 {
+                continue;
+            }
+            let target = request_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_owned();
+            let (mut authorization, mut length) = (None, 0usize);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    match name.to_ascii_lowercase().as_str() {
+                        "authorization" => authorization = Some(value.trim().to_owned()),
+                        "content-length" => length = value.trim().parse().unwrap_or(0),
+                        _ => {}
+                    }
+                }
+            }
+            let mut body = vec![0u8; length];
+            reader.read_exact(&mut body).expect("body");
+            let request = Seen {
+                target,
+                authorization,
+                body: String::from_utf8_lossy(&body).into_owned(),
+            };
+            let (status, json) = answer(&request);
+            log.lock().expect("log").push(request);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{json}",
+                json.len()
+            );
+        }
+    });
+    let endpoints = Endpoints {
+        authorize: format!("{base}/authorize"),
+        token: format!("{base}/token"),
+        api: base,
+    };
+    (endpoints, seen)
+}
+
+/// A stand-in for Google with one grocery receipt in the mailbox.
+fn google_with_one_receipt() -> (Endpoints, Arc<Mutex<Vec<Seen>>>) {
+    google(|request| {
+        let t = &request.target;
+        if t.starts_with("/token") {
+            (
+                200,
+                r#"{"access_token":"access-1","expires_in":3599}"#.to_owned(),
+            )
+        } else if t.starts_with("/gmail/v1/users/me/messages?") {
+            (
+                200,
+                r#"{"messages":[{"id":"m1","threadId":"t1"}]}"#.to_owned(),
+            )
+        } else {
+            let raw = URL_SAFE_NO_PAD.encode(grocery_mail().replace('\n', "\r\n"));
+            (200, format!(r#"{{"raw":"{raw}"}}"#))
+        }
+    })
+}
+
+/// Opens the program in a new folder, with `google` in the place of Google.
+async fn app_with(folder: &std::path::Path, google: Endpoints) -> App {
+    App::open(&folder.join("qm.sqlite"))
+        .await
+        .expect("open")
+        .with_google_at(google)
+}
+
+fn write_sign_in(folder: &std::path::Path) {
+    std::fs::write(
+        folder.join("gmail-token.json"),
+        format!(r#"{{"refresh_token":"{REFRESH}"}}"#),
+    )
+    .expect("the sign-in");
+}
+
+#[test]
+fn the_page_holds_the_warning_and_the_statement_of_the_risk_word_for_word() {
+    assert!(
+        GMAIL_WARNING.starts_with("DO NOT USE THIS OPTION IF YOU HAVE NEVER USED GOOGLE CLOUD")
+    );
+    assert!(GMAIL_WARNING.ends_with("THIS IS FOR EXPERIENCED DEVELOPERS ONLY."));
+    assert!(GMAIL_RISK.contains("plain files on this computer. They are not encrypted."));
+    assert!(GMAIL_RISK.contains("can read all your Gmail"));
+    assert!(GMAIL_RISK.contains("You use it at your own risk."));
+    // The texts have no character that HTML writes in another way. Each is in the page
+    // and in the decision record word for word: a softer text must change the record too.
+    for text in [GMAIL_WARNING, GMAIL_RISK] {
+        assert!(!text.contains(['<', '>', '&']));
+        assert!(PAGE.contains(text), "the page does not hold: {text}");
+        assert!(
+            RECORD.contains(&format!("\"{text}\"")),
+            "the record does not hold: {text}"
+        );
+    }
+    // The warning is the first text of the part, before the statement and the form.
+    let part = PAGE.find(r#"id="gmail""#).expect("the part");
+    let warning = PAGE.find(GMAIL_WARNING).expect("the warning");
+    let risk = PAGE.find(GMAIL_RISK).expect("the statement");
+    let form = PAGE.find(r#"id="gmail-client-secret""#).expect("the form");
+    assert!(part < warning && warning < risk && risk < form);
+    // The field of the secret hides what is typed, and the fields wait for the box.
+    assert!(PAGE.contains(r#"<input type="password" id="gmail-client-secret" autocomplete="new-password" spellcheck="false" disabled>"#));
+    assert!(
+        PAGE.contains(r#"id="gmail-client-id" autocomplete="off" spellcheck="false" disabled>"#)
+    );
+    // The page takes the secret out of its field after it gave it, also after a refusal.
+    assert!(SCRIPT.contains("finally {\n    // The secret does not stay in the page, also when the program refused it.\n    secret.value = \"\";"));
+}
+
+#[tokio::test]
+async fn the_view_of_gmail_says_what_is_stored_and_never_holds_the_secret() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (endpoints, seen) = google_with_one_receipt();
+    let app = app_with(folder.path(), endpoints).await;
+    assert_eq!(
+        serde_json::to_value(app.gmail().expect("the view")).expect("json"),
+        serde_json::json!({ "client_stored": false, "client_id": null, "signed_in": false })
+    );
+
+    let view = app
+        .gmail_save_client(
+            &format!("  {CLIENT_ID}\n"),
+            &format!(" {CLIENT_SECRET} "),
+            true,
+        )
+        .expect("the client");
+    let json = serde_json::to_string(&view).expect("json");
+    assert_eq!(
+        json,
+        format!(r#"{{"client_stored":true,"client_id":"{CLIENT_ID}","signed_in":false}}"#)
+    );
+    assert!(!json.contains(CLIENT_SECRET) && !format!("{view:?}").contains(CLIENT_SECRET));
+
+    // The file holds the client and the mark, and on Unix only the person reads it.
+    let file = folder.path().join("gmail-client.json");
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&file).expect("the file")).expect("json");
+    assert_eq!(
+        stored,
+        serde_json::json!({ "client_id": CLIENT_ID, "client_secret": CLIENT_SECRET, "at_own_risk": true })
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    write_sign_in(folder.path());
+    assert_eq!(
+        serde_json::to_value(app.gmail().expect("the view")).expect("json"),
+        serde_json::json!({ "client_stored": true, "client_id": CLIENT_ID, "signed_in": true })
+    );
+    // To look at what is stored opens no connection.
+    assert!(seen.lock().expect("seen").is_empty());
+}
+
+#[tokio::test]
+async fn the_program_takes_no_client_until_the_box_is_marked_and_none_of_another_form() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (endpoints, seen) = google_with_one_receipt();
+    let app = app_with(folder.path(), endpoints).await;
+    let file = folder.path().join("gmail-client.json");
+
+    // The box: the program refuses, not only the page.
+    let error = app
+        .gmail_save_client(CLIENT_ID, CLIENT_SECRET, false)
+        .expect_err("the box is not marked");
+    assert!(matches!(error, AppError::NotUnderstood), "{error:?}");
+    assert!(error.to_string().contains("at your own risk"));
+    assert!(!file.exists());
+
+    // A text that is no OAuth client: a password with a space, an address, a sentence.
+    let not_a_secret = "hunter2 is my Password!";
+    for (client_id, client_secret) in [
+        (CLIENT_ID, not_a_secret),
+        ("pat.example@example.com", CLIENT_SECRET),
+        (
+            "https://example.com/x.apps.googleusercontent.com",
+            CLIENT_SECRET,
+        ),
+        (CLIENT_ID, ""),
+        ("", CLIENT_SECRET),
+    ] {
+        let error = app
+            .gmail_save_client(client_id, client_secret, true)
+            .expect_err("no client");
+        assert!(
+            matches!(error, AppError::Gmail(GmailError::ClientForm(_))),
+            "{error:?}"
+        );
+        // The refusal says nothing of what the person gave.
+        let said = format!("{error} {error:?}");
+        for given in [
+            not_a_secret,
+            "hunter2",
+            "pat.example",
+            "example.com/x",
+            CLIENT_SECRET,
+        ] {
+            assert!(!said.contains(given), "{said}");
+        }
+        assert!(!file.exists());
+    }
+    assert!(!app.gmail().expect("the view").client_stored);
+    // A positive control: the same call with a client of the right form stores it.
+    assert!(
+        app.gmail_save_client(CLIENT_ID, CLIENT_SECRET, true)
+            .expect("a client")
+            .client_stored
+    );
+    assert!(seen.lock().expect("seen").is_empty());
+}
+
+#[tokio::test]
+async fn a_fetch_asks_google_for_nothing_without_a_client_given_at_own_risk_and_a_sign_in() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (endpoints, seen) = google_with_one_receipt();
+    let app = app_with(folder.path(), endpoints).await;
+    write_sign_in(folder.path());
+
+    // No client.
+    let error = app.gmail_fetch().await.expect_err("no client");
+    assert!(matches!(error, AppError::NoClient), "{error:?}");
+
+    // A client file that a person wrote by hand, without the mark of the box: not used.
+    let file = folder.path().join("gmail-client.json");
+    std::fs::write(
+        &file,
+        format!(
+            r#"{{"client_id":"{CLIENT_ID}","client_secret":"{CLIENT_SECRET}","at_own_risk":false}}"#
+        ),
+    )
+    .expect("a file");
+    assert!(!app.gmail().expect("the view").client_stored);
+    let error = app.gmail_fetch().await.expect_err("no mark");
+    assert!(matches!(error, AppError::NoClient), "{error:?}");
+
+    // A client given in the form, and no sign-in.
+    std::fs::remove_file(folder.path().join("gmail-token.json")).expect("remove");
+    app.gmail_save_client(CLIENT_ID, CLIENT_SECRET, true)
+        .expect("the client");
+    let error = app.gmail_fetch().await.expect_err("no sign-in");
+    assert!(matches!(error, AppError::NoSignIn), "{error:?}");
+
+    // A file of the option that cannot be used is an error that quotes nothing of it.
+    std::fs::write(
+        folder.path().join("gmail-token.json"),
+        format!("not json {REFRESH}"),
+    )
+    .expect("a file");
+    let error = app.gmail_fetch().await.expect_err("a broken sign-in");
+    assert!(
+        matches!(error, AppError::Gmail(GmailError::TokenFile { .. })),
+        "{error:?}"
+    );
+    assert!(!format!("{error} {error:?}").contains(REFRESH));
+    let error = app.gmail().expect_err("a broken sign-in");
+    assert!(
+        matches!(error, AppError::Gmail(GmailError::TokenFile { .. })),
+        "{error:?}"
+    );
+    std::fs::write(&file, format!("not json {CLIENT_SECRET}")).expect("a file");
+    let error = app.gmail_fetch().await.expect_err("a broken client");
+    assert!(
+        matches!(error, AppError::Gmail(GmailError::ClientFile { .. })),
+        "{error:?}"
+    );
+    assert!(!format!("{error} {error:?}").contains(CLIENT_SECRET));
+
+    // In each case the program asked Google for nothing, and stored nothing.
+    assert!(seen.lock().expect("seen").is_empty());
+    assert_eq!(app.eaten(5, true).await.expect("the screen").all_dishes, 0);
+}
+
+#[tokio::test]
+async fn a_fetch_reads_the_new_receipts_and_a_second_fetch_knows_them() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (endpoints, seen) = google_with_one_receipt();
+    let app = app_with(folder.path(), endpoints).await;
+    app.gmail_save_client(CLIENT_ID, CLIENT_SECRET, true)
+        .expect("the client");
+    write_sign_in(folder.path());
+
+    let first = app.gmail_fetch().await.expect("the fetch");
+    assert_eq!(
+        serde_json::to_value(&first).expect("json"),
+        serde_json::json!({
+            "read": 1,
+            "new_messages": 1,
+            "already_known": 0,
+            "grocery_orders": 1,
+            "grocery_unread": 0,
+            "restaurant_orders": 0,
+            "restaurant_unread": 0,
+            "waiting_for_a_shop": 0,
+            "limit_reached": false,
+        })
+    );
+    assert_eq!(app.import_progress(), 1);
+    // The view of the fetch holds no secret.
+    let said = format!("{first:?}");
+    assert!(!said.contains(CLIENT_SECRET) && !said.contains(REFRESH) && !said.contains("access-1"));
+
+    {
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.len(), 3, "{seen:?}");
+        // The token refresh: the client and the sign-in go to the token endpoint only.
+        assert_eq!(seen[0].target, "/token");
+        assert!(seen[0].body.contains("grant_type=refresh_token"));
+        assert!(
+            seen[0]
+                .body
+                .contains(&format!("client_secret={CLIENT_SECRET}"))
+        );
+        assert!(seen[0].authorization.is_none());
+        // The list asks for the mail of the senders of receipts, with the access token.
+        assert!(seen[1].target.starts_with("/gmail/v1/users/me/messages?"));
+        assert!(seen[1].target.contains("freshdirect.com"));
+        assert!(
+            seen[2]
+                .target
+                .starts_with("/gmail/v1/users/me/messages/m1?")
+        );
+        for call in &seen[1..] {
+            assert_eq!(call.authorization.as_deref(), Some("Bearer access-1"));
+            assert!(!call.target.contains(CLIENT_SECRET) && !call.target.contains(REFRESH));
+            assert!(call.body.is_empty());
+        }
+    }
+
+    // The second fetch asks for the mail since a week before the newest stored message,
+    // and the store knows the receipt.
+    let second = app.gmail_fetch().await.expect("the second fetch");
+    assert_eq!(
+        (second.read, second.new_messages, second.already_known),
+        (1, 0, 1)
+    );
+    let seen = seen.lock().expect("seen");
+    assert!(!seen[1].target.contains("after"), "{}", seen[1].target);
+    // 2026-03-03T11:15:00Z less seven days, in seconds.
+    assert!(
+        seen[4].target.contains("after%3A1771931700"),
+        "{}",
+        seen[4].target
+    );
+}
+
+#[tokio::test]
+async fn a_sign_in_that_google_ended_and_a_google_that_fails_are_errors_without_a_secret() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (endpoints, seen) = google(|request| {
+        if request.target.starts_with("/token") && request.body.contains("ended") {
+            (
+                400,
+                r#"{"error":"invalid_grant","error_description":"Token made-up was revoked"}"#
+                    .to_owned(),
+            )
+        } else if request.target.starts_with("/token") {
+            (200, r#"{"access_token":"access-1"}"#.to_owned())
+        } else {
+            (500, r#"{"error":{"status":"INTERNAL"}}"#.to_owned())
+        }
+    });
+    let app = app_with(folder.path(), endpoints).await;
+    app.gmail_save_client(CLIENT_ID, CLIENT_SECRET, true)
+        .expect("the client");
+
+    std::fs::write(
+        folder.path().join("gmail-token.json"),
+        r#"{"refresh_token":"1//ended"}"#,
+    )
+    .expect("a sign-in");
+    let error = app.gmail_fetch().await.expect_err("the sign-in ended");
+    assert!(
+        matches!(error, AppError::Gmail(GmailError::SignInExpired)),
+        "{error:?}"
+    );
+    let said = format!("{error} {error:?}");
+    assert!(
+        !said.contains(CLIENT_SECRET) && !said.contains("1//ended") && !said.contains("made-up")
+    );
+    assert_eq!(seen.lock().expect("seen").len(), 1);
+
+    // The list fails: the fetch is an error of the import, and the next fetch can run.
+    write_sign_in(folder.path());
+    let error = app.gmail_fetch().await.expect_err("the list fails");
+    assert!(matches!(error, AppError::Import(_)), "{error:?}");
+    let said = format!("{error} {error:?}");
+    assert!(said.contains("500"), "{said}");
+    assert!(!said.contains(CLIENT_SECRET) && !said.contains(REFRESH) && !said.contains("access-1"));
+    let again = app.gmail_fetch().await.expect_err("the list fails again");
+    assert!(matches!(again, AppError::Import(_)), "not busy: {again:?}");
+}
+
+#[tokio::test]
+async fn a_fetch_and_an_import_do_not_run_at_one_time() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (endpoints, _seen) = google_with_one_receipt();
+    let app = app_with(folder.path(), endpoints).await;
+    app.gmail_save_client(CLIENT_ID, CLIENT_SECRET, true)
+        .expect("the client");
+    write_sign_in(folder.path());
+    let export = folder.path().join("All mail");
+    write_export(&export);
+
+    let (fetch, import) = tokio::join!(app.gmail_fetch(), app.import_takeout(&export));
+    // One of the two ran, and the other was refused.
+    match (&fetch, &import) {
+        (Ok(_), Err(AppError::Busy)) | (Err(AppError::Busy), Ok(_)) => {}
+        other => panic!("one runs and one is refused: {other:?}"),
+    }
+    // After it, each of the two can run.
+    assert!(app.gmail_fetch().await.is_ok());
+    assert!(app.import_takeout(&export).await.is_ok());
+}
+
+/// A mail of a made-up shop of Square on a day of 2026, with a message ID.
+fn square_mail(id: &str, date: &str, on: &str) -> String {
+    format!(
+        "From: Example Bakery via Square <messenger@messaging.squareup.com>\r\n\
+         Subject: Receipt from Example Bakery\r\nDate: {date}\r\nMessage-ID: <{id}@mail.example>\r\n\
+         Content-Type: text/html; charset=utf-8\r\n\r\n\
+         <html><body><div>Receipt for $8.50 at Example Bakery on {on} 2026 at 9:05 AM.</div>\
+         <table><tr><td>Latte</td><td>$5.50</td></tr>\
+         <tr><td>Tip</td><td>$3.00</td></tr><tr><td>Total</td><td>$8.50</td></tr></table>\
+         </body></html>\r\n"
+    )
+}
+
+/// The number after `after:` in the search of a request for the list; `None` when the
+/// search has no such bound.
+fn after_of(target: &str) -> Option<i64> {
+    let (_, rest) = target.split_once("after%3A")?;
+    rest.split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+#[tokio::test]
+async fn after_an_answer_about_a_shop_the_fetch_reads_again_from_where_the_last_fetch_read() {
+    // The mailbox: a receipt of a shop of Square of 1 February, and a grocery receipt of
+    // 3 March. The stand-in gives the list as Gmail does: only the mail after the bound.
+    const SQUARE_AT: i64 = 1_769_954_760; // 2026-02-01T14:06:00Z
+    const GROCERY_AT: i64 = 1_772_536_500; // 2026-03-03T11:15:00Z
+    let folder = tempfile::tempdir().expect("a folder");
+    let (endpoints, seen) = google(|request| {
+        let t = &request.target;
+        if t.starts_with("/token") {
+            return (200, r#"{"access_token":"access-1"}"#.to_owned());
+        }
+        if t.starts_with("/gmail/v1/users/me/messages?") {
+            let after = after_of(t).unwrap_or(0);
+            let ids: Vec<String> = [("grocery", GROCERY_AT), ("square", SQUARE_AT)]
+                .iter()
+                .filter(|(_, at)| *at > after)
+                .map(|(id, _)| format!(r#"{{"id":"{id}"}}"#))
+                .collect();
+            return (200, format!(r#"{{"messages":[{}]}}"#, ids.join(",")));
+        }
+        let mail = if t.contains("/messages/square?") {
+            square_mail("old-1", "Sun, 1 Feb 2026 09:06:00 -0500", "Feb 1")
+        } else {
+            grocery_mail().replace('\n', "\r\n")
+        };
+        (
+            200,
+            format!(r#"{{"raw":"{}"}}"#, URL_SAFE_NO_PAD.encode(mail)),
+        )
+    });
+    let app = app_with(folder.path(), endpoints).await;
+    app.gmail_save_client(CLIENT_ID, CLIENT_SECRET, true)
+        .expect("the client");
+    write_sign_in(folder.path());
+
+    // The first fetch reads all the mail: the store is empty. The shop waits.
+    let first = app.gmail_fetch().await.expect("the fetch");
+    assert_eq!(
+        (first.read, first.grocery_orders, first.waiting_for_a_shop),
+        (2, 1, 1)
+    );
+    let shops = app
+        .choose_shop("Example Bakery", true)
+        .await
+        .expect("the answer");
+    assert!(shops.waiting.is_empty());
+
+    // A plain fetch now starts a week before the grocery receipt and does not get to the
+    // receipt of the shop: this is why the program keeps where the last fetch read from.
+    let plain = app.gmail_fetch().await.expect("a plain fetch");
+    assert_eq!((plain.read, plain.restaurant_orders), (1, 0));
+    // A plain fetch moved the moment; the fetch after it that reads again starts there too.
+    let again = app
+        .gmail_fetch_again()
+        .await
+        .expect("again, from the plain fetch");
+    assert_eq!((again.read, again.restaurant_orders), (1, 0));
+    drop(app);
+
+    // A new run of the program on the same data, with a second shop receipt of 1 February
+    // that waits: the fetch, the answer, then the fetch that reads again.
+    let folder = tempfile::tempdir().expect("a folder");
+    let (endpoints, seen_again) = google(|request| {
+        let t = &request.target;
+        if t.starts_with("/token") {
+            return (200, r#"{"access_token":"access-1"}"#.to_owned());
+        }
+        if t.starts_with("/gmail/v1/users/me/messages?") {
+            let after = after_of(t).unwrap_or(0);
+            let ids: Vec<String> = [("grocery", GROCERY_AT), ("square", SQUARE_AT)]
+                .iter()
+                .filter(|(_, at)| *at > after)
+                .map(|(id, _)| format!(r#"{{"id":"{id}"}}"#))
+                .collect();
+            return (200, format!(r#"{{"messages":[{}]}}"#, ids.join(",")));
+        }
+        let mail = if t.contains("/messages/square?") {
+            square_mail("old-1", "Sun, 1 Feb 2026 09:06:00 -0500", "Feb 1")
+        } else {
+            grocery_mail().replace('\n', "\r\n")
+        };
+        (
+            200,
+            format!(r#"{{"raw":"{}"}}"#, URL_SAFE_NO_PAD.encode(mail)),
+        )
+    });
+    let app = app_with(folder.path(), endpoints).await;
+    app.gmail_save_client(CLIENT_ID, CLIENT_SECRET, true)
+        .expect("the client");
+    write_sign_in(folder.path());
+    // Before a first fetch, the fetch that reads again is a plain fetch.
+    let first = app.gmail_fetch_again().await.expect("the first fetch");
+    assert_eq!((first.read, first.waiting_for_a_shop), (2, 1));
+    app.choose_shop("Example Bakery", true)
+        .await
+        .expect("the answer");
+    let again = app.gmail_fetch_again().await.expect("the fetch again");
+    assert_eq!(
+        (
+            again.read,
+            again.already_known,
+            again.restaurant_orders,
+            again.waiting_for_a_shop
+        ),
+        (2, 2, 1, 0)
+    );
+    assert_eq!(app.eaten(5, true).await.expect("the screen").all_dishes, 1);
+
+    // What the program asked Gmail for: the first run has a bound from its second fetch on,
+    // the second run has none in its two fetches.
+    let lists = |seen: &Arc<Mutex<Vec<Seen>>>| -> Vec<Option<i64>> {
+        seen.lock()
+            .expect("seen")
+            .iter()
+            .filter(|call| call.target.starts_with("/gmail/v1/users/me/messages?"))
+            .map(|call| after_of(&call.target))
+            .collect()
+    };
+    let week = 7 * 24 * 3600;
+    assert_eq!(
+        lists(&seen),
+        vec![None, Some(GROCERY_AT - week), Some(GROCERY_AT - week)]
+    );
+    assert_eq!(lists(&seen_again), vec![None, None]);
+}
+
+#[tokio::test]
+async fn a_fetch_says_when_it_read_as_many_messages_as_one_fetch_reads() {
+    // The mailbox has `count` mails of another sender. One fetch reads 500 at most.
+    async fn fetch_of(count: usize) -> qrtrmastr::adapters::app::ImportView {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (endpoints, _seen) = google(move |request| {
+            let t = &request.target;
+            if t.starts_with("/token") {
+                return (200, r#"{"access_token":"access-1"}"#.to_owned());
+            }
+            if t.starts_with("/gmail/v1/users/me/messages?") {
+                let ids: Vec<String> = (0..count).map(|n| format!(r#"{{"id":"m{n}"}}"#)).collect();
+                return (200, format!(r#"{{"messages":[{}]}}"#, ids.join(",")));
+            }
+            let mail = format!(
+                "From: Someone <someone@example.org>\r\nSubject: hello\r\n\
+                 Message-ID: <{}@mail.example>\r\n\r\nhi\r\n",
+                t.replace(['/', '?', '='], "-")
+            );
+            (
+                200,
+                format!(r#"{{"raw":"{}"}}"#, URL_SAFE_NO_PAD.encode(mail)),
+            )
+        });
+        let app = app_with(folder.path(), endpoints).await;
+        app.gmail_save_client(CLIENT_ID, CLIENT_SECRET, true)
+            .expect("the client");
+        write_sign_in(folder.path());
+        app.gmail_fetch().await.expect("the fetch")
+    }
+    // Below the limit, at it, and with more mail than it.
+    let below = fetch_of(499).await;
+    assert_eq!((below.read, below.limit_reached), (499, false));
+    let at = fetch_of(500).await;
+    assert_eq!((at.read, at.limit_reached), (500, true));
+    let above = fetch_of(503).await;
+    assert_eq!((above.read, above.limit_reached), (500, true));
+}
+
+#[tokio::test]
+async fn a_sign_in_file_with_an_empty_token_is_no_sign_in() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (endpoints, seen) = google_with_one_receipt();
+    let app = app_with(folder.path(), endpoints).await;
+    app.gmail_save_client(CLIENT_ID, CLIENT_SECRET, true)
+        .expect("the client");
+    std::fs::write(
+        folder.path().join("gmail-token.json"),
+        r#"{"refresh_token":""}"#,
+    )
+    .expect("a file");
+    assert!(!app.gmail().expect("the view").signed_in);
+    let error = app.gmail_fetch().await.expect_err("no sign-in");
+    assert!(matches!(error, AppError::NoSignIn), "{error:?}");
+    // The client secret went to no host.
+    assert!(seen.lock().expect("seen").is_empty());
+    // A positive control: with a token the same calls sign in and fetch.
+    write_sign_in(folder.path());
+    assert!(app.gmail().expect("the view").signed_in);
+    assert_eq!(app.gmail_fetch().await.expect("the fetch").new_messages, 1);
+}
+
+#[tokio::test]
+async fn a_fetch_that_fails_does_not_move_the_moment_to_read_again_from() {
+    const SQUARE_AT: i64 = 1_769_954_760; // 2026-02-01T14:06:00Z
+    const GROCERY_AT: i64 = 1_772_536_500; // 2026-03-03T11:15:00Z
+    let folder = tempfile::tempdir().expect("a folder");
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let is_down = Arc::clone(&down);
+    let (endpoints, seen) = google(move |request| {
+        let t = &request.target;
+        if is_down.load(std::sync::atomic::Ordering::SeqCst) {
+            return (503, r#"{"error":"unavailable"}"#.to_owned());
+        }
+        if t.starts_with("/token") {
+            return (200, r#"{"access_token":"access-1"}"#.to_owned());
+        }
+        if t.starts_with("/gmail/v1/users/me/messages?") {
+            let after = after_of(t).unwrap_or(0);
+            let ids: Vec<String> = [("grocery", GROCERY_AT), ("square", SQUARE_AT)]
+                .iter()
+                .filter(|(_, at)| *at > after)
+                .map(|(id, _)| format!(r#"{{"id":"{id}"}}"#))
+                .collect();
+            return (200, format!(r#"{{"messages":[{}]}}"#, ids.join(",")));
+        }
+        let mail = if t.contains("/messages/square?") {
+            square_mail("old-1", "Sun, 1 Feb 2026 09:06:00 -0500", "Feb 1")
+        } else {
+            grocery_mail().replace('\n', "\r\n")
+        };
+        (
+            200,
+            format!(r#"{{"raw":"{}"}}"#, URL_SAFE_NO_PAD.encode(mail)),
+        )
+    });
+    let app = app_with(folder.path(), endpoints).await;
+    app.gmail_save_client(CLIENT_ID, CLIENT_SECRET, true)
+        .expect("the client");
+    write_sign_in(folder.path());
+
+    let first = app.gmail_fetch().await.expect("the fetch");
+    assert_eq!((first.read, first.waiting_for_a_shop), (2, 1));
+    // Google is down for one fetch. That fetch would have started a week before the
+    // grocery receipt.
+    down.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(app.gmail_fetch().await.is_err());
+    down.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    app.choose_shop("Example Bakery", true)
+        .await
+        .expect("the answer");
+    // The fetch again starts where the first fetch started, and reads the shop.
+    let again = app.gmail_fetch_again().await.expect("the fetch again");
+    assert_eq!((again.read, again.restaurant_orders), (2, 1));
+    let lists: Vec<Option<i64>> = seen
+        .lock()
+        .expect("seen")
+        .iter()
+        .filter(|call| call.target.starts_with("/gmail/v1/users/me/messages?"))
+        .map(|call| after_of(&call.target))
+        .collect();
+    assert_eq!(lists, vec![None, None]);
 }

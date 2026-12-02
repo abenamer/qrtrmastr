@@ -2,6 +2,7 @@
 
 ## 0.1.0 — unreleased
 
+- The desktop window can fetch new receipts from Gmail ([ADR 0034](docs/decisions/0034-the-window-fetches-from-gmail-for-a-person-with-an-oauth-client.md)). **This is for experienced developers only**: you need an OAuth client of your own project in Google Cloud, and you use the option at your own risk. The screen "Get your receipts" has the part "Advanced: fetch from Gmail", with a warning, what the risk is, a box to mark, and a form for the client ID and the client secret. The two are kept in a plain file that is not encrypted. This version cannot sign in: it uses the file `gmail-token.json` that `qm gmail login` made, which you copy into the data folder of the window. With a client and a sign-in, the window fetches when it opens and when you press "Fetch new receipts". A person who gives no client has a window that opens no connection, as before.
 - Dependencies: 13 packages move to newer versions, among them `mail-parser` 1.0.2, `zip` 9.9.0, `jiff` 1.0.3 and `clap` 4.6.10. The commands and the stored data are as they were.
 - Development: the documentation checker uses PyYAML 6.0.4. Run `pip install -r requirements-docs.txt` again. Nothing changes in `qm`.
 - Process: the workflows use `taiki-e/install-action` 2.90.11 and `EmbarkStudios/cargo-deny-action` 2.1.5, which runs cargo-deny 0.22.2. Nothing changes in `qm`.

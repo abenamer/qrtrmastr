@@ -3,16 +3,24 @@
 //! back a view. A view is a wire type: the JSON that a screen reads, under the names and in
 //! the order of its fields. The shell package adds no rule and no statement of its own, so
 //! each behaviour of the window is tested here, without a window.
+//!
+//! The fetch from Gmail (ADR 0034) is the one thing of the window that opens a connection
+//! and holds a secret. The page gives the client secret one time and never gets it back,
+//! and no method takes a host or a path from the page.
 
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
+use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use thiserror::Error;
 
 use crate::adapters::config::ImportConfig;
 use crate::adapters::mail::PlatformMail;
+use crate::adapters::mail::gmail::{
+    self, ClientFile, Credentials, Endpoints, GmailApi, GmailError, TokenFile,
+};
 use crate::adapters::mail::takeout::TakeoutExport;
 use crate::adapters::receipts::registry::Registry;
 use crate::adapters::receipts::seamless::MealParsers;
@@ -23,7 +31,7 @@ use crate::application::import::{ImportError, ImportMail};
 use crate::application::meals::ParseMeals;
 use crate::application::migrate::Migrate;
 use crate::application::parse::ParsePending;
-use crate::application::ports::{MailSource, MailStream, ShopChoices, StoreError};
+use crate::application::ports::{MailSource, MailStream, RawMessageStore, ShopChoices, StoreError};
 use crate::domain::eaten::{Eaten, OptionCount};
 use crate::domain::meal::MealName;
 use crate::domain::recipe::RecipeBook;
@@ -45,13 +53,41 @@ pub enum AppError {
     /// The export could not be read: no file, no mail in it, or a broken archive.
     #[error(transparent)]
     Import(#[from] ImportError),
-    /// An import runs already. One import runs at a time.
-    #[error("an import runs already; wait until it ends")]
+    /// An import or a fetch runs already. One runs at a time.
+    #[error("an import or a fetch runs already; wait until it ends")]
     Busy,
     /// A text is no name of a shop: it is empty or too long.
     #[error("that is no name of a shop")]
     NoShopName,
+    /// The person did not mark the box that says that they use the fetch from Gmail at
+    /// their own risk. The program takes no OAuth client without it.
+    #[error("mark the box first: you use the fetch from Gmail at your own risk")]
+    NotUnderstood,
+    /// No OAuth client is stored, or the stored one does not say that the person uses the
+    /// option at their own risk.
+    #[error("no OAuth client is stored; give the client ID and the client secret first")]
+    NoClient,
+    /// No sign-in to Google is in the data folder of the program.
+    #[error("no sign-in to Google is stored in the data folder of the program")]
+    NoSignIn,
+    /// The OAuth client has not the form of one, a file of the option cannot be used, or
+    /// Google did not answer a call as the program needs. The text holds no secret.
+    #[error(transparent)]
+    Gmail(#[from] GmailError),
 }
+
+/// The warning of the fetch from Gmail, in the words of the maintainer (ADR 0034). The page
+/// shows it before anything else of the option; a test fails when the page does not hold it
+/// word for word.
+pub const GMAIL_WARNING: &str = "DO NOT USE THIS OPTION IF YOU HAVE NEVER USED GOOGLE CLOUD TO ACCESS YOUR GMAIL BEFORE. THIS IS FOR EXPERIENCED DEVELOPERS ONLY.";
+
+/// The statement of the risk of the fetch from Gmail (ADR 0034). The page shows it below the
+/// warning; a test fails when the page does not hold it word for word. When a change makes
+/// the program store or send more, the same change corrects this text.
+pub const GMAIL_RISK: &str = "This gives the program permission to read your Gmail. You make and control that permission in your own Google account. The program asks Gmail for the mail of the senders of receipts and stores only the items that it finds, but the permission is for all your mail. The client secret and the sign-in are kept in plain files on this computer. They are not encrypted. Each program that you run can read them, and so can each person who can open your files or a copy of them, such as a backup. A person or a program that has these files can read all your Gmail, until you end the permission in your Google account. No person reviews this setup for you or helps you with it. You use it at your own risk. If you are not sure, use the export.";
+
+/// The most messages that one fetch reads, as `qm fetch` without `--max`.
+const FETCH_MAX: usize = 500;
 
 /// What the window works on: the database file and the recipes of the program.
 pub struct App {
@@ -60,8 +96,32 @@ pub struct App {
     /// How many messages the import that runs has read. The window asks for it while it
     /// waits.
     read: Arc<AtomicUsize>,
-    /// Whether an import runs.
+    /// Whether an import or a fetch runs.
     importing: AtomicBool,
+    /// The data folder: the folder of the database file. The files of the fetch from Gmail
+    /// are in it.
+    folder: PathBuf,
+    /// From which moment the last fetch of this run of the program asked Gmail for mail:
+    /// `None` before the first fetch, `Some(None)` for a fetch of all the mail. A fetch
+    /// after an answer about a shop reads from the same moment (see [`App::gmail_fetch_again`]).
+    fetched_from: Mutex<Option<Option<jiff::Timestamp>>>,
+    /// The addresses of Google. No method changes them for the page.
+    google: Endpoints,
+    /// Whether a call to Google must be HTTPS. False in a test only.
+    https_only: bool,
+}
+
+/// What the screen knows of the fetch from Gmail. It never holds the client secret or the
+/// sign-in.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct GmailView {
+    /// Whether an OAuth client is stored that the person gave at their own risk.
+    pub client_stored: bool,
+    /// The client ID of the stored client. It is no secret: it is a part of the address
+    /// that a person opens to sign in.
+    pub client_id: Option<String>,
+    /// Whether a sign-in to Google is in the data folder.
+    pub signed_in: bool,
 }
 
 /// What an import did, for the screen "Get your receipts".
@@ -84,6 +144,10 @@ pub struct ImportView {
     /// How many receipts of Square are of a shop that waits for the answer whether it
     /// sells food.
     pub waiting_for_a_shop: usize,
+    /// Whether a fetch read as many messages as one fetch reads at most. Gmail gives the
+    /// newest mail first, so older mail of the senders was then possibly not read, and a
+    /// later fetch does not go back to it. Always false for an import of an export.
+    pub limit_reached: bool,
 }
 
 /// The shops of Square, for the question which of them sell food.
@@ -208,7 +272,31 @@ impl App {
             book: recipes::built_in()?,
             read: Arc::new(AtomicUsize::new(0)),
             importing: AtomicBool::new(false),
+            folder: database
+                .parent()
+                .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
+            fetched_from: Mutex::new(None),
+            google: Endpoints::default(),
+            https_only: true,
         })
+    }
+
+    /// For a test: the same program with a local server in the place of Google, over plain
+    /// HTTP. The shell does not call it, so the window talks to the hosts of Google only.
+    #[must_use]
+    pub fn with_google_at(mut self, endpoints: Endpoints) -> Self {
+        self.google = endpoints;
+        self.https_only = false;
+        self
+    }
+
+    /// Says that an import or a fetch runs now, until the value that it gives is dropped.
+    fn begin(&self) -> Result<Importing<'_>, AppError> {
+        if self.importing.swap(true, Ordering::AcqRel) {
+            return Err(AppError::Busy);
+        }
+        self.read.store(0, Ordering::Relaxed);
+        Ok(Importing(&self.importing))
     }
 
     /// Reads the mail of a Google Takeout export at `path`, a mailbox file, an archive or a
@@ -224,13 +312,15 @@ impl App {
     ///   error stay stored.
     /// - [`AppError::Store`] when the store fails.
     pub async fn import_takeout(&self, path: &Path) -> Result<ImportView, AppError> {
-        if self.importing.swap(true, Ordering::AcqRel) {
-            return Err(AppError::Busy);
-        }
-        let _importing = Importing(&self.importing);
-        self.read.store(0, Ordering::Relaxed);
+        let _importing = self.begin()?;
+        self.import_from(TakeoutExport::new(path)).await
+    }
+
+    /// Stores the new mail of a source and reads the receipts in it: what an import and a
+    /// fetch share. The caller holds the value of [`App::begin`].
+    async fn import_from(&self, source: impl MailSource) -> Result<ImportView, AppError> {
         let source = Counted {
-            inner: TakeoutExport::new(path),
+            inner: source,
             read: Arc::clone(&self.read),
         };
         let reader = PlatformMail::new(ImportConfig::default().sender_platforms());
@@ -259,6 +349,7 @@ impl App {
             restaurant_orders: 0,
             restaurant_unread: 0,
             waiting_for_a_shop: 0,
+            limit_reached: false,
         };
         let meals = ParseMeals::new(self.store.clone(), MealParsers);
         for platform in [
@@ -283,7 +374,157 @@ impl App {
         Ok(view)
     }
 
-    /// How many messages the import that runs has read so far, or the last import read.
+    /// The sign-in of the data folder; `None` when no file is there or the file holds an
+    /// empty token, which is no sign-in.
+    fn sign_in(&self) -> Result<Option<SecretString>, AppError> {
+        match TokenFile::in_dir(&self.folder).load() {
+            Ok(refresh) if refresh.expose_secret().is_empty() => Ok(None),
+            Ok(refresh) => Ok(Some(refresh)),
+            Err(GmailError::NoToken(_)) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// What the screen shows of the fetch from Gmail: whether an OAuth client and a sign-in
+    /// are stored. It opens no connection.
+    ///
+    /// # Errors
+    ///
+    /// [`AppError::Gmail`] when the file of the OAuth client or of the sign-in is there and
+    /// cannot be used.
+    pub fn gmail(&self) -> Result<GmailView, AppError> {
+        let client = ClientFile::in_dir(&self.folder).load()?;
+        let signed_in = self.sign_in()?.is_some();
+        Ok(GmailView {
+            client_stored: client.is_some(),
+            client_id: client.map(|client| client.client_id),
+            signed_in,
+        })
+    }
+
+    /// Stores the OAuth client that a person gave in the form, and gives the view again.
+    /// `understood` is the box of the form: the program, and not only the page, refuses a
+    /// client until the person marked it. The client secret is stored and never given back.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NotUnderstood`] when `understood` is false. Nothing is stored.
+    /// - [`AppError::Gmail`] when one of the two texts has not the form of an OAuth client
+    ///   of Google, and nothing is stored; or when the file cannot be written.
+    pub fn gmail_save_client(
+        &self,
+        client_id: &str,
+        client_secret: &str,
+        understood: bool,
+    ) -> Result<GmailView, AppError> {
+        if !understood {
+            return Err(AppError::NotUnderstood);
+        }
+        let client = Credentials::parse(client_id, client_secret)?;
+        ClientFile::in_dir(&self.folder).save(&client)?;
+        self.gmail()
+    }
+
+    /// Reads the new receipts from Gmail: what `qm fetch` does, with the senders that the
+    /// program knows, for the mail received since a week before the newest stored message,
+    /// at most 500 messages. It asks Google for nothing before an OAuth client that the
+    /// person gave at their own risk and a sign-in are both found.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NoClient`] when no such OAuth client is stored.
+    /// - [`AppError::NoSignIn`] when no sign-in is in the data folder.
+    /// - [`AppError::Busy`] when an import or a fetch runs already.
+    /// - [`AppError::Gmail`] when a file of the option cannot be used, the sign-in is no
+    ///   longer valid, or Google does not answer the token refresh as needed.
+    /// - [`AppError::Import`] when Gmail cannot be read. The messages read before the error
+    ///   stay stored.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn gmail_fetch(&self) -> Result<ImportView, AppError> {
+        self.fetch(false).await
+    }
+
+    /// Reads from Gmail again, from the moment from which the last fetch of this run of the
+    /// program read: for the receipts of a shop that got the answer "food" after that
+    /// fetch. A plain fetch would start a week before the newest stored message, which the
+    /// last fetch moved, and would not get to them. Before a first fetch it is a plain
+    /// fetch.
+    ///
+    /// # Errors
+    ///
+    /// As [`App::gmail_fetch`].
+    pub async fn gmail_fetch_again(&self) -> Result<ImportView, AppError> {
+        self.fetch(true).await
+    }
+
+    async fn fetch(&self, again: bool) -> Result<ImportView, AppError> {
+        let client = ClientFile::in_dir(&self.folder)
+            .load()?
+            .ok_or(AppError::NoClient)?;
+        let refresh = self.sign_in()?.ok_or(AppError::NoSignIn)?;
+        let _importing = self.begin()?;
+        let last = *self
+            .fetched_from
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let after = match last {
+            Some(after) if again => after,
+            // A week of overlap costs a few known messages and covers a late delivery.
+            // The time of a message is the Date header that its sender wrote: one in the
+            // future must not move the search past today.
+            Some(_) | None => self
+                .store
+                .newest_received_at()
+                .await?
+                .map(|newest| {
+                    newest
+                        .min(jiff::Timestamp::now())
+                        .saturating_sub(jiff::SignedDuration::from_hours(7 * 24))
+                })
+                .transpose()
+                .map_err(|_| GmailError::Answer {
+                    what: "the message list",
+                    reason: "the day of the newest stored message is out of range",
+                })?,
+        };
+        let senders: Vec<String> = ImportConfig::default()
+            .sender_platforms()
+            .into_iter()
+            .map(|(sender, _)| sender)
+            .collect();
+        let agent = gmail::agent(self.https_only);
+        // The HTTP client blocks; keep it off the executor (REAS-RUST-007).
+        let access = {
+            let (agent, google) = (agent.clone(), self.google.clone());
+            tokio::task::spawn_blocking(move || {
+                gmail::access_token(&agent, &google, &client, &refresh)
+            })
+            .await
+            .map_err(|_| GmailError::Transport {
+                what: "the token refresh",
+                reason: "the call was stopped",
+            })??
+        };
+        let source = GmailApi::new(
+            agent,
+            &self.google,
+            access,
+            gmail::search_query(&senders, after),
+            FETCH_MAX,
+        );
+        let mut view = self.import_from(source).await?;
+        view.limit_reached = view.read >= FETCH_MAX;
+        // Only a fetch that read is one to read again from: a fetch that failed moves
+        // nothing.
+        *self
+            .fetched_from
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(after);
+        Ok(view)
+    }
+
+    /// How many messages the import or the fetch that runs has read so far, or the last
+    /// one read.
     pub fn import_progress(&self) -> usize {
         self.read.load(Ordering::Relaxed)
     }
@@ -337,5 +578,32 @@ impl App {
                 .map(|dish| DishView::of(dish, &self.book))
                 .collect(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_window_talks_to_the_hosts_of_google_over_https_unless_a_test_says_another() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let app = App::open(&folder.path().join("qm.sqlite"))
+            .await
+            .expect("open");
+        assert!(app.https_only);
+        assert_eq!(app.google, Endpoints::default());
+        assert_eq!(app.google.token, "https://oauth2.googleapis.com/token");
+        assert_eq!(app.google.api, "https://gmail.googleapis.com");
+        assert_eq!(app.folder, folder.path());
+
+        let local = Endpoints {
+            authorize: "http://127.0.0.1:1/authorize".to_owned(),
+            token: "http://127.0.0.1:1/token".to_owned(),
+            api: "http://127.0.0.1:1".to_owned(),
+        };
+        let app = app.with_google_at(local.clone());
+        assert!(!app.https_only);
+        assert_eq!(app.google, local);
     }
 }

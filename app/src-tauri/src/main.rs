@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use qrtrmastr::adapters::app::{App, EatenView, ImportView, ShopsView};
+use qrtrmastr::adapters::app::{App, EatenView, GmailView, ImportView, ShopsView};
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
 
@@ -122,6 +122,49 @@ async fn choose_shop(
         .map_err(|error| error.to_string())
 }
 
+/// What the screen shows of the fetch from Gmail (ADR 0034): whether an OAuth client and a
+/// sign-in are stored. Never the client secret or the sign-in.
+#[tauri::command]
+fn gmail(opened: tauri::State<'_, Opened>) -> Result<GmailView, String> {
+    opened.app()?.gmail().map_err(|error| error.to_string())
+}
+
+/// Stores the OAuth client of the form. The program refuses it when the box is not marked.
+/// The client secret comes from the page one time and does not go back to it.
+#[tauri::command]
+fn gmail_save_client(
+    opened: tauri::State<'_, Opened>,
+    client_id: String,
+    client_secret: String,
+    understood: bool,
+) -> Result<GmailView, String> {
+    opened
+        .app()?
+        .gmail_save_client(&client_id, &client_secret, understood)
+        .map_err(|error| error.to_string())
+}
+
+/// Reads the new receipts from Gmail. The page gives no host, no address and no path.
+#[tauri::command]
+async fn gmail_fetch(opened: tauri::State<'_, Opened>) -> Result<ImportView, String> {
+    opened
+        .app()?
+        .gmail_fetch()
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Reads from Gmail again from where the last fetch read, for the receipts of a shop that
+/// got the answer "food" after it. The program keeps that moment; the page gives nothing.
+#[tauri::command]
+async fn gmail_fetch_again(opened: tauri::State<'_, Opened>) -> Result<ImportView, String> {
+    opened
+        .app()?
+        .gmail_fetch_again()
+        .await
+        .map_err(|error| error.to_string())
+}
+
 fn main() {
     let run = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -141,7 +184,11 @@ fn main() {
             import_takeout,
             import_progress,
             shops,
-            choose_shop
+            choose_shop,
+            gmail,
+            gmail_save_client,
+            gmail_fetch,
+            gmail_fetch_again
         ])
         .run(tauri::generate_context!());
     if let Err(error) = run {
