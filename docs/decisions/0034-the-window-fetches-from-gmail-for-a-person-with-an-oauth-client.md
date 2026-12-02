@@ -53,7 +53,7 @@ The screen:
 * The first text of the part is the warning of the maintainer, word for word and in capital letters: "DO NOT USE THIS OPTION IF YOU HAVE NEVER USED GOOGLE CLOUD TO ACCESS YOUR GMAIL BEFORE. THIS IS FOR EXPERIENCED DEVELOPERS ONLY."
 * Below it is the statement of the risk: "This gives the program permission to read your Gmail. You make and control that permission in your own Google account. The program asks Gmail for the mail of the senders of receipts and stores only the items that it finds, but the permission is for all your mail. The client secret and the sign-in are kept in plain files on this computer. They are not encrypted. Each program that you run can read them, and so can each person who can open your files or a copy of them, such as a backup. A person or a program that has these files can read all your Gmail, until you end the permission in your Google account. No person reviews this setup for you or helps you with it. You use it at your own risk. If you are not sure, use the export."
 * The form does nothing until the person marks a box: "I understand, and I use this at my own risk."
-* The program, and not only the page, shall refuse an OAuth client, a sign-in and a fetch until the person marked the box.
+* The program, and not only the page, shall refuse an OAuth client, a sign-in and a fetch until the person marked the box. The program stores the mark with the OAuth client, in the same file. A fetch uses a stored client only when the file has the mark: a file that a person wrote by hand without it is not used.
 * The system shall keep the warning and the statement on the screen each time the part is open, also after the person gave an OAuth client.
 * A test shall fail when the page does not hold the warning word for word.
 
@@ -62,7 +62,7 @@ The OAuth client:
 * The person makes it: a project of their own in Google Cloud, a client of the type "Desktop app". The installer holds no client ID, no client secret and no sign-in of any person.
 * The form has a field for the client ID and a field for the client secret. The field of the secret hides what is typed.
 * The page gives the two values to the program one time. The system shall not give the client secret back to the page. After that the page knows three things: that an OAuth client is stored, the client ID, and whether a sign-in is stored.
-* The system shall refuse a value that has not the form of a client ID or of a client secret of Google, and shall store nothing of it.
+* The system shall refuse a value that has not the form of a client ID or of a client secret of Google, and shall store nothing of it. The form: a client ID is letters, digits, `-` and `_`, at most 120, before `.apps.googleusercontent.com`; a client secret is 16 to 128 letters, digits, `-` and `_`. Google documents no form; the rule keeps out a text that is plainly another thing. A password of such characters only passes it.
 * The program keeps the two values in a file of the data folder of the window, beside the database. On macOS only the person can read the file (mode 0600). On Windows the file has the permissions of the folder of the person.
 * One button removes the OAuth client and the sign-in from the computer. The screen then says that the permission is still in the Google account and where the person ends it.
 
@@ -78,6 +78,8 @@ The fetch:
 * A button "Fetch new receipts" runs the fetch of `qm fetch`: the mail of the senders that the program knows, received since a week before the newest stored message. The count of messages on the screen is the count of the import.
 * The window runs a fetch when it opens, when an OAuth client and a sign-in are stored. With no sign-in the window opens no connection by itself. A fetch that fails says why on the screen and stops nothing else.
 * One import or one fetch runs at a time.
+* A fetch reads 500 messages at most, as `qm fetch` does. Gmail gives the newest mail first. When a fetch read 500, the screen shall say that older mail was possibly not read and that an export is the way to it: a later fetch starts a week before the newest stored message and does not go back.
+* When a shop of Square got the answer "food" after a fetch, the window reads from Gmail again from the moment from which that fetch read, and not from a week before the newest stored message, which the fetch moved. The program keeps the moment while it runs; the page does not give it.
 * The program stores of a mail what an import stores: the items of a receipt, and no subject and no body ([ADR 0021](/decisions/0021-store-the-extracted-items-and-not-the-mail.md)).
 * The window does not fetch while it is closed. A person who wants that makes a task of the operating system that runs `qm fetch`.
 
@@ -123,6 +125,8 @@ Each commit of this option has the review of the commit protocol ([ADR 0002](/de
 * The client secret goes through the page one time. The page is the part of the window with the least protection. The maintainer chose the form over a file for the ease of it.
 * The client secret and the sign-in are in plain files, and the screen tells the person so, with what a person who has the files can do (a decision of the maintainer on 2026-12-02). A store of secrets of the operating system is not used. It needs a dependency for each system, and the developer cannot run it (ADR 0033).
 * A person copies an address two times for a sign-in. It is slow, and it needs no permission to open a browser and no port.
+* The box guards against a fault of the page, not against a script that runs in the page: the page tells the program that the box is marked. Such a script could give the program another OAuth client or start a fetch. It could not read the client secret or the sign-in, and could name no host and no file.
+* The moment of the last fetch is kept while the program runs. When the window is closed between a fetch and the answer about a shop, a receipt of that shop that is older than a week before the newest stored message is read from an export only.
 * The developer cannot run the window. The screen is checked in a headless browser with a stand-in; the behaviour is tested in the library; the shell is compiled in the workflow.
 * The maintainer has an OAuth client and a sign-in in WSL. He gives the same client in the form and signs in again in the window, or copies `gmail-token.json` into the data folder of the window.
 * Google reviews no OAuth client here: each person is the developer and the one user of their own client. The rules of Google for a client that is given to other people do not apply. This was not checked again with the pages of Google on 2026-12-02.
@@ -135,6 +139,12 @@ Two pull requests, before step 3 of ADR 0033:
 2. The sign-in in the window, the button that removes all, and the guide.
 
 A step is done when the installer of its pull request does the thing with the mailbox of the maintainer.
+
+## Runs
+
+* Step 1, on 2026-12-02. `tests/app.rs`, 10 more tests, 17 in all, with a local server in the place of Google: the view of what is stored, as JSON, never holds the secret; no client without the box and none of another form, and the refusal quotes nothing of what was given; no request to Google without a client with the mark and a sign-in, also for a client file without the mark, an empty sign-in and a broken file; a fetch stores a receipt and a second fetch knows it, and the client secret goes to the token endpoint only; a sign-in that Google ended and a Google that fails are errors without a secret; a fetch and an import do not run at one time; after an answer about a shop the fetch reads again from the same moment; a fetch of 499, 500 and 503 messages says at 500 that the limit was reached; the page and this record hold the warning and the statement word for word. In the Gmail adapter, 5 more tests: the form of a client at, below and above each limit, and the client file.
+* The screen in a headless browser with a stand-in for the program, read by a session: with nothing stored, with a client and a sign-in, and with a client and no sign-in. 17 checks, among them: the form waits for the box; the secret is out of its field after a refusal and after a success; a client ID of markup is shown as text and runs nothing; one fetch at the start only with a client and a sign-in.
+* Not run: the window itself, on Windows or macOS. The shell is compiled in the workflow of the pull request. A call to Google from the window was made by no person yet; the step is done when the maintainer fetches with his mailbox.
 
 ## Alternatives
 

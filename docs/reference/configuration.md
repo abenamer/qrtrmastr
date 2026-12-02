@@ -4,7 +4,7 @@ title: Configuration
 description: Every environment variable the application reads, with its default.
 tags: [configuration, reference]
 generated: { by: "process:claude-code", at: "2026-11-13T18:00:00Z" }
-updated: 2026-11-30
+updated: 2026-12-02
 sources:
   - id: config
     resource: ../../src/adapters/config.rs
@@ -27,6 +27,16 @@ sources:
 | `RUST_LOG` | no | `info` | Log filter, in `tracing` syntax, for example `info,sqlx=warn`. |
 
 The Compose file reads `QM_DATA_DIR` (default `~/qm-data`) and `QM_CONFIG_DIR` (default `~/.config/qrtrmastr`) to mount your exports and your configuration into the `qm` container as `/data` and `/config`, both read-only, and `QM_STATE_DIR` (default `~/.local/state/qrtrmastr`) to mount the folder of the database file as `/state`; see [Develop and run](/runbooks/develop.md). Inside the container `QM_DATABASE`, `QM_STATE` and `QM_CONFIG` are set by the Compose file.
+
+## The files of the desktop window
+
+The desktop window reads no variable and no configuration file. It keeps its files in the data folder that the operating system gives the program ([ADR 0033](/decisions/0033-the-desktop-window-is-a-thin-tauri-shell.md)).
+
+| File | Made by | What it holds |
+| --- | --- | --- |
+| `qm.sqlite` | the window, at its first start | The database. |
+| `gmail-client.json` | the form "Advanced: fetch from Gmail" ([ADR 0034](/decisions/0034-the-window-fetches-from-gmail-for-a-person-with-an-oauth-client.md)) | The client ID and the client secret of the OAuth client of the person, and the mark that the person uses the option at their own risk. Plain text, not encrypted. Mode 0600 on macOS; on Windows the permissions of the folder. A file without the mark is not used. |
+| `gmail-token.json` | `qm gmail login`; a person copies it into the folder until the window can sign in | The refresh token of the sign-in to Google. Plain text, not encrypted. With the client secret it gives read access to each mail of the mailbox. |
 
 ## The configuration file
 

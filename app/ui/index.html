@@ -49,6 +49,26 @@
         <span class="status">You answered for each shop.</span>
         <button type="button" class="btn" id="shops-read">Read the receipts of the food shops</button>
       </div>
+      <details class="advanced" id="gmail">
+        <summary>Advanced: fetch from Gmail</summary>
+        <p class="warning" id="gmail-warning">DO NOT USE THIS OPTION IF YOU HAVE NEVER USED GOOGLE CLOUD TO ACCESS YOUR GMAIL BEFORE. THIS IS FOR EXPERIENCED DEVELOPERS ONLY.</p>
+        <p class="risk" id="gmail-risk">This gives the program permission to read your Gmail. You make and control that permission in your own Google account. The program asks Gmail for the mail of the senders of receipts and stores only the items that it finds, but the permission is for all your mail. The client secret and the sign-in are kept in plain files on this computer. They are not encrypted. Each program that you run can read them, and so can each person who can open your files or a copy of them, such as a backup. A person or a program that has these files can read all your Gmail, until you end the permission in your Google account. No person reviews this setup for you or helps you with it. You use it at your own risk. If you are not sure, use the export.</p>
+        <p class="sub">You need an OAuth client of the type "Desktop app", of your own project in Google Cloud: its client ID and its client secret.</p>
+        <label class="check"><input type="checkbox" id="gmail-understood"> I understand, and I use this at my own risk.</label>
+        <div class="fields">
+          <label for="gmail-client-id">Client ID</label>
+          <input type="text" id="gmail-client-id" autocomplete="off" spellcheck="false" disabled>
+          <label for="gmail-client-secret">Client secret</label>
+          <input type="password" id="gmail-client-secret" autocomplete="new-password" spellcheck="false" disabled>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn quiet" id="gmail-save" disabled>Store the OAuth client</button>
+        </div>
+        <p class="status" id="gmail-state" role="status"></p>
+        <div class="actions">
+          <button type="button" class="btn" id="gmail-fetch" disabled>Fetch new receipts</button>
+        </div>
+      </details>
     </section>
   </main>
 </div>
