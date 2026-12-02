@@ -9,13 +9,43 @@
 <body>
 <div class="app">
   <nav id="nav" aria-label="Screens">
-    <button type="button" class="on" data-screen="eaten"><span class="ico" aria-hidden="true">&#9776;</span>What we eat</button>
+    <button type="button" class="on" data-screen="order"><span class="ico" aria-hidden="true">&#10003;</span>Next order</button>
+    <button type="button" data-screen="eaten"><span class="ico" aria-hidden="true">&#9776;</span>What we eat</button>
     <button type="button" data-screen="import"><span class="ico" aria-hidden="true">&#8681;</span>Get your receipts</button>
     <div class="foot" id="foot"></div>
   </nav>
   <main>
     <p class="problem" id="problem" hidden></p>
-    <section id="eaten" class="on" aria-labelledby="eaten-title">
+    <section id="order" class="on" aria-labelledby="order-title">
+      <h1 id="order-title">Next order</h1>
+      <p class="sub" id="order-sub">Reading your orders.</p>
+      <div id="order-lists" hidden>
+        <h2>Essentials</h2>
+        <div class="card due" id="order-essentials"></div>
+        <h2>Extras</h2>
+        <div class="card due" id="order-extras"></div>
+        <h2>Remember this?</h2>
+        <div class="card due" id="order-remember"></div>
+        <h2>Your additions</h2>
+        <div class="card due" id="order-additions"></div>
+        <div class="fields add">
+          <label for="order-item">Add an item</label>
+          <input type="text" id="order-item" autocomplete="off" maxlength="200">
+          <label for="order-reason">Why</label>
+          <select id="order-reason"></select>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn quiet" id="order-add">Add to the next order</button>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn" id="order-copy">Copy ticked items</button>
+          <span class="status" id="order-copied" role="status"></span>
+        </div>
+        <textarea id="order-text" class="copytext" rows="8" readonly hidden aria-label="The ticked items"></textarea>
+        <p class="status" id="order-stocked" hidden></p>
+      </div>
+    </section>
+    <section id="eaten" aria-labelledby="eaten-title">
       <h1 id="eaten-title">What we eat</h1>
       <p class="sub" id="eaten-sub">Reading your orders.</p>
       <div class="chips">
