@@ -70,6 +70,7 @@ This project follows the [REAS engineering standard](https://github.com/abenamer
 * [ADR 0028](decisions/0028-recipes-for-the-dishes-that-are-ordered-most.md) - The recipes are a file of the program, written from published pages; `qm recipe` prints one.
 * [ADR 0029](decisions/0029-home-swaps-in-plain-words.md) - The household says in plain words what it uses at home in place of an ingredient; a swap applies to each recipe.
 * [ADR 0030](decisions/0030-the-basket-of-a-dish.md) - What the list to buy for a dish holds, how a thing of a recipe finds a product of the orders, and which things are of the pantry.
+* [ADR 0034](decisions/0034-the-window-fetches-from-gmail-for-a-person-with-an-oauth-client.md) - The window offers the fetch from Gmail to a person with an OAuth client of their own, with a warning; what could go wrong, and the heavier review of each change of it.
 * [ADR 0033](decisions/0033-the-desktop-window-is-a-thin-tauri-shell.md) - The program gets a window for Windows and macOS, built with Tauri as a thin shell around the library; how it is built and tested, and its seven steps.
 * [ADR 0032](decisions/0032-the-store-is-one-sqlite-file.md) - The store moves from a PostgreSQL server to one SQLite file, so that a person installs the program with no database; the steps of the move and the two alternatives that were tried.
 * [ADR 0031](decisions/0031-the-price-of-a-dish-at-home-and-ordered.md) - The basket prints what the things of a dish cost at the prices last paid and what the dish costs ordered, and does not say which is less.
