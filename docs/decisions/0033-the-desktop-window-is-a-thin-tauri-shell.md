@@ -4,7 +4,7 @@ title: The desktop window is a thin Tauri shell
 description: Why the program gets a window built with Tauri for Windows and macOS, where the code of a screen lives, how the window is built and tested when it does not run on the machine of the developer, and what the first step holds.
 tags: [decision, desktop, app]
 generated: { by: "process:claude-code", at: "2026-12-01T00:30:00Z" }
-updated: 2026-12-02
+updated: 2026-12-03
 sources:
   - id: adapter
     resource: ../../src/adapters/app/mod.rs
@@ -82,6 +82,7 @@ Before step 3, by a decision of the maintainer on 2026-12-02: the fetch from Gma
 
 ## Runs
 
+* Step 4, on 2026-12-03, is the screen "Recipes" of [ADR 0036](/decisions/0036-a-recipe-from-a-page-that-the-person-chooses.md): a dish with a recipe that the person chose and the things of it that the orders do not have. Its runs are in that record. The price of a dish at home beside the price ordered is not on the screen yet.
 * Step 3, on 2026-12-02: the screen "Next order", which the window now opens on. It shows what `qm due` gives by the habit rule: the essentials, 10 extras, 5 products of "Remember this?", the additions by hand and the products that are left out as stocked. A person ticks rows and copies them as text, adds an item with its reason, and takes an addition off. `tests/app.rs`, 3 more tests, 21 in all: the screen with no order and after the import of a receipt, as JSON; an addition and its removal, and the refusal of a text that is no item, of a reason that is none and of a number that is on no list; the day of the clock. One test in `src/adapters/app`: each list of a report that is written by hand, with a product by weight, a reminder and a stocked product. The screen in headless Chromium with a stand-in: 18 checks, among them that a name of markup is shown as text, that a tick stays after an addition, and that the copy holds the ticked rows. The button "Copy ticked items" shows the text and selects it, and asks the window for the clipboard. The window on Windows, by the maintainer, from the installer of pull request 82, on 2026-12-02: he ran it, and the copy of the ticked items worked, so the window gives the clipboard to the page there. Not run: the window on macOS.
 * Step 2, on 2026-11-30. `tests/app.rs`, 3 more tests, 7 in all: an import of a mailbox file with a grocery receipt, two receipts of Square and a mail of another sender, then the two answers and a second import that reads the receipt of the shop that sells food; an export that is not there and a name that is none, each an error with a text, and an import after the error; of two imports at one time, one runs and the other is refused. The screen in a headless browser with a stand-in, read by a session, through the whole flow. A first form showed a line that the page had hidden, because a rule of a class won over the `hidden` attribute; a rule for `[hidden]` corrects it. `tauri-plugin-dialog` is pinned at 2.9.0, the release of that day: the release of a month before does not resolve with `tauri` 2.13.0.
 

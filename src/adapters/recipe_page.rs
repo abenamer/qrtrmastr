@@ -214,17 +214,19 @@ fn recipe_of(value: &serde_json::Value) -> Option<PageRecipe> {
         }
         _ => None,
     }
-    .filter(|text| !text.is_empty());
+    // A text with no letter and no digit says nothing: a row of dashes is no yield.
+    .filter(|text| text.chars().any(char::is_alphanumeric));
     let lines: Vec<String> = value
         .get("recipeIngredient")?
         .as_array()?
         .iter()
         .filter_map(|line| line.as_str())
         .map(clean)
-        .filter(|line| !line.is_empty())
+        // A line with no letter and no digit, such as a row of dashes, is no ingredient.
+        .filter(|line| line.chars().any(char::is_alphanumeric))
         .collect();
     let too_long = |text: &str, most: usize| text.chars().count() > most;
-    if title.is_empty()
+    if !title.chars().any(char::is_alphanumeric)
         || too_long(&title, TITLE_MAX)
         || makes
             .as_deref()
@@ -401,6 +403,10 @@ mod tests {
                 "{makes}"
             );
         }
+        // A line and a yield with no letter and no digit are left out; the recipe is read.
+        let dashes = r#"{"@type":"Recipe","name":"Soup","recipeYield":"\u2014","recipeIngredient":["-----","1 onion","***"]}"#;
+        let recipe = recipe_from_page(&page_with(dashes)).expect("a recipe");
+        assert_eq!((recipe.makes, recipe.lines.len()), (None, 1));
         // A block that is no JSON is passed over, and the recipe of the next block is read.
         let two = format!(
             r#"<script type="application/ld+json">{{not json</script><script type="application/ld+json">{one}</script>"#
@@ -447,6 +453,9 @@ mod tests {
             page_with(r#"{"@type":"Recipe","name":"Soup","recipeIngredient":[1, null, " "]}"#),
             page_with(r#"{"@type":"Recipe","name":"Soup","recipeIngredient":"1 onion"}"#),
             page_with(r#"{"@type":"Recipe","name":" ","recipeIngredient":["1 onion"]}"#),
+            // A title and lines with no letter and no digit: a kept recipe has none such.
+            page_with(r#"{"@type":"Recipe","name":"!!!","recipeIngredient":["1 onion"]}"#),
+            page_with(r#"{"@type":"Recipe","name":"Soup","recipeIngredient":["-----", "***"]}"#),
             // A recipe in another kind of block is not read.
             format!(
                 r#"<script type="text/plain">{}</script>"#,

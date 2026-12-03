@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use qrtrmastr::adapters::app::{
-    App, EatenView, GmailView, ImportView, NextOrderView, ShopsView,
+    App, EatenView, GmailView, ImportView, KeptView, NextOrderView, ReadView, RecipesView, ShopsView,
 };
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
@@ -61,6 +61,42 @@ async fn drop_from_next_order(
     opened
         .app()?
         .drop_from_next_order(id, App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The screen "Recipes": the dishes that are ordered most, each with its kept recipe.
+#[tauri::command]
+async fn recipes(opened: tauri::State<'_, Opened>, top: usize) -> Result<RecipesView, String> {
+    opened
+        .app()?
+        .recipes(top)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Reads the recipe of the page at an address that the person pasted for a dish. The
+/// program checks the address; it reads a page of the open web over HTTPS only.
+#[tauri::command]
+async fn read_recipe(
+    opened: tauri::State<'_, Opened>,
+    dish: String,
+    address: String,
+) -> Result<ReadView, String> {
+    opened
+        .app()?
+        .read_recipe(&dish, &address)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// Keeps the recipe that was read last for this dish. The page gives the name of the dish
+/// and no recipe: the program holds what it read.
+#[tauri::command]
+async fn keep_recipe(opened: tauri::State<'_, Opened>, dish: String) -> Result<KeptView, String> {
+    opened
+        .app()?
+        .keep_recipe(&dish, App::today())
         .await
         .map_err(|error| error.to_string())
 }
@@ -221,6 +257,9 @@ fn main() {
             next_order,
             add_to_next_order,
             drop_from_next_order,
+            recipes,
+            read_recipe,
+            keep_recipe,
             eaten,
             choose_export,
             import_takeout,

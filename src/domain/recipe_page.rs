@@ -485,6 +485,98 @@ impl KeptRecipe {
     }
 }
 
+impl KeptRecipe {
+    /// The kept recipe in the form of a recipe of the program, so that the basket of a dish
+    /// (ADR 0030) reads it as it reads the recipes of the book: one ingredient for each
+    /// line that has an item, with the line as its amount. A line without an item names
+    /// nothing to buy and is left out.
+    pub fn as_recipe(&self) -> super::recipe::Recipe {
+        super::recipe::Recipe {
+            name: self.title.clone(),
+            dishes: vec![self.dish.as_str().to_owned()],
+            makes: self.makes.clone().unwrap_or_default(),
+            source: self.address.host().to_owned(),
+            title: self.title.clone(),
+            url: self.address.as_str().to_owned(),
+            read_on: self.read_on,
+            note: None,
+            uses: Vec::new(),
+            ingredients: self
+                .lines
+                .iter()
+                .filter_map(|line| {
+                    Some(super::recipe::Ingredient {
+                        part: None,
+                        item: line.item.as_ref()?.as_str().to_owned(),
+                        amount: line.text.clone(),
+                        detail: None,
+                        optional: false,
+                    })
+                })
+                .collect(),
+        }
+    }
+}
+
+/// The fewest ingredient lines of a recipe that raises no doubt, and the most.
+pub const LINES_FEW: usize = 3;
+/// See [`LINES_FEW`].
+pub const LINES_MANY: usize = 40;
+
+/// Why a recipe that was read looks wrong for a dish. A doubt is said to the person; it
+/// stops nothing. The checks are plain: they read words and counts, and no meaning.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Doubt {
+    /// The title of the recipe has no word of the name of the dish.
+    AnotherDish,
+    /// The recipe has fewer than [`LINES_FEW`] lines. Holds how many.
+    FewLines(usize),
+    /// The recipe has more than [`LINES_MANY`] lines. Holds how many.
+    ManyLines(usize),
+    /// A third of the lines or more, and two or more, have no item: the rule found
+    /// nothing to buy in them. Holds how many, and of how many.
+    LinesWithoutItem(usize, usize),
+}
+
+/// The words of a name that say what it is: small letters, three letters or more, without
+/// an `s` at the end, and not a word that each recipe has.
+fn name_words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| word.chars().count() >= 3)
+        .filter(|word| !matches!(*word, "recipe" | "with" | "and" | "the" | "for" | "style"))
+        .map(|word| word.strip_suffix('s').unwrap_or(word).to_owned())
+        .collect()
+}
+
+/// The doubts about a recipe that was read for a dish; none when it looks right.
+pub fn doubts(dish: &DishName, recipe: &PageRecipe) -> Vec<Doubt> {
+    let mut found = Vec::new();
+    let of_the_dish = name_words(dish.as_str());
+    let of_the_title = name_words(&recipe.title);
+    // A name with no word to compare, such as a number or a name in another script,
+    // raises no doubt: the check has nothing to say about it.
+    if !of_the_dish.is_empty() && !of_the_dish.iter().any(|word| of_the_title.contains(word)) {
+        found.push(Doubt::AnotherDish);
+    }
+    let lines = recipe.lines.len();
+    if lines < LINES_FEW {
+        found.push(Doubt::FewLines(lines));
+    }
+    if lines > LINES_MANY {
+        found.push(Doubt::ManyLines(lines));
+    }
+    let without = recipe
+        .lines
+        .iter()
+        .filter(|line| line.item.is_none())
+        .count();
+    if without >= 2 && without.saturating_mul(3) >= lines {
+        found.push(Doubt::LinesWithoutItem(without, lines));
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -756,6 +848,124 @@ mod tests {
         assert_eq!(
             (first.item.as_ref().map(ItemName::as_str), first.corrected),
             (Some("red onion"), true)
+        );
+    }
+
+    fn page_recipe(title: &str, lines: &[&str]) -> PageRecipe {
+        PageRecipe {
+            title: title.to_owned(),
+            makes: None,
+            lines: lines
+                .iter()
+                .map(|line| IngredientLine::of((*line).to_owned()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_recipe_raises_a_doubt_when_its_title_or_its_lines_look_wrong_for_the_dish() {
+        let dish = DishName::parse("Fried Rice").expect("a dish");
+        let three = ["1 egg", "2 cups rice", "1 scallion"];
+        // A title with a word of the dish raises none, also in another form of the word.
+        for title in ["Weeknight Fried Rice", "RICE, fried", "Shrimp-Fried-Rices"] {
+            assert_eq!(doubts(&dish, &page_recipe(title, &three)), [], "{title}");
+        }
+        for title in ["Chocolate Cake", "The Recipe with a Style", "Ri"] {
+            assert_eq!(
+                doubts(&dish, &page_recipe(title, &three)),
+                [Doubt::AnotherDish],
+                "{title}"
+            );
+        }
+        // A dish whose name has no word of three letters raises no doubt about the title.
+        for name in ["#5", "Ma Po", "\u{7092}\u{996d}"] {
+            let dish = DishName::parse(name).expect("a dish");
+            assert_eq!(
+                doubts(&dish, &page_recipe("Chocolate Cake", &three)),
+                [],
+                "{name}"
+            );
+        }
+        // Lines: below, at and above the fewest and the most.
+        let many: Vec<String> = (0..=LINES_MANY)
+            .map(|n| format!("1 cup thing{n}"))
+            .collect();
+        let lines = |count: usize| {
+            many.iter()
+                .take(count)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            doubts(&dish, &page_recipe("Rice", &lines(LINES_FEW - 1))),
+            [Doubt::FewLines(LINES_FEW - 1)]
+        );
+        assert_eq!(doubts(&dish, &page_recipe("Rice", &lines(LINES_FEW))), []);
+        assert_eq!(doubts(&dish, &page_recipe("Rice", &lines(LINES_MANY))), []);
+        assert_eq!(
+            doubts(&dish, &page_recipe("Rice", &lines(LINES_MANY + 1))),
+            [Doubt::ManyLines(LINES_MANY + 1)]
+        );
+        // Lines without an item: two or more, and a third of the lines or more.
+        let with = |without: usize, items: usize| {
+            let mut all = vec!["1/2 cup"; without];
+            all.extend(vec!["1 egg"; items]);
+            doubts(&dish, &page_recipe("Rice", &all))
+        };
+        assert_eq!(with(1, 2), []);
+        assert_eq!(with(2, 4), [Doubt::LinesWithoutItem(2, 6)]);
+        assert_eq!(with(2, 5), []);
+        assert_eq!(with(3, 6), [Doubt::LinesWithoutItem(3, 9)]);
+        // More than one doubt, in a fixed order.
+        assert_eq!(
+            doubts(&dish, &page_recipe("Cake", &["1/2 cup", "2"])),
+            [
+                Doubt::AnotherDish,
+                Doubt::FewLines(2),
+                Doubt::LinesWithoutItem(2, 2)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_kept_recipe_is_a_recipe_of_the_basket_with_an_ingredient_for_each_line_with_an_item() {
+        let kept = KeptRecipe::of_page(
+            DishName::parse("Fried Rice").expect("a dish"),
+            PageAddress::parse("https://kitchen.example.com/fried-rice").expect("an address"),
+            PageRecipe {
+                makes: Some("2 servings".to_owned()),
+                ..page_recipe(
+                    "Weeknight Fried Rice",
+                    &["1 egg, beaten", "1/2 cup", "Salt"],
+                )
+            },
+            jiff::civil::date(2026, 12, 3),
+        )
+        .expect("a kept recipe");
+        let recipe = kept.as_recipe();
+        assert_eq!(
+            (recipe.name.as_str(), recipe.title.as_str()),
+            ("Weeknight Fried Rice", "Weeknight Fried Rice")
+        );
+        assert_eq!(recipe.dishes, ["Fried Rice"]);
+        assert_eq!(
+            (recipe.makes.as_str(), recipe.source.as_str()),
+            ("2 servings", "kitchen.example.com")
+        );
+        assert_eq!(recipe.url, "https://kitchen.example.com/fried-rice");
+        assert_eq!(recipe.read_on, jiff::civil::date(2026, 12, 3));
+        let items: Vec<(&str, &str)> = recipe
+            .ingredients
+            .iter()
+            .map(|i| (i.item.as_str(), i.amount.as_str()))
+            .collect();
+        assert_eq!(items, vec![("egg", "1 egg, beaten"), ("salt", "Salt")]);
+        assert!(
+            recipe.uses.is_empty()
+                && recipe
+                    .ingredients
+                    .iter()
+                    .all(|i| !i.optional && i.part.is_none())
         );
     }
 

@@ -201,6 +201,14 @@ async fn the_work_of_a_screen_can_move_between_threads() {
     // The fetch from Gmail, which the shell runs on its pool too. No client is stored.
     assert!(can_move(app.gmail_fetch()).await.is_err());
     assert!(can_move(app.gmail_fetch_again()).await.is_err());
+    // The recipes: the screen, a page that is read, and a recipe that is kept.
+    assert!(can_move(app.recipes(5)).await.is_ok());
+    assert!(can_move(app.read_recipe("", "")).await.is_err());
+    assert!(
+        can_move(app.keep_recipe("Soup", App::today()))
+            .await
+            .is_err()
+    );
     // The next order, an addition and its removal.
     let day = App::today();
     assert!(can_move(app.next_order(day)).await.is_ok());
@@ -1251,4 +1259,488 @@ fn today_is_a_day_of_the_clock() {
     // The shell gives this day to the screen and to an addition.
     let today = App::today();
     assert!(today >= jiff::civil::date(2026, 12, 1), "{today}");
+}
+
+// ---- Recipes (ADR 0036).
+
+/// In the place of the recipe pages of the web: the made-up page of the fixtures, for each
+/// address.
+fn fried_rice_page(
+    _address: &qrtrmastr::domain::recipe_page::PageAddress,
+) -> Result<qrtrmastr::domain::recipe_page::PageRecipe, qrtrmastr::application::ports::PageError> {
+    qrtrmastr::adapters::recipe_page::recipe_from_page(include_bytes!(
+        "fixtures/synthetic/pages/fried-rice.html"
+    ))
+}
+
+#[tokio::test]
+async fn a_recipe_is_read_for_a_dish_kept_and_shown_with_what_the_orders_do_not_have() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("qm.sqlite");
+    // The first start makes the database and its schema.
+    drop(App::open(&path).await.expect("the first start"));
+    orders(
+        &path,
+        &[
+            (
+                "Example Wok",
+                "2026-10-03",
+                &[("Fried Rice", Some("Shrimp"), 921)],
+            ),
+            (
+                "Example Wok",
+                "2026-11-01",
+                &[("Fried Rice", Some("Shrimp"), 921)],
+            ),
+        ],
+    )
+    .await;
+    let app = App::open(&path)
+        .await
+        .expect("open")
+        .with_recipe_pages(fried_rice_page);
+    let day = jiff::civil::date(2026, 12, 3);
+
+    let screen = serde_json::to_value(app.recipes(25).await.expect("the screen")).expect("json");
+    assert_eq!(
+        screen["dishes"],
+        serde_json::json!([{
+            "name": "Fried Rice", "orders": 2, "places": 1, "price": "$9.21", "last": "2026-11-01",
+            "search": ["fried rice recipe", "fried rice shrimp recipe"],
+            "kept": null,
+        }])
+    );
+
+    let read = app
+        .read_recipe("Fried Rice", "https://kitchen.example.com/fried-rice")
+        .await
+        .expect("the page");
+    assert_eq!(read.title, "Weeknight Fried Rice");
+    assert_eq!(read.lines.len(), 6);
+    assert!(read.doubts.is_empty(), "{:?}", read.doubts);
+
+    let kept = app.keep_recipe("Fried Rice", day).await.expect("kept");
+    assert_eq!(kept.address, "https://kitchen.example.com/fried-rice");
+    // No grocery order is stored, so each thing that is not of the pantry is new.
+    assert_eq!(
+        kept.new_to_orders,
+        ["egg", "ginger", "white rice", "scallions"]
+    );
+    // The screen has the kept recipe now.
+    let screen = app.recipes(25).await.expect("the screen");
+    assert_eq!(
+        screen.dishes[0]
+            .kept
+            .as_ref()
+            .map(|kept| kept.title.as_str()),
+        Some("Weeknight Fried Rice")
+    );
+}
+
+/// In the place of the recipe pages of the web: the answer depends on a word of the
+/// address, so that one test has a recipe, another recipe, and each error of a page.
+fn pages_by_word(
+    address: &qrtrmastr::domain::recipe_page::PageAddress,
+) -> Result<qrtrmastr::domain::recipe_page::PageRecipe, qrtrmastr::application::ports::PageError> {
+    use qrtrmastr::application::ports::PageError;
+    use qrtrmastr::domain::recipe_page::{IngredientLine, PageRecipe};
+    let text = address.as_str();
+    if text.contains("cake") {
+        return Ok(PageRecipe {
+            title: "Flourless <b>Chocolate</b> Cake".to_owned(),
+            makes: Some("1 cake".to_owned()),
+            lines: vec![
+                IngredientLine::of("8 ounces bittersweet chocolate".to_owned()),
+                IngredientLine::of("1/2 cup".to_owned()),
+            ],
+        });
+    }
+    let lines = |texts: Vec<String>| PageRecipe {
+        title: "Fried Rice".to_owned(),
+        makes: None,
+        lines: texts.into_iter().map(IngredientLine::of).collect(),
+    };
+    if text.contains("one-line") {
+        return Ok(lines(vec!["2 cups rice".to_owned()]));
+    }
+    if text.contains("many-lines") {
+        return Ok(lines((0..41).map(|n| format!("1 cup thing{n}")).collect()));
+    }
+    if text.contains("no-items") {
+        return Ok(lines(vec![
+            "1/2 cup".to_owned(),
+            "2".to_owned(),
+            "1 egg".to_owned(),
+        ]));
+    }
+    if text.contains("groceries") {
+        return Ok(lines(vec![
+            "2 large beefsteak tomatoes".to_owned(),
+            "1 teaspoon minced fresh ginger".to_owned(),
+            "Salt".to_owned(),
+            format!("1 cup {}", "long ".repeat(40)),
+        ]));
+    }
+    for (word, error) in [
+        ("none", PageError::NoRecipe),
+        ("moved", PageError::Moved),
+        ("large", PageError::TooLarge),
+        ("local", PageError::NotPublic),
+        ("down", PageError::Unreachable("the site took too long")),
+    ] {
+        if text.contains(word) {
+            return Err(error);
+        }
+    }
+    fried_rice_page(address)
+}
+
+#[tokio::test]
+async fn a_recipe_that_looks_wrong_is_read_with_its_doubts_and_each_refusal_has_a_text() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let app = App::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open")
+        .with_recipe_pages(pages_by_word);
+
+    let read = app
+        .read_recipe("Fried Rice", "https://kitchen.example.com/cake")
+        .await
+        .expect("the page");
+    // The title is a text of a page; the view has it as it is, for the page to show as text.
+    assert_eq!(
+        serde_json::to_value(&read).expect("json"),
+        serde_json::json!({
+            "title": "Flourless <b>Chocolate</b> Cake",
+            "makes": "1 cake",
+            "lines": ["8 ounces bittersweet chocolate", "1/2 cup"],
+            "doubts": [
+                "The recipe is \"Flourless <b>Chocolate</b> Cake\", and the meal is \"Fried Rice\".",
+                "It has only 2 ingredients.",
+            ],
+        })
+    );
+
+    // What is no address, no dish, and each error of a page: a text for the screen, and
+    // nothing to keep after it.
+    for (dish, address, said) in [
+        (
+            "Fried Rice",
+            "kitchen.example.com/rice",
+            "starts with https://",
+        ),
+        ("Fried Rice", "https://127.0.0.1/rice", "names no site"),
+        ("Fried Rice", "", "1 to 2000 characters"),
+        ("", "https://kitchen.example.com/rice", "no name of a dish"),
+        (
+            "Fried Rice",
+            "https://kitchen.example.com/none",
+            "holds no recipe",
+        ),
+        (
+            "Fried Rice",
+            "https://kitchen.example.com/moved",
+            "the page moved",
+        ),
+        (
+            "Fried Rice",
+            "https://kitchen.example.com/large",
+            "larger than a recipe page",
+        ),
+        (
+            "Fried Rice",
+            "https://kitchen.example.com/local",
+            "this computer or its network",
+        ),
+        (
+            "Fried Rice",
+            "https://kitchen.example.com/down",
+            "cannot be reached: the site took too long",
+        ),
+    ] {
+        let error = app.read_recipe(dish, address).await.expect_err("no recipe");
+        assert!(matches!(error, AppError::Recipe(_)), "{address}: {error:?}");
+        assert!(error.to_string().contains(said), "{address}: {error}");
+    }
+    // The recipe of the cake was read before the refusals, and is the one to keep still.
+    let day = jiff::civil::date(2026, 12, 3);
+    let kept = app.keep_recipe("Fried Rice", day).await.expect("kept");
+    assert_eq!(kept.title, "Flourless <b>Chocolate</b> Cake");
+    assert_eq!(kept.new_to_orders, ["bittersweet chocolate"]);
+}
+
+#[tokio::test]
+async fn a_recipe_is_kept_only_for_the_dish_that_it_was_read_for_and_one_time() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("qm.sqlite");
+    let app = App::open(&path)
+        .await
+        .expect("open")
+        .with_recipe_pages(pages_by_word);
+    let day = jiff::civil::date(2026, 12, 3);
+    let nothing = |result: Result<_, AppError>| {
+        let error: AppError = result.expect_err("nothing to keep");
+        assert!(matches!(error, AppError::NothingRead), "{error:?}");
+        assert!(
+            error.to_string().contains("read the recipe of a page"),
+            "{error}"
+        );
+    };
+
+    // Nothing was read yet.
+    nothing(app.keep_recipe("Fried Rice", day).await);
+    app.read_recipe("Fried Rice", "https://kitchen.example.com/rice")
+        .await
+        .expect("the page");
+    // Another dish cannot keep it, and the recipe waits for its own dish after that.
+    nothing(app.keep_recipe("Miso Soup", day).await);
+    let error = app.keep_recipe(" ", day).await.expect_err("no dish");
+    assert!(matches!(error, AppError::Recipe(_)), "{error:?}");
+    let kept = app.keep_recipe(" Fried Rice ", day).await.expect("kept");
+    assert_eq!(kept.title, "Weeknight Fried Rice");
+    // Kept one time: a second keep has nothing.
+    nothing(app.keep_recipe("Fried Rice", day).await);
+
+    // A page that is read for one dish takes the place of what was read for another.
+    app.read_recipe("Fried Rice", "https://kitchen.example.com/rice")
+        .await
+        .expect("the page");
+    app.read_recipe("Miso Soup", "https://kitchen.example.com/cake")
+        .await
+        .expect("the page");
+    nothing(app.keep_recipe("Fried Rice", day).await);
+    assert_eq!(
+        app.keep_recipe("Miso Soup", day).await.expect("kept").title,
+        "Flourless <b>Chocolate</b> Cake"
+    );
+
+    // A new recipe for a dish takes the place of the old one, and a new start has it.
+    app.read_recipe("Fried Rice", "https://kitchen.example.com/cake")
+        .await
+        .expect("the page");
+    app.keep_recipe("Fried Rice", day)
+        .await
+        .expect("kept again");
+    drop(app);
+    let again = App::open(&path).await.expect("open again");
+    let store = SqliteStore::open(&path).await.expect("the store");
+    let (recipes,): (i64,) = sqlx::query_as("select count(*) from kept_recipes")
+        .fetch_one(store.pool())
+        .await
+        .expect("count");
+    assert_eq!(recipes, 2);
+    // No dish is ordered, so the screen lists none; the recipes wait in the store.
+    assert!(
+        again
+            .recipes(25)
+            .await
+            .expect("the screen")
+            .dishes
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn the_screen_of_recipes_has_each_dish_with_its_search_words_and_its_kept_recipe() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("qm.sqlite");
+    drop(App::open(&path).await.expect("the first start"));
+    orders(
+        &path,
+        &[
+            (
+                "Example Wok",
+                "2026-10-03",
+                &[
+                    ("Fried Rice", None, 921),
+                    ("Miso Soup", None, 320),
+                    ("Cola", None, 250),
+                ],
+            ),
+            ("Example Sushi", "2026-11-01", &[("Fried Rice", None, 950)]),
+        ],
+    )
+    .await;
+    let app = App::open(&path)
+        .await
+        .expect("open")
+        .with_recipe_pages(pages_by_word);
+    let day = jiff::civil::date(2026, 12, 3);
+    app.read_recipe("Miso Soup", "https://kitchen.example.com/rice")
+        .await
+        .expect("the page");
+    app.keep_recipe("Miso Soup", day).await.expect("kept");
+
+    let screen = app.recipes(25).await.expect("the screen");
+    let names: Vec<&str> = screen
+        .dishes
+        .iter()
+        .map(|dish| dish.name.as_str())
+        .collect();
+    // The dish on the most orders first; the drink is not a dish to cook.
+    assert_eq!(names, ["Fried Rice", "Miso Soup"]);
+    let rice = &screen.dishes[0];
+    assert_eq!(
+        (rice.orders, rice.places, rice.last.as_str()),
+        (2, 2, "2026-11-01")
+    );
+    // A dish with no usual option has one line of search words, and no site is named.
+    assert_eq!(rice.search, ["fried rice recipe"]);
+    assert!(rice.kept.is_none());
+    let soup = serde_json::to_value(&screen.dishes[1]).expect("json");
+    assert_eq!(
+        soup["kept"],
+        serde_json::json!({
+            "title": "Weeknight Fried Rice",
+            "address": "https://kitchen.example.com/rice",
+            "makes": "2 to 3 servings",
+            "lines": [
+                "1 tablespoon peanut oil", "Salt", "1 egg, beaten lightly with 1 teaspoon water",
+                "1 teaspoon minced fresh ginger", "2 cups cold cooked white rice", "2 scallions, thinly sliced",
+            ],
+            "new_to_orders": ["egg", "ginger", "white rice", "scallions"],
+        })
+    );
+    // The top of the screen is the number of dishes that it shows.
+    assert_eq!(app.recipes(1).await.expect("the screen").dishes.len(), 1);
+}
+
+#[tokio::test]
+async fn each_doubt_has_its_sentence_and_one_page_is_read_at_a_time() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let app = App::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open")
+        .with_recipe_pages(pages_by_word);
+    for (word, doubt) in [
+        ("one-line", "It has only 1 ingredient."),
+        ("many-lines", "It has 41 ingredients."),
+        (
+            "no-items",
+            "In 2 of its 3 lines the program found nothing to buy.",
+        ),
+    ] {
+        let read = app
+            .read_recipe("Fried Rice", &format!("https://kitchen.example.com/{word}"))
+            .await
+            .expect("the page");
+        assert_eq!(read.doubts, [doubt], "{word}");
+    }
+
+    // Two pages asked for at one time: one is read and the other is refused, and after
+    // that a page is read again.
+    let (first, second) = tokio::join!(
+        app.read_recipe("Fried Rice", "https://kitchen.example.com/rice"),
+        app.read_recipe("Miso Soup", "https://kitchen.example.com/cake"),
+    );
+    match (&first, &second) {
+        (Ok(_), Err(AppError::Reading)) | (Err(AppError::Reading), Ok(_)) => {}
+        other => panic!("one is read and one is refused: {other:?}"),
+    }
+    // A read that ends with an error leaves no read behind it.
+    assert!(
+        app.read_recipe("Fried Rice", "https://kitchen.example.com/none")
+            .await
+            .is_err()
+    );
+    assert!(
+        app.read_recipe("Fried Rice", "https://kitchen.example.com/rice")
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn a_kept_recipe_lists_only_what_the_orders_do_not_have_and_what_an_addition_takes() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("qm.sqlite");
+    let app = App::open(&path)
+        .await
+        .expect("open")
+        .with_recipe_pages(pages_by_word);
+    // The grocery order of the export has beefsteak tomatoes.
+    let export = folder.path().join("All mail");
+    write_export(&export);
+    app.import_takeout(&export).await.expect("the import");
+    let day = jiff::civil::date(2026, 12, 3);
+
+    app.read_recipe("Tomato Salad", "https://kitchen.example.com/groceries")
+        .await
+        .expect("the page");
+    let kept = app.keep_recipe("Tomato Salad", day).await.expect("kept");
+    assert_eq!(kept.lines.len(), 4);
+    // The tomatoes are in the orders, the salt is of the pantry, and the thing with the
+    // long name is longer than an addition is: the ginger is what is left.
+    assert_eq!(kept.new_to_orders, ["ginger"]);
+    // What is listed is a thing that the next order takes.
+    let order = app
+        .add_to_next_order(&kept.new_to_orders[0], "recipe", day)
+        .await
+        .expect("added");
+    assert_eq!(order.additions.len(), 1);
+    assert_eq!(order.additions[0].reason, "making a recipe");
+}
+
+#[tokio::test]
+async fn a_kept_recipe_is_found_for_its_dish_in_other_capitals_and_a_failed_keep_can_be_tried_again()
+ {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("qm.sqlite");
+    drop(App::open(&path).await.expect("the first start"));
+    // Three receipts print the dish in capitals, two do not: the screen shows the capitals.
+    orders(
+        &path,
+        &[
+            ("Example Wok", "2026-09-01", &[("Fried Rice", None, 921)]),
+            ("Example Wok", "2026-09-08", &[("Fried Rice", None, 921)]),
+            ("Example Wok", "2026-10-01", &[("FRIED RICE", None, 921)]),
+            ("Example Wok", "2026-10-08", &[("FRIED RICE", None, 921)]),
+            ("Example Wok", "2026-10-15", &[("FRIED RICE", None, 921)]),
+        ],
+    )
+    .await;
+    let app = App::open(&path)
+        .await
+        .expect("open")
+        .with_recipe_pages(pages_by_word);
+    let day = jiff::civil::date(2026, 12, 3);
+    let store = SqliteStore::open(&path).await.expect("the store");
+
+    app.read_recipe("Fried Rice", "https://kitchen.example.com/rice")
+        .await
+        .expect("the page");
+    // The store refuses the recipe one time, by a trigger of the test.
+    sqlx::query(
+        "create trigger refuse_a_recipe before insert on kept_recipes \
+         begin select raise(abort, 'refused'); end",
+    )
+    .execute(store.pool())
+    .await
+    .expect("a trigger");
+    let error = app
+        .keep_recipe("Fried Rice", day)
+        .await
+        .expect_err("the store refuses");
+    assert!(matches!(error, AppError::Recipe(_)), "{error:?}");
+    sqlx::query("drop trigger refuse_a_recipe")
+        .execute(store.pool())
+        .await
+        .expect("no trigger");
+    // The recipe that was read is still the one to keep.
+    let kept = app
+        .keep_recipe("Fried Rice", day)
+        .await
+        .expect("kept at the second try");
+    assert_eq!(kept.title, "Weeknight Fried Rice");
+
+    let screen = app.recipes(25).await.expect("the screen");
+    assert_eq!(screen.dishes.len(), 1);
+    assert_eq!(screen.dishes[0].name, "FRIED RICE");
+    assert_eq!(
+        screen.dishes[0]
+            .kept
+            .as_ref()
+            .map(|kept| kept.title.as_str()),
+        Some("Weeknight Fried Rice")
+    );
 }

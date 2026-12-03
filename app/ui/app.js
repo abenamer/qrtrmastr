@@ -49,6 +49,7 @@ function show(screen) {
   clearProblem();
   if (screen === "order") loadOrder();
   if (screen === "eaten") loadEaten();
+  if (screen === "recipes") loadRecipes();
   if (screen === "import") {
     loadShops();
     loadGmail();
@@ -235,6 +236,184 @@ byId("order-copy").addEventListener("click", async () => {
     // The text below is what the person copies.
   }
 });
+
+// ---- Recipes (ADR 0036). The person finds a recipe in their browser and pastes its
+// address beside a meal. The program reads the page; the page of the window gets the title
+// and the ingredient lines as texts, and shows them as texts.
+
+/** Copies words to the clipboard, and says so beside them. */
+async function copyWords(words, said) {
+  said.textContent = "Select and copy: " + words;
+  try {
+    await navigator.clipboard.writeText(words);
+    said.textContent = "Copied: " + words;
+  } catch (error) {
+    // The words are on the screen for a copy by hand.
+  }
+}
+
+/** What a kept recipe shows: its title and address, and the things that the orders do not
+ *  have, each with a button that adds it to the next order. */
+function renderKept(box, kept) {
+  box.replaceChildren();
+  const line = el("div", "kept");
+  line.append(el("span", "tag", "recipe kept"), el("span", "", " " + kept.title
+    + (kept.makes ? ", makes " + kept.makes : "") + ". Paste another address to replace it."));
+  box.append(line);
+  if (kept.new_to_orders.length === 0) return;
+  box.append(el("div", "m", count(kept.new_to_orders.length, "thing of it is", "things of it are") + " not in your orders:"));
+  const list = el("div", "buy");
+  for (const item of kept.new_to_orders) {
+    const row = el("div", "line");
+    const add = el("button", "btn small quiet", "Add to next order");
+    add.type = "button";
+    add.addEventListener("click", async () => {
+      clearProblem();
+      try {
+        await ask("add_to_next_order", { item: item, reason: "recipe" });
+        add.replaceWith(el("span", "tag new", "added, making a recipe"));
+      } catch (error) {
+        showProblem(error);
+      }
+    });
+    row.append(el("div", "", item), add);
+    list.append(row);
+  }
+  box.append(list);
+}
+
+/** A recipe that was read: its title, each ingredient line, what looks wrong, and one
+ *  question. */
+function renderRead(box, dish, read, input) {
+  box.replaceChildren();
+  const card = el("div", "answer ok");
+  card.append(el("b", "", read.title), el("span", "", (read.makes ? " \u00b7 makes " + read.makes : "")
+    + " \u00b7 " + count(read.lines.length, "ingredient", "ingredients")));
+  for (const doubt of read.doubts) card.append(el("div", "warnline", "This looks wrong: " + doubt));
+  const list = el("ul", "ings");
+  for (const line of read.lines) list.append(el("li", "", line));
+  card.append(list);
+  const question = el("div", "ask");
+  question.append(el("span", "", "Is this the recipe you want for " + dish.name + "?"));
+  const keep = el("button", "btn small", "Keep it");
+  const drop = el("button", "btn small quiet", "Not this one");
+  keep.type = "button";
+  drop.type = "button";
+  keep.addEventListener("click", async () => {
+    clearProblem();
+    keep.disabled = true;
+    try {
+      const kept = await ask("keep_recipe", { dish: dish.name });
+      // The meal has this recipe now: "Not this one" on a later page comes back to it.
+      dish.kept = kept;
+      input.value = kept.address;
+      renderKept(box, kept);
+    } catch (error) {
+      keep.disabled = false;
+      showProblem(error);
+    }
+  });
+  drop.addEventListener("click", () => {
+    input.value = dish.kept ? dish.kept.address : "";
+    if (dish.kept) renderKept(box, dish.kept);
+    else box.replaceChildren(el("div", "m", "Nothing was kept. Paste another address for this meal."));
+  });
+  question.append(keep, drop);
+  card.append(question);
+  box.append(card);
+}
+
+function renderRecipeDish(dish, index) {
+  const card = el("div", "meal");
+  const top = el("div", "top");
+  top.append(el("div", "n", dish.name), el("div", "num", dish.orders), el("div", "num places", dish.places),
+    el("div", "num", dish.price || ""), el("div", "num last", dish.last));
+  const said = el("span", "m");
+  const search = el("div", "search");
+  search.append(el("span", "", "Search for:"));
+  for (const words of dish.search) {
+    const term = el("button", "term", words);
+    term.type = "button";
+    term.title = "Copy";
+    term.addEventListener("click", () => copyWords(words, said));
+    search.append(term);
+  }
+  search.append(said);
+  const paste = el("div", "paste");
+  const input = el("input");
+  input.type = "url";
+  input.id = "recipe-address-" + index;
+  input.placeholder = "Paste the address of a recipe page";
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.setAttribute("aria-label", "Recipe address for " + dish.name);
+  const read = el("button", "btn quiet", "Read this recipe");
+  read.type = "button";
+  const out = el("div");
+  const run = async () => {
+    const address = input.value.trim();
+    if (!address || read.disabled) return;
+    clearProblem();
+    read.disabled = true;
+    out.replaceChildren(el("div", "m", "Reading the page."));
+    try {
+      renderRead(out, dish, await ask("read_recipe", { dish: dish.name, address: address }), input);
+    } catch (error) {
+      out.replaceChildren(el("div", "answer no", String(error)));
+      if (dish.kept) {
+        const still = el("div");
+        renderKept(still, dish.kept);
+        out.append(still);
+      }
+    } finally {
+      read.disabled = false;
+    }
+  };
+  read.addEventListener("click", run);
+  // A pasted address takes the place of what the field holds: an address that is put
+  // behind another one would be read as one address of the first site.
+  input.addEventListener("paste", (event) => {
+    const pasted = event.clipboardData ? event.clipboardData.getData("text") : "";
+    if (!pasted) return;
+    event.preventDefault();
+    input.value = pasted.trim();
+    run();
+  });
+  paste.append(input, read);
+  card.append(top, search, paste, out);
+  if (dish.kept) {
+    input.value = dish.kept.address;
+    renderKept(out, dish.kept);
+  }
+  return card;
+}
+
+function renderRecipes(view) {
+  const list = byId("recipes-list");
+  list.replaceChildren();
+  if (view.dishes.length === 0) {
+    const none = el("p", "none", "No restaurant order yet. When your receipts are read, the meals that you order most are listed here. ");
+    const go = el("button", "btn small", "Get your receipts");
+    go.type = "button";
+    go.addEventListener("click", () => show("import"));
+    none.append(go);
+    list.append(none);
+    return;
+  }
+  const head = el("div", "head");
+  head.append(el("span", "", "Meal"), el("span", "num", "Orders"), el("span", "num places", "Places"),
+    el("span", "num", "Price"), el("span", "num last", "Last"));
+  list.append(head);
+  view.dishes.forEach((dish, index) => list.append(renderRecipeDish(dish, index)));
+}
+
+async function loadRecipes() {
+  try {
+    renderRecipes(await ask("recipes", { top: 25 }));
+  } catch (error) {
+    showProblem(error);
+  }
+}
 
 // ---- What we eat.
 
