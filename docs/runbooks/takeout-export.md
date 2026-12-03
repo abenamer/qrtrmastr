@@ -4,7 +4,7 @@ title: Export your FreshDirect mail and import it
 description: The one-time Google Takeout export of the receipts, and the import through Docker Compose.
 tags: [runbook, import, takeout]
 generated: { by: "process:claude-code", at: "2026-11-13T23:30:00Z" }
-updated: 2026-11-30
+updated: 2026-12-02
 sources:
   - id: reader
     resource: ../../src/adapters/mail/mod.rs
@@ -34,7 +34,7 @@ FreshDirect has no public API and the tool does not scrape its site, so the rece
 ## Procedure
 
 1. In Gmail, create a filter for `from:service@freshdirect.com` that applies a new label, `FreshDirect`. Tick "Also apply filter to matching conversations" so the old mail gets the label too.
-2. Open <https://takeout.google.com>. Deselect everything, select Mail, choose "All Mail data included", deselect everything there and select the label `FreshDirect`. Request one export as a .zip.
+2. Open <https://takeout.google.com>. Deselect everything, select Mail, choose "All Mail data included", deselect everything there and select the label `FreshDirect`. Request one export as a .zip. A label of FreshDirect gives the grocery orders only. For the restaurant orders too, leave out step 1 and export all the mail: the import stores the mail of FreshDirect and of the restaurant platforms, and nothing of another sender.
 3. When the mail from Google arrives, download the archive into a folder of your exports directory (`~/qm-data/` by default, `QM_DATA_DIR` in `.env`), for example `~/qm-data/takeout-data/`. Google splits a large export into more than one `.zip`; put them all in the folder. Do not unzip them. The archives carry your name, address, phone and card digits: never copy them into the repository, never print their content in a Claude Code session. The guard hook refuses the common forms of that.
 4. Nothing to configure for the import: it stores the items of a receipt and no subject and no body of the mail, so it asks for no redaction terms. A `[redaction]` section in a configuration file of before 2026-11-24 is not read.
 5. Import. The exports directory is `/data` inside the container:
