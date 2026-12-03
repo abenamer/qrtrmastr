@@ -1,21 +1,50 @@
 # Quartermaster
 
-A personal tool that turns FreshDirect receipt emails into a PostgreSQL order history and recommends the next cart. It runs on the maintainer's machine. It is written in Rust (Tokio, SQLx) and follows the [REAS engineering standard](https://github.com/abenamer/reas), vendored at `standards/reas/`.
+A personal tool that turns the receipt mail of your grocery and restaurant orders into an order history on your own machine. It says what your next grocery order most likely holds, which dishes you order most from restaurants, and what to buy to cook those dishes at home. It places no orders and talks to no retailer.
 
-The MVP reads a one-time Google Takeout export of the receipts, parses each receipt into an order with its lines and stores those, and no subject and no body of the mail, resolves renamed products through aliases, and recommends items whose usual gap between purchases has elapsed. It places no orders and talks to no retailer.
+It is written in Rust and keeps its data in one SQLite file. It follows the [REAS engineering standard](https://github.com/abenamer/reas), vendored at `standards/reas/`. The documentation is an [Open Knowledge Format bundle](docs/index.md) that targets ASD-STE100 Simplified Technical English. Full STE compliance is not verified; see the [self-audit](docs/self-audit.md).
 
-The documentation is an [Open Knowledge Format bundle](docs/index.md) that targets ASD-STE100 Simplified Technical English. Full STE compliance is not verified; see the [self-audit](docs/self-audit.md).
+## What it does
 
-## What you need: a Google Takeout export of your FreshDirect mail
+* **Reads your receipts.** Grocery orders of FreshDirect, and restaurant orders through Seamless, Grubhub, Toast and the shops of Square that you name as food shops. It stores the items of a receipt: the shop, the day, each product or dish with its amount and its price. It stores no subject and no body of a mail ([ADR 0021](docs/decisions/0021-store-the-extracted-items-and-not-the-mail.md)).
+* **Your next order.** `qm due` lists the essentials and the extras that your latest orders hold most, a short "remember this?" list, and the items that you add by hand with a reason ([Recommendation](docs/concepts/recommendation.md)).
+* **What you eat.** `qm eaten` lists the dishes that you order most from restaurants, each with the options that it usually has.
+* **Cook it at home.** `qm recipe` prints the ingredients of a recipe for ten of the dishes that are ordered most. `qm swap` records what you use at home in place of what a recipe says. `qm basket` says what to buy for a dish: for each ingredient the product that you bought last, with the price that you last paid.
+* **One name for one product.** A shop renames its products. `qm merge page` shows the receipt names side by side, and you say which are the same thing to you. Two sizes of a product stay two items.
 
-FreshDirect has no public API and this tool does not scrape its site, so your receipts come from your own mailbox. The tool does not log in to Gmail either: you export the mail once with Google Takeout and give the tool the file. Nothing leaves your machine.
+The [command line reference](docs/reference/cli.md) lists every command, and the [changelog](CHANGELOG.md) says what changed.
+
+## Two ways to use it
+
+**The desktop window**, for Windows and macOS ([ADR 0033](docs/decisions/0033-the-desktop-window-is-a-thin-tauri-shell.md)). It has three screens today: "Next order", "What we eat" and "Get your receipts". It needs no Docker and no terminal. More screens are planned; the command line has all of the program.
+
+* GitHub Actions builds an installer for Windows and an application for macOS on each pull request and on `main` (`.github/workflows/app.yml`). They are artifacts of the run and are kept for 14 days.
+* They are not signed, so the operating system warns before it opens them. The program is for the maintainer and a few friends for now.
+
+**The `qm` command**, which runs as a container. See [Quick start](#quick-start).
+
+Both keep the same kind of database file, `qm.sqlite`.
+
+## How your receipts get in
+
+FreshDirect has no public API and this tool does not scrape a site, so your receipts come from your own mailbox.
+
+### A Google Takeout export
+
+You export the mail once and give the tool the file. Nothing leaves your machine.
 
 1. In Gmail, create a filter for `from:service@freshdirect.com` that applies a new label, `FreshDirect`, and tick "Also apply filter to matching conversations" so the old receipts get the label too.
 2. Open <https://takeout.google.com>. Deselect everything, select Mail, choose "All Mail data included", deselect everything there and select only the label `FreshDirect`. Request one export as a .zip. Google takes hours to a day to build it and sends you a mail when it is ready.
-3. Download the archive, or archives when Google splits a large export, into a folder of your exports directory, `~/qm-data/takeout-data/` for example. Do not unzip them: the import reads each archive in place, one message at a time, and extracts nothing. The export carries your name, address, phone and card digits: it never enters this repository, and the tool redacts every message before it stores anything.
-4. No redaction terms are needed: the import stores the items of a receipt and no subject and no body of the mail, so it has nothing to redact. A `[redaction]` section in a configuration file of before 2026-11-24 is not read; you can delete it.
+3. Download the archive, or archives when Google splits a large export, into a folder of your exports directory, `~/qm-data/takeout-data/` for example. Do not unzip them: the import reads each archive in place, one message at a time, and extracts nothing. The export carries your name, address, phone and card digits. It never enters this repository.
+4. Nothing to configure: the import stores the items of a receipt and no mail, so it asks for no redaction terms.
 
-The runbook [Export your FreshDirect mail and import it](docs/runbooks/takeout-export.md) has the same steps with the expected output. An export of the whole mailbox works too; the import then also stores the order mail of Seamless, Grubhub, Toast, Square, Clover and DoorDash for a later parser. Repeating the export later and importing it again adds only the new messages.
+A label of FreshDirect gives the grocery orders only. For the restaurant orders too, export the whole mailbox: the import stores the mail of FreshDirect and of the restaurant platforms and nothing of another sender. An import of a later export adds only the new messages.
+
+In the window, the screen "Get your receipts" has these steps and a file chooser. For the command, the runbook [Export your FreshDirect mail and import it](docs/runbooks/takeout-export.md) has them with the expected output.
+
+### A fetch from Gmail, for experienced developers
+
+`qm gmail login` and `qm fetch` read new receipts from Gmail with read-only access. You need an OAuth client of your own project in Google Cloud, and you use the option at your own risk: see [Fetch new receipts from Gmail](docs/runbooks/gmail-fetch.md). The window offers the same fetch as an advanced option with a warning ([ADR 0034](docs/decisions/0034-the-window-fetches-from-gmail-for-a-person-with-an-oauth-client.md)); it cannot sign in yet, and uses the sign-in file of `qm gmail login`.
 
 ## Privacy
 
@@ -25,14 +54,15 @@ If you work in this repository with Claude Code: `.claude/settings.json` comes w
 
 ## Quick start
 
-Nothing is installed on the host; the command runs as a container, and the database is one file. Start the Takeout export first, since Google needs time to build it.
+For the `qm` command. Nothing is installed on the host; the command runs as a container, and the database is one file. Start the Takeout export first, since Google needs time to build it.
 
 1. `cp .env.example .env`, and `mkdir -p ~/.local/state/qrtrmastr` for the database file.
 2. `docker compose build qm` builds the command.
-3. Nothing to prepare in the database: the first command makes the database file, in your state folder (`~/.local/state/qrtrmastr`), with its schema.
-4. With the archives in place and the terms written as above: `docker compose run --rm qm import --takeout /data/takeout-data`, then `docker compose run --rm qm due`. Inside the container your exports directory is `/data` and your configuration directory is `/config`.
+3. Nothing to prepare in the database: the first command makes the file `qm.sqlite` in your state folder (`~/.local/state/qrtrmastr`), with its schema.
+4. With the archives in place: `docker compose run --rm qm import --takeout /data/takeout-data`, then `docker compose run --rm qm due`. Inside the container your exports directory is `/data` and your configuration directory is `/config`.
+5. For the restaurants: `docker compose run --rm qm eaten`, then `docker compose run --rm qm basket "<a dish of that list>"`.
 
-`docker compose run --rm qm --help` repeats what the tool needs. The [command line reference](docs/reference/cli.md) lists every command. [Develop and run](docs/runbooks/develop.md) covers the toolchain and the checks. The database is the file `qm.sqlite` in your state folder: [Back up the database and restore it](docs/runbooks/backup-and-restore.md) says how to copy it and how to put a copy back.
+`docker compose run --rm qm --help` repeats what the tool needs. [Develop and run](docs/runbooks/develop.md) covers the toolchain and the checks. [Back up the database and restore it](docs/runbooks/backup-and-restore.md) says how to copy the database file and how to put a copy back.
 
 ## Checks
 
