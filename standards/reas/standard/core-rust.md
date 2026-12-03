@@ -233,6 +233,7 @@ Does not apply to a documentation-only change.
 ### Rules
 
 Compile after each change to a type, function, or module.
+During implementation, `cargo check` and the changed crate's tests are the step check; run the full list below before review, and run the repository's final gate once.
 When Cargo is available, run these commands from the workspace root:
 
 ```bash

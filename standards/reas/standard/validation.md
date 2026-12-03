@@ -39,6 +39,12 @@ For a database adapter, use a container with the production database engine for 
 Do not use an in-memory adapter as evidence for database behavior.
 Add a compile-fail test for an attempted downstream implementation of each sealed state trait.
 
+Build the suite in two phases.
+First, the working slice: implement the types, transitions, and adapters with one or two happy-path or seam tests for each component, and make the public types and seams compile and pass.
+Then, hardening: add the failure-mode, invariant, and diagnostic tests this rule names.
+The lists in this rule describe the finished suite, not the order of writing.
+A test that pins a string or a struct layout the task may still change belongs in the second phase or not at all.
+
 Make each test non-vacuous:
 
 - Ask whether a do-nothing change would already pass the test. If yes, reword the assertion or pair the test with a positive control.
