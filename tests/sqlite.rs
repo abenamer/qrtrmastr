@@ -14,11 +14,16 @@ async fn migrated() -> SqliteStore {
 async fn migrating_twice_applies_everything_once() {
     let store = SqliteStore::in_memory().await.expect("open");
     let first = Migrate::new(store.clone()).run().await.expect("first run");
-    assert_eq!(first.applied, ["1 schema"], "{:?}", first.applied);
+    assert_eq!(
+        first.applied,
+        ["1 schema", "2 kept recipes"],
+        "{:?}",
+        first.applied
+    );
     assert_eq!(first.already_applied, 0);
     let second = Migrate::new(store).run().await.expect("second run");
     assert!(second.applied.is_empty());
-    assert_eq!(second.already_applied, 1);
+    assert_eq!(second.already_applied, 2);
 }
 
 #[tokio::test]
@@ -40,6 +45,8 @@ async fn the_schema_has_the_tables_and_the_view_of_the_postgresql_store() {
             "grocery_order_lines",
             "grocery_orders",
             "home_swaps",
+            "kept_recipe_lines",
+            "kept_recipes",
             "list_additions",
             "order_line_anomalies",
             "parse_attempts",
@@ -220,7 +227,7 @@ async fn a_file_is_made_and_keeps_its_rows_when_it_is_opened_again() {
     }
     let again = SqliteStore::open(&path).await.expect("open again");
     let report = Migrate::new(again.clone()).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 1));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 2));
     let (swaps,): (i64,) = sqlx::query_as("select count(*) from home_swaps")
         .fetch_one(again.pool())
         .await
@@ -356,5 +363,5 @@ async fn a_copy_of_the_file_is_a_backup_that_opens_with_each_row() {
     assert_eq!(store.swaps().await.expect("swaps"), [rice, oil]);
     // The backup has its schema: a migration run on it applies nothing.
     let report = Migrate::new(restored).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 1));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 2));
 }
