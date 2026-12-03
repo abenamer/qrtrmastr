@@ -20,6 +20,7 @@ use crate::domain::list::{Addition, ItemText};
 use crate::domain::meal::{MealName, MealReceipt};
 use crate::domain::merge::{AliasFacts, Move};
 use crate::domain::receipt::Receipt;
+use crate::domain::recipe_page::{PageAddress, PageRecipe};
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
     AddReason, MessageKind, ParseOutcome, ParseState, Platform, SenderCheck, SoldBy,
@@ -798,4 +799,49 @@ pub enum ParseAttempt {
         /// and the rows that no parser rule classified.
         receipt: Box<Receipt>,
     },
+}
+
+/// Why the recipe of a page could not be read (ADR 0036). No variant holds a text of the
+/// page or of the site.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum PageError {
+    /// The page did not answer: the name of the site was not found, the connection failed
+    /// or took too long, or the site answered with an error. The value is a fixed text
+    /// that says which.
+    #[error("the page cannot be reached: {0}")]
+    Unreachable(&'static str),
+    /// The site answered that the page is at another address. The program follows no
+    /// redirect: the person gives the new address.
+    #[error("the page moved; open it in your browser and paste the address that it has now")]
+    Moved,
+    /// The name of the site leads to a machine of this computer or of its network. The
+    /// program reads pages of the open web only.
+    #[error("the address leads to this computer or its network, not to a site")]
+    NotPublic,
+    /// The page is larger than the program reads.
+    #[error("the page is larger than a recipe page")]
+    TooLarge,
+    /// The page was read, and it holds no recipe in the form that the program reads: no
+    /// recipe block, a block that is not a recipe, or a recipe without an ingredient.
+    #[error("the page holds no recipe that the program can read")]
+    NoRecipe,
+}
+
+/// The recipe pages of the open web. The one implementation reads a page over HTTPS.
+#[expect(
+    async_fn_in_trait,
+    reason = "a native async fn in a port (REAS-ARCH-006); a test double answers without a connection"
+)]
+pub trait RecipePages {
+    /// Reads the page at `address` and gives the recipe in it.
+    ///
+    /// # Errors
+    ///
+    /// - [`PageError::NotPublic`] when the name of the site leads to this computer or to
+    ///   its network.
+    /// - [`PageError::Unreachable`] when the page does not answer, or answers with an error.
+    /// - [`PageError::Moved`] when the site answers with a redirect.
+    /// - [`PageError::TooLarge`] when the page is larger than the program reads.
+    /// - [`PageError::NoRecipe`] when the page holds no recipe that the program can read.
+    async fn recipe(&self, address: &PageAddress) -> Result<PageRecipe, PageError>;
 }

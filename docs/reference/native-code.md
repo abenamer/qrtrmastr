@@ -4,7 +4,7 @@ title: Unsafe and native code in the dependencies
 description: The count of unsafe items for each package of the build, the dependencies that outside data reaches and that hold unsafe code, and what Miri cannot run in each.
 tags: [security, dependencies, native-code, unsafe]
 generated: { by: "process:claude-code", at: "2026-11-22T02:40:00Z" }
-updated: 2026-12-02
+updated: 2026-12-03
 sources:
   - id: baseline
     resource: ../../unsafe-baseline.tsv
@@ -171,7 +171,7 @@ The last column is what Miri cannot run (REAS-NATIVE-004). Miri runs Rust code. 
 ## What was reviewed, and what was not
 
 * No unsafe code of a dependency was reviewed. REAS-SEC-001 asks for a review with `cargo vet` or a recorded manual review before the first release that uses the dependency. The project has published no release. The list above is what such a review starts from.
-* REAS-NATIVE-004 asks that a path that Miri cannot run is covered by a build with a sanitizer. `cargo fuzz` builds the six fuzz targets with the address sanitizer, so the Rust code of the libraries that the readers call runs under it in each fuzz run, on x86_64 Linux ([ADR 0017](/decisions/0017-fuzz-targets-with-cargo-fuzz-and-a-budget-for-each-stage.md)). No record says which of the 30 packages with a mark a target reaches. No target opens a connection, so none reaches `ring`.
+* REAS-NATIVE-004 asks that a path that Miri cannot run is covered by a build with a sanitizer. `cargo fuzz` builds the seven fuzz targets with the address sanitizer, so the Rust code of the libraries that the readers call runs under it in each fuzz run, on x86_64 Linux ([ADR 0017](/decisions/0017-fuzz-targets-with-cargo-fuzz-and-a-budget-for-each-stage.md)). No record says which of the 30 packages with a mark a target reaches. No target opens a connection, so none reaches `ring`.
 * `libsqlite3-sys` carries the C source of SQLite, which its build script compiles; the count of the table is of its Rust files only, and the C source is not counted and not reviewed. Each row that the SQLite store holds passes it. It is the store of each command (ADR 0032).
 * `ring` and `libsqlite3-sys` are the two packages of the table that carry C or assembly sources. Each byte from the Gmail API passes `ring`; the store has no connection.
 * The [self-audit](/self-audit.md) holds these as gaps.

@@ -75,12 +75,12 @@ GEIGER_VERSION=0.13.0
 UNSAFE_BASELINE=unsafe-baseline.tsv
 UNSAFE_FLOOR=150
 FUZZ_TOOLCHAIN=nightly-2026-11-15
-FUZZ_FLOOR=6
+FUZZ_FLOOR=7
 # The budget of one target in each stage, in seconds (REAS-TEST-003). The fuzz workflow holds
 # the same two numbers in one line, and `lists` fails when it does not.
 FUZZ_PR_SECONDS=30
 FUZZ_NIGHTLY_SECONDS=300
-FUZZ_TARGETS=(takeout mime classify receipt pack gmail_json)
+FUZZ_TARGETS=(takeout mime classify receipt pack gmail_json recipe_page)
 # What the two inner layers may use of the dependencies of Cargo.toml, by the name that Rust
 # writes (REAS-ARCH-002, REAS-DATA-001, REAS-ARCH-005). Every other dependency is a finding
 # there, also one that is added to the manifest later. The domain is pure: values in, values
