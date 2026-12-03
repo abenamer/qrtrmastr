@@ -4,7 +4,7 @@ title: Fetch new receipts from Gmail
 description: The one-time setup of a Google Cloud project and the sign-in, then qm fetch for the receipts that arrived since the last import.
 tags: [runbook, import, gmail]
 generated: { by: "process:claude-code", at: "2026-11-19T20:00:00Z" }
-updated: 2026-11-20
+updated: 2026-12-02
 sources:
   - id: gmail
     resource: ../../src/adapters/mail/gmail.rs
@@ -13,7 +13,7 @@ sources:
 
 # Fetch new receipts from Gmail
 
-`qm fetch` reads the receipts that arrived since the last import, with read-only access ([ADR 0013](/decisions/0013-new-receipts-are-fetched-from-the-gmail-api.md)). The history before that comes from a Takeout export ([Export your FreshDirect mail and import it](/runbooks/takeout-export.md)); do that first. The redaction terms in `config.toml` are needed as for an import.
+`qm fetch` reads the receipts that arrived since the last import, with read-only access ([ADR 0013](/decisions/0013-new-receipts-are-fetched-from-the-gmail-api.md)). The history before that comes from a Takeout export ([Export your FreshDirect mail and import it](/runbooks/takeout-export.md)); do that first. The fetch asks for no redaction terms, as the import does not: the program stores the items of a receipt and no subject and no body of a mail ([ADR 0021](/decisions/0021-store-the-extracted-items-and-not-the-mail.md)).
 
 Google changes the names of the pages of its console. The steps below say what must exist at the end of each; the names are those of November 2026 as the author knew them, not verified against the console.
 
