@@ -4,7 +4,7 @@ title: A recipe from a page that the person chooses
 description: Why the desktop window reads the ingredients of a recipe from a page whose address the person pastes, with no language model and no search by the program, what the window says about a page, what is stored, what could go wrong, and the steps.
 tags: [decision, desktop, app, recipes, security]
 generated: { by: "process:claude-code", at: "2026-12-02T22:00:00Z" }
-updated: 2026-12-02
+updated: 2026-12-03
 sources:
   - id: adapter
     resource: ../../src/adapters/app/mod.rs
@@ -27,7 +27,7 @@ sources:
 
 ## Status
 
-Proposed. The maintainer decided the points of the Context in a conversation on 2026-12-02. He has not read this record, and nothing of it is built. The record was proposed with the number 0035; it took 0036 when the record of REAS 1.9.1-draft reached `main` first with that number.
+Proposed. The maintainer decided the points of the Context in a conversation on 2026-12-02. He approved a mock-up of the screen on 2026-12-03 and has not read this record. Nothing of it is built. The record was proposed with the number 0035; it took 0036 when the record of REAS 1.9.1-draft reached `main` first with that number.
 
 ## Context
 
@@ -38,21 +38,22 @@ The program knows the dishes that the household orders most from restaurants ([A
 * The window shows the meals that he eats most and suggests words to search with. He searches in his browser.
 * He pastes the address of a page, and the window says whether it can read the ingredients of that page.
 * Each meal has a text field of its own for that address.
-* He looks at cooking.nytimes.com first: its recipes are easier to make.
+* He looks at cooking.nytimes.com first: its recipes are easier to make. The window names no site: on 2026-12-03 he asked that the address of a search of that site is not shown.
 
 What a session tried on 2026-12-02. A program that is not signed in got a recipe page of cooking.nytimes.com and read its recipe block: the name, how much it makes, and 15 ingredients, each a line of text such as "1 egg, beaten lightly with 1 teaspoon water". The block is the `application/ld+json` data of the type `Recipe` of schema.org, which many recipe sites put into a page. One page on one day was read; the site can change this.
 
 ## Decision
 
-A dish and its recipe:
+The screen "Recipes":
 
-* The window lists the dishes of "What we eat", the one on the most orders first. Each dish of the list has a text field for the address of a recipe page.
-* Beside the field the window suggests words to search with: the name of the dish and the word "recipe", and the same with the options that the dish usually has. It shows the address of a search of cooking.nytimes.com for the name of the dish, as text with a button that copies it. The window opens no browser and runs no search.
-* The person pastes the address of a recipe page into the field of the dish.
-* The window answers below the field with one of these: it read the recipe, with its title, how much it makes and each ingredient line; or the page cannot be reached; or the page holds no recipe that the program can read. Each answer names what to do next.
-* The person keeps the recipe for the dish, or does not. A dish has one kept recipe; a new one takes the place of the old one after the person says yes.
-* A dish with a kept recipe shows its address in the field, and opens to its ingredients.
-* For a kept recipe the window shows the basket of ADR 0030: for each ingredient the product that the household bought last, or that the thing is new to the orders. An ingredient that is new has a button that adds it to the next order, with the reason "making a recipe" ([ADR 0011](/decisions/0011-essentials-extras-reminders-and-additions-with-a-reason.md)).
+* The window gets a fourth screen, "Recipes". "What we eat" stays a plain list. The maintainer approved a mock-up of the screen on 2026-12-03.
+* The screen lists the dishes of "What we eat", the one on the most orders first: for each its orders, its places, the price of one ordered and the day of the last order.
+* Below a dish the window suggests words to search with: the name of the dish and the word "recipe", and the same with an option that the dish usually has. A click copies the words. The window names no site, opens no browser and runs no search.
+* Each dish has a text field for the address of a recipe page, with the button "Read this recipe". A paste into the field reads the page too.
+* The window answers below the field with one of these: it read the recipe, with its title, how much it makes and each ingredient line; or the page cannot be reached; or the page holds no recipe that the program can read; or the text is no address of a page. Each answer names what to do next.
+* A recipe that was read has the button "Keep this recipe". A dish has one kept recipe; a new one takes the place of the old one after the person says yes.
+* A dish with a kept recipe shows its address in the field, with the title of the recipe.
+* For a recipe that was read or kept the window shows, beside each ingredient line, the item that the rule took from it and what the basket of ADR 0030 says: the product that the household bought last, that the thing is of the pantry, or that it is new to the orders. An ingredient that is new has the button "Add to next order", which adds it with the reason "making a recipe" ([ADR 0011](/decisions/0011-essentials-extras-reminders-and-additions-with-a-reason.md)).
 
 Reading a page:
 
@@ -101,7 +102,7 @@ Each is a pull request:
 
 1. The reader of a recipe page and the rule of the item, with their fixtures, the fuzz target and the results of the rule on real lines. No screen.
 2. The tables and the kept recipe: the use cases to try a page, to keep a recipe and to correct an item.
-3. The list of the dishes with a field for each: the search words, the field for the address, the answer, the ingredients and the basket, and the button that adds a new ingredient to the next order.
+3. The screen "Recipes": the dishes with a field for each, the search words, the answer, the ingredients with what the basket says, and the buttons that keep a recipe and add a new ingredient to the next order.
 
 ## Alternatives
 
