@@ -4,7 +4,7 @@ title: Database schema
 description: The tables and the view of the store in SQLite, how each kind of value is stored, and the rules for a change of the schema.
 tags: [database, schema, sqlite]
 generated: { by: "process:claude-code", at: "2026-11-30T23:30:00Z" }
-updated: 2026-11-30
+updated: 2026-12-03
 sources:
   - id: schema
     resource: ../../migrations-sqlite/0001_schema.sql
@@ -34,6 +34,8 @@ The store is one SQLite file ([ADR 0032](/decisions/0032-the-store-is-one-sqlite
 | `restaurant_order_lines` | One dish of one restaurant order: its place, name, options, count and price. | identity; `(order_id, line_no)` unique |
 | `shop_choices` | One shop of a platform whose shops are of many kinds, and whether it sells food (ADR 0026). The name is there while the shop waits for the choice or sells food; for a shop without food only the hash of the name is there. | `(platform, name_sha256)` |
 | `home_swaps` | One home swap: what a recipe says, what the household uses at home, and whether it is for a reason of diet (ADR 0029). | identity; `recipe_says` unique |
+| `kept_recipes` | One recipe that the person kept for a dish, read from a page that they chose (ADR 0036): the dish, the title, the address of the page, what it makes, the day it was read. A dish has one. | identity; `dish_name` unique |
+| `kept_recipe_lines` | The ingredient lines of a kept recipe, in the order of the page: the line, its item, the version of the rule that took the item, and whether a person gave the item. They go when their recipe goes. | `(recipe_id, line_no)` |
 | `product_preferences` | Per product: muted, note. | `product_id` |
 | `list_additions` | What the user added to the next order by hand: text, reason (`AddReason`), day, and the product when the text names one. | `id` |
 | `purchases` (view) | Lines joined through alias and product to their order's delivery date. What the recommendation reads. | — |

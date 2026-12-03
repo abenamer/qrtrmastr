@@ -2389,3 +2389,348 @@ async fn a_basket_names_the_product_that_the_stored_orders_have_and_the_swap_of_
     );
     assert!(line("jasmine rice").is_none() && line("cooked rice").is_none());
 }
+
+// ---- A recipe from a page (ADR 0036).
+
+/// A double for the recipe pages of the web: it reads the made-up page of the fixtures for
+/// each address, with no connection, and counts how often it was asked.
+struct OnePage(std::sync::atomic::AtomicUsize);
+
+impl qrtrmastr::application::ports::RecipePages for OnePage {
+    async fn recipe(
+        &self,
+        _address: &qrtrmastr::domain::recipe_page::PageAddress,
+    ) -> Result<qrtrmastr::domain::recipe_page::PageRecipe, qrtrmastr::application::ports::PageError>
+    {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        qrtrmastr::adapters::recipe_page::recipe_from_page(include_bytes!(
+            "fixtures/synthetic/pages/fried-rice.html"
+        ))
+    }
+}
+
+#[tokio::test]
+async fn a_recipe_of_a_page_is_kept_for_a_dish_read_back_and_corrected() {
+    use qrtrmastr::application::recipe_kept::Recipes;
+    use qrtrmastr::domain::recipe_page::ItemName;
+
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let recipes = Recipes::new(OnePage(std::sync::atomic::AtomicUsize::new(0)), store);
+    let day = jiff::civil::date(2026, 12, 3);
+
+    assert!(recipes.kept("Fried Rice").await.expect("none").is_none());
+    let (address, recipe) = recipes
+        .read(" https://kitchen.example.com/fried-rice ")
+        .await
+        .expect("the page");
+    let (kept, first) = recipes
+        .keep("Fried Rice", address, recipe, day)
+        .await
+        .expect("kept");
+    assert!(first);
+    // Read back, it is the recipe that was kept.
+    let stored = recipes
+        .kept("Fried Rice")
+        .await
+        .expect("read")
+        .expect("a recipe");
+    assert_eq!(stored, kept);
+    assert_eq!(stored.title, "Weeknight Fried Rice");
+    assert_eq!(
+        stored.address.as_str(),
+        "https://kitchen.example.com/fried-rice"
+    );
+    assert_eq!(stored.read_on, day);
+    assert_eq!(stored.lines.len(), 6);
+
+    // The item of the fifth line, by hand.
+    let corrected = recipes
+        .correct("Fried Rice", 5, "  Jasmine  RICE ")
+        .await
+        .expect("corrected");
+    let fifth = corrected.lines.get(4).expect("the fifth line");
+    assert_eq!(fifth.text, "2 cups cold cooked white rice");
+    assert_eq!(
+        fifth.item.as_ref().map(ItemName::as_str),
+        Some("jasmine rice")
+    );
+    assert!(fifth.corrected);
+}
+
+/// A kept recipe with the lines given, for a dish, from a made-up address.
+fn kept_recipe(
+    dish: &str,
+    title: &str,
+    lines: &[&str],
+) -> qrtrmastr::domain::recipe_page::KeptRecipe {
+    use qrtrmastr::domain::recipe_page::{
+        DishName, IngredientLine, KeptRecipe, PageAddress, PageRecipe,
+    };
+    KeptRecipe::of_page(
+        DishName::parse(dish).expect("a dish"),
+        PageAddress::parse("https://kitchen.example.com/recipe").expect("an address"),
+        PageRecipe {
+            title: title.to_owned(),
+            makes: None,
+            lines: lines
+                .iter()
+                .map(|line| IngredientLine::of((*line).to_owned()))
+                .collect(),
+        },
+        jiff::civil::date(2026, 12, 3),
+    )
+    .expect("a kept recipe")
+}
+
+#[tokio::test]
+async fn a_dish_has_one_kept_recipe_and_a_new_one_takes_the_place_of_the_old_with_its_lines() {
+    use qrtrmastr::application::ports::KeptRecipes;
+    use qrtrmastr::domain::recipe_page::{DishName, ItemName};
+
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let dish = |name: &str| DishName::parse(name).expect("a dish");
+    assert!(store.all_kept().await.expect("none").is_empty());
+    assert!(store.kept(&dish("Soup")).await.expect("none").is_none());
+
+    let soup = kept_recipe("Soup", "Onion Soup", &["2 onions", "1 quart stock", "Salt"]);
+    let stew = kept_recipe("A Stew", "Beef Stew", &["1 pound beef"]);
+    assert!(store.keep(&soup).await.expect("kept"));
+    assert!(store.keep(&stew).await.expect("kept"));
+    // Each, in the order of the names of the dishes; the names are two dishes.
+    assert_eq!(
+        store.all_kept().await.expect("two"),
+        [stew.clone(), soup.clone()]
+    );
+    assert_eq!(store.kept(&dish("Soup")).await.expect("read"), Some(soup));
+    assert_eq!(
+        (
+            count(&pool, "select count(*) from kept_recipes").await,
+            count(&pool, "select count(*) from kept_recipe_lines").await
+        ),
+        (2, 4)
+    );
+
+    // A corrected item, then a new recipe for the dish: the old lines and the corrected
+    // item go, and the other dish is as it was.
+    let item = ItemName::parse("yellow onions").expect("an item");
+    assert!(
+        store
+            .correct_item(&dish("Soup"), 1, Some(&item))
+            .await
+            .expect("corrected")
+    );
+    let leek = kept_recipe("Soup", "Leek Soup", &["3 leeks"]);
+    assert!(!store.keep(&leek).await.expect("kept again"));
+    assert_eq!(store.kept(&dish("Soup")).await.expect("read"), Some(leek));
+    assert_eq!(store.kept(&dish("A Stew")).await.expect("read"), Some(stew));
+    assert_eq!(
+        (
+            count(&pool, "select count(*) from kept_recipes").await,
+            count(&pool, "select count(*) from kept_recipe_lines").await
+        ),
+        (2, 2)
+    );
+
+    // A text with the signs of SQL is a text: a dish, a title and a line.
+    let hostile = kept_recipe(
+        "x'); drop table kept_recipes; --",
+        "t\"; delete from kept_recipe_lines; --",
+        &["1 cup '); drop table kept_recipe_lines; --"],
+    );
+    assert!(store.keep(&hostile).await.expect("kept"));
+    assert_eq!(
+        store.kept(&hostile.dish).await.expect("read"),
+        Some(hostile)
+    );
+    assert_eq!(count(&pool, "select count(*) from kept_recipes").await, 3);
+}
+
+#[tokio::test]
+async fn an_item_is_corrected_on_one_line_of_one_dish_and_not_where_there_is_no_line() {
+    use qrtrmastr::application::ports::KeptRecipes;
+    use qrtrmastr::domain::recipe_page::{DishName, ItemName};
+
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let dish = |name: &str| DishName::parse(name).expect("a dish");
+    store
+        .keep(&kept_recipe(
+            "Soup",
+            "Onion Soup",
+            &["2 onions", "1 quart stock"],
+        ))
+        .await
+        .expect("kept");
+    store
+        .keep(&kept_recipe(
+            "Stew",
+            "Beef Stew",
+            &["2 onions", "1 pound beef"],
+        ))
+        .await
+        .expect("kept");
+    let item = ItemName::parse("leeks").expect("an item");
+
+    // No such line, and no such dish: nothing changes.
+    for (name, line_no) in [("Soup", 0), ("Soup", 3), ("Soup", usize::MAX), ("Broth", 1)] {
+        assert!(
+            !store
+                .correct_item(&dish(name), line_no, Some(&item))
+                .await
+                .expect("no line"),
+            "{name} {line_no}"
+        );
+    }
+    let (corrected,): (i64,) =
+        sqlx::query_as("select count(*) from kept_recipe_lines where corrected = 1")
+            .fetch_one(&pool)
+            .await
+            .expect("count");
+    assert_eq!(corrected, 0);
+
+    // The first and the last line of one dish; the same line of the other dish stays.
+    assert!(
+        store
+            .correct_item(&dish("Soup"), 1, Some(&item))
+            .await
+            .expect("corrected")
+    );
+    assert!(
+        store
+            .correct_item(&dish("Soup"), 2, None)
+            .await
+            .expect("corrected")
+    );
+    let soup = store
+        .kept(&dish("Soup"))
+        .await
+        .expect("read")
+        .expect("a recipe");
+    let lines: Vec<(Option<&str>, bool)> = soup
+        .lines
+        .iter()
+        .map(|line| (line.item.as_ref().map(ItemName::as_str), line.corrected))
+        .collect();
+    assert_eq!(lines, vec![(Some("leeks"), true), (None, true)]);
+    let stew = store
+        .kept(&dish("Stew"))
+        .await
+        .expect("read")
+        .expect("a recipe");
+    assert!(stew.lines.iter().all(|line| !line.corrected));
+    assert_eq!(
+        stew.lines
+            .first()
+            .and_then(|line| line.item.as_ref())
+            .map(ItemName::as_str),
+        Some("onions")
+    );
+    // Each line has the version of the rule that read it.
+    let versions: Vec<(i64,)> =
+        sqlx::query_as("select distinct item_rule_version from kept_recipe_lines")
+            .fetch_all(&pool)
+            .await
+            .expect("versions");
+    assert_eq!(
+        versions,
+        vec![(i64::from(qrtrmastr::domain::recipe_page::ITEM_RULE_VERSION),)]
+    );
+}
+
+#[tokio::test]
+async fn a_kept_recipe_whose_line_cannot_be_stored_leaves_the_recipe_of_before() {
+    use qrtrmastr::application::ports::KeptRecipes;
+
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let before = kept_recipe("Soup", "Onion Soup", &["2 onions", "1 quart stock"]);
+    store.keep(&before).await.expect("kept");
+    // The store refuses one line by a trigger of the test, so that the second line of a
+    // new recipe fails after its recipe and its first line were written
+    // (REAS-DATA-002: the first writes are rolled back).
+    sqlx::query(
+        "create trigger refuse_a_line before insert on kept_recipe_lines \
+         when new.line_text = 'refused by the test' \
+         begin select raise(abort, 'refused'); end",
+    )
+    .execute(&pool)
+    .await
+    .expect("a trigger");
+    let new = kept_recipe(
+        "Soup",
+        "Leek Soup",
+        &["3 leeks", "refused by the test", "Salt"],
+    );
+    let result = store.keep(&new).await;
+    assert!(
+        matches!(result, Err(StoreError::Database { .. })),
+        "{result:?}"
+    );
+    // The recipe of before is there with its lines, and nothing of the new one.
+    assert_eq!(store.kept(&before.dish).await.expect("read"), Some(before));
+    assert_eq!(
+        (
+            count(&pool, "select count(*) from kept_recipes").await,
+            count(&pool, "select count(*) from kept_recipe_lines").await
+        ),
+        (1, 2)
+    );
+    // A positive control: without the refused line the same recipe is stored.
+    let good = kept_recipe("Soup", "Leek Soup", &["3 leeks", "Salt"]);
+    assert!(!store.keep(&good).await.expect("kept"));
+    assert_eq!(store.kept(&good.dish).await.expect("read"), Some(good));
+}
+
+#[tokio::test]
+async fn a_stored_recipe_that_the_domain_refuses_is_an_invalid_row_with_its_table_and_number() {
+    use qrtrmastr::application::ports::KeptRecipes;
+
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let soup = kept_recipe("Soup", "Onion Soup", &["2 onions"]);
+    for change in [
+        "update kept_recipes set address = 'http://127.0.0.1/recipe'",
+        "update kept_recipes set title = ''",
+        "update kept_recipes set read_on = 'tomorrow'",
+        "update kept_recipes set dish_name = '---'",
+        "update kept_recipe_lines set item = '123'",
+        "update kept_recipe_lines set line_text = ' '",
+        "delete from kept_recipe_lines",
+    ] {
+        store.keep(&soup).await.expect("kept");
+        let (id,): (i64,) = sqlx::query_as("select id from kept_recipes")
+            .fetch_one(&pool)
+            .await
+            .expect("id");
+        sqlx::query(sqlx::AssertSqlSafe(change))
+            .execute(&pool)
+            .await
+            .expect("the change");
+        let result = store.all_kept().await;
+        assert!(
+            matches!(&result, Err(StoreError::InvalidRow { table: "kept_recipes", id: row, .. }) if *row == id),
+            "{change}: {result:?}"
+        );
+        sqlx::query("delete from kept_recipes")
+            .execute(&pool)
+            .await
+            .expect("clean");
+    }
+    // The lines of a recipe go with it: the foreign key removes them.
+    store.keep(&soup).await.expect("kept");
+    sqlx::query("delete from kept_recipes")
+        .execute(&pool)
+        .await
+        .expect("clean");
+    assert_eq!(
+        count(&pool, "select count(*) from kept_recipe_lines").await,
+        0
+    );
+}

@@ -20,7 +20,7 @@ use crate::domain::list::{Addition, ItemText};
 use crate::domain::meal::{MealName, MealReceipt};
 use crate::domain::merge::{AliasFacts, Move};
 use crate::domain::receipt::Receipt;
-use crate::domain::recipe_page::{PageAddress, PageRecipe};
+use crate::domain::recipe_page::{DishName, ItemName, KeptRecipe, PageAddress, PageRecipe};
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
     AddReason, MessageKind, ParseOutcome, ParseState, Platform, SenderCheck, SoldBy,
@@ -803,7 +803,7 @@ pub enum ParseAttempt {
 
 /// Why the recipe of a page could not be read (ADR 0036). No variant holds a text of the
 /// page or of the site.
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum PageError {
     /// The page did not answer: the name of the site was not found, the connection failed
     /// or took too long, or the site answered with an error. The value is a fixed text
@@ -844,4 +844,48 @@ pub trait RecipePages {
     /// - [`PageError::TooLarge`] when the page is larger than the program reads.
     /// - [`PageError::NoRecipe`] when the page holds no recipe that the program can read.
     async fn recipe(&self, address: &PageAddress) -> Result<PageRecipe, PageError>;
+}
+
+/// The recipes that the person kept, one for a dish (ADR 0036).
+#[expect(
+    async_fn_in_trait,
+    reason = "a native async fn in a port (REAS-ARCH-006); each use case runs on the task of the caller"
+)]
+pub trait KeptRecipes {
+    /// Stores a recipe for its dish, with its lines, in one transaction. A recipe that the
+    /// dish had is replaced, with its lines and their corrected items. `true` when the dish
+    /// had none before.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] when the connection or a statement fails; nothing of the
+    /// new recipe is stored then, and the old one stays.
+    async fn keep(&self, recipe: &KeptRecipe) -> Result<bool, StoreError>;
+    /// The recipe that the dish has; `None` when it has none.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored recipe or line is not a value that the
+    ///   domain accepts.
+    async fn kept(&self, dish: &DishName) -> Result<Option<KeptRecipe>, StoreError>;
+    /// Each kept recipe, in the order of the names of the dishes.
+    ///
+    /// # Errors
+    ///
+    /// As [`KeptRecipes::kept`].
+    async fn all_kept(&self) -> Result<Vec<KeptRecipe>, StoreError>;
+    /// Gives the line `line_no` of the recipe of a dish the item of a person, or no item.
+    /// The first line has the number 1. `false` when the dish has no recipe or the recipe
+    /// has no such line.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Database`] when the connection or the statement fails.
+    async fn correct_item(
+        &self,
+        dish: &DishName,
+        line_no: usize,
+        item: Option<&ItemName>,
+    ) -> Result<bool, StoreError>;
 }

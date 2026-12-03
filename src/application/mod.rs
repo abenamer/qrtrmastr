@@ -13,6 +13,7 @@ pub mod migrate;
 pub mod outline;
 pub mod parse;
 pub mod ports;
+pub mod recipe_kept;
 pub mod recommend;
 
 /// Adds one to a counter of a run report.

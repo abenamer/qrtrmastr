@@ -298,6 +298,193 @@ pub fn item_of(line: &str) -> Option<String> {
     })
 }
 
+/// Why a text is no name of a dish, no item, or no text of a stored recipe.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum KeptRecipeError {
+    /// The name of a dish has no letter and no digit, is longer than [`TITLE_MAX`]
+    /// characters, or has a control character.
+    #[error("that is no name of a dish")]
+    Dish,
+    /// An item has no letter, is longer than [`LINE_MAX`] characters, or has a control
+    /// character.
+    #[error("an item is the plain name of a thing, in at most {LINE_MAX} characters")]
+    Item,
+    /// A title, what a recipe makes or an ingredient line is empty, too long, or has a
+    /// control character; or the recipe has no line, or more than [`LINES_MAX`].
+    #[error("the recipe is not one that the program reads")]
+    Recipe,
+}
+
+/// A text without spaces at its ends, with a letter or a digit, of at most `most`
+/// characters and with no control character.
+fn plain_text(raw: &str, most: usize) -> Option<&str> {
+    let text = raw.trim();
+    (text.chars().any(char::is_alphanumeric)
+        && text.chars().count() <= most
+        && !text.chars().any(char::is_control))
+    .then_some(text)
+}
+
+/// The name of a dish, as "What we eat" lists it: the key of a kept recipe. The name is a
+/// text of a receipt, which a restaurant wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DishName(String);
+
+impl DishName {
+    /// Reads the name of a dish, without the spaces at its ends.
+    ///
+    /// # Errors
+    ///
+    /// [`KeptRecipeError::Dish`] when the text has no letter and no digit, is longer than
+    /// [`TITLE_MAX`] characters, or has a control character.
+    pub fn parse(raw: &str) -> Result<Self, KeptRecipeError> {
+        plain_text(raw, TITLE_MAX)
+            .map(|text| Self(text.to_owned()))
+            .ok_or(KeptRecipeError::Dish)
+    }
+
+    /// The name.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The item of an ingredient line, as a person corrects it: small letters, one space
+/// between words. It has the form of what [`item_of`] gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemName(String);
+
+impl ItemName {
+    /// Reads an item that a person typed.
+    ///
+    /// # Errors
+    ///
+    /// [`KeptRecipeError::Item`] when the text has no letter, is longer than [`LINE_MAX`]
+    /// characters in small letters, or has a control character.
+    pub fn parse(raw: &str) -> Result<Self, KeptRecipeError> {
+        let text = raw
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        if text.chars().any(char::is_alphabetic)
+            && text.chars().count() <= LINE_MAX
+            && !text.chars().any(char::is_control)
+        {
+            Ok(Self(text))
+        } else {
+            Err(KeptRecipeError::Item)
+        }
+    }
+
+    /// The item.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// One ingredient line of a kept recipe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptLine {
+    /// The line as the page has it.
+    pub text: String,
+    /// The item of the line; `None` when the rule found none and no person gave one.
+    pub item: Option<ItemName>,
+    /// Whether a person gave the item. A later version of the rule does not change it.
+    pub corrected: bool,
+}
+
+/// A recipe that the person kept for a dish: where it is from, and its lines.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptRecipe {
+    /// The dish that the recipe is for.
+    pub dish: DishName,
+    /// The address of the page.
+    pub address: PageAddress,
+    /// The title of the recipe.
+    pub title: String,
+    /// How much it makes; `None` when the page says none.
+    pub makes: Option<String>,
+    /// The day the page was read.
+    pub read_on: jiff::civil::Date,
+    /// The ingredient lines, in the order of the page.
+    pub lines: Vec<KeptLine>,
+}
+
+impl KeptRecipe {
+    /// Makes a kept recipe from its parts: from a page that was read now, or from the
+    /// store. Each text goes through the same checks, so a recipe that is read back is one
+    /// that the reader of a page could have given.
+    ///
+    /// # Errors
+    ///
+    /// - [`KeptRecipeError::Recipe`] when the title, what it makes or a line is empty, too
+    ///   long or has a control character; or when there is no line, or more than
+    ///   [`LINES_MAX`].
+    /// - [`KeptRecipeError::Item`] when an item of a line is no item.
+    pub fn new(
+        dish: DishName,
+        address: PageAddress,
+        title: &str,
+        makes: Option<&str>,
+        read_on: jiff::civil::Date,
+        lines: Vec<(String, Option<String>, bool)>,
+    ) -> Result<Self, KeptRecipeError> {
+        let title = plain_text(title, TITLE_MAX).ok_or(KeptRecipeError::Recipe)?;
+        let makes = makes
+            .map(|text| plain_text(text, TITLE_MAX).ok_or(KeptRecipeError::Recipe))
+            .transpose()?;
+        if lines.is_empty() || lines.len() > LINES_MAX {
+            return Err(KeptRecipeError::Recipe);
+        }
+        let lines = lines
+            .into_iter()
+            .map(|(text, item, corrected)| {
+                let text = plain_text(&text, LINE_MAX).ok_or(KeptRecipeError::Recipe)?;
+                Ok(KeptLine {
+                    text: text.to_owned(),
+                    item: item.as_deref().map(ItemName::parse).transpose()?,
+                    corrected,
+                })
+            })
+            .collect::<Result<Vec<_>, KeptRecipeError>>()?;
+        Ok(Self {
+            dish,
+            address,
+            title: title.to_owned(),
+            makes: makes.map(str::to_owned),
+            read_on,
+            lines,
+        })
+    }
+
+    /// The recipe of a page, kept for a dish on the day it was read. No item is corrected.
+    ///
+    /// # Errors
+    ///
+    /// As [`KeptRecipe::new`].
+    pub fn of_page(
+        dish: DishName,
+        address: PageAddress,
+        recipe: PageRecipe,
+        read_on: jiff::civil::Date,
+    ) -> Result<Self, KeptRecipeError> {
+        let lines = recipe
+            .lines
+            .into_iter()
+            .map(|line| (line.text, line.item, false))
+            .collect();
+        Self::new(
+            dish,
+            address,
+            &recipe.title,
+            recipe.makes.as_deref(),
+            read_on,
+            lines,
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -412,6 +599,164 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn a_recipe_of_a_page_is_kept_for_a_dish_with_its_lines_and_no_corrected_item() {
+        let recipe = PageRecipe {
+            title: "Weeknight Fried Rice".to_owned(),
+            makes: Some("2 servings".to_owned()),
+            lines: vec![
+                IngredientLine::of("1 egg, beaten".to_owned()),
+                IngredientLine::of("1/2 cup".to_owned()),
+            ],
+        };
+        let kept = KeptRecipe::of_page(
+            DishName::parse(" Fried Rice ").expect("a dish"),
+            PageAddress::parse("https://kitchen.example.com/fried-rice").expect("an address"),
+            recipe,
+            jiff::civil::date(2026, 12, 3),
+        )
+        .expect("a kept recipe");
+        assert_eq!(kept.dish.as_str(), "Fried Rice");
+        assert_eq!(kept.title, "Weeknight Fried Rice");
+        let lines: Vec<(&str, Option<&str>, bool)> = kept
+            .lines
+            .iter()
+            .map(|line| {
+                (
+                    line.text.as_str(),
+                    line.item.as_ref().map(ItemName::as_str),
+                    line.corrected,
+                )
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                ("1 egg, beaten", Some("egg"), false),
+                ("1/2 cup", None, false)
+            ]
+        );
+        assert_eq!(
+            ItemName::parse("  Brown   RICE ")
+                .expect("an item")
+                .as_str(),
+            "brown rice"
+        );
+    }
+
+    #[test]
+    fn a_name_of_a_dish_and_an_item_are_refused_at_their_limits_and_with_a_control_character() {
+        // A dish: 1 to 200 characters, with a letter or a digit.
+        assert!(DishName::parse(&"d".repeat(TITLE_MAX)).is_ok());
+        assert_eq!(
+            DishName::parse("#1 Special").expect("a dish").as_str(),
+            "#1 Special"
+        );
+        for text in [
+            "",
+            "   ",
+            "---",
+            &"d".repeat(TITLE_MAX + 1),
+            "Fried\nRice",
+            "Fried\u{7}Rice",
+        ] {
+            assert_eq!(
+                DishName::parse(text),
+                Err(KeptRecipeError::Dish),
+                "{text:?}"
+            );
+        }
+        // An item: a letter, at most 300 characters in small letters.
+        assert!(ItemName::parse(&"i".repeat(LINE_MAX)).is_ok());
+        for text in [
+            "",
+            "  ",
+            "123",
+            "1/2",
+            &"i".repeat(LINE_MAX + 1),
+            "brown\u{7}rice",
+            &"\u{130}".repeat(LINE_MAX),
+        ] {
+            assert_eq!(
+                ItemName::parse(text),
+                Err(KeptRecipeError::Item),
+                "{text:?}"
+            );
+        }
+        // A line break between two words is a space, as in a line that the reader cleaned.
+        assert_eq!(
+            ItemName::parse("brown\nrice").expect("an item").as_str(),
+            "brown rice"
+        );
+    }
+
+    #[test]
+    fn a_kept_recipe_is_refused_when_a_text_of_it_is_not_one_of_a_recipe() {
+        let make =
+            |title: &str, makes: Option<&str>, lines: Vec<(String, Option<String>, bool)>| {
+                KeptRecipe::new(
+                    DishName::parse("Soup").expect("a dish"),
+                    PageAddress::parse("https://kitchen.example.com/soup").expect("an address"),
+                    title,
+                    makes,
+                    jiff::civil::date(2026, 12, 3),
+                    lines,
+                )
+            };
+        let line = |text: &str| (text.to_owned(), None, false);
+        // At each limit it is taken, with its texts without the spaces at their ends.
+        let at = make(
+            &format!(" {} ", "t".repeat(TITLE_MAX)),
+            Some(&"m".repeat(TITLE_MAX)),
+            vec![line(&"l".repeat(LINE_MAX)); LINES_MAX],
+        )
+        .expect("a recipe");
+        assert_eq!((at.title.len(), at.lines.len()), (TITLE_MAX, LINES_MAX));
+        assert!(make("Soup", None, vec![line("1 onion")]).is_ok());
+        // One above each limit, and each text that is empty or has a control character.
+        for (title, makes, lines) in [
+            ("", None, vec![line("1 onion")]),
+            ("  ", None, vec![line("1 onion")]),
+            ("So\u{7}up", None, vec![line("1 onion")]),
+            (&*"t".repeat(TITLE_MAX + 1), None, vec![line("1 onion")]),
+            ("Soup", Some(""), vec![line("1 onion")]),
+            (
+                "Soup",
+                Some(&*"m".repeat(TITLE_MAX + 1)),
+                vec![line("1 onion")],
+            ),
+            ("Soup", None, Vec::new()),
+            ("Soup", None, vec![line("1 onion"); LINES_MAX + 1]),
+            ("Soup", None, vec![line("1 onion"), line(" ")]),
+            ("Soup", None, vec![line(&"l".repeat(LINE_MAX + 1))]),
+            ("Soup", None, vec![line("1\nonion")]),
+        ] {
+            assert_eq!(
+                make(title, makes, lines).err(),
+                Some(KeptRecipeError::Recipe),
+                "{title:?} {makes:?}"
+            );
+        }
+        // An item of a line that is no item.
+        let bad_item = vec![("1 onion".to_owned(), Some("123".to_owned()), true)];
+        assert_eq!(
+            make("Soup", None, bad_item).err(),
+            Some(KeptRecipeError::Item)
+        );
+        // A corrected item is kept as it is, with its mark.
+        let corrected = make(
+            "Soup",
+            None,
+            vec![("1 onion".to_owned(), Some("Red  Onion".to_owned()), true)],
+        )
+        .expect("a recipe");
+        let first = corrected.lines.first().expect("a line");
+        assert_eq!(
+            (first.item.as_ref().map(ItemName::as_str), first.corrected),
+            (Some("red onion"), true)
+        );
     }
 
     #[test]

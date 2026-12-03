@@ -2,6 +2,7 @@
 
 ## 0.1.0 — unreleased
 
+- Development: the program can keep a recipe that it read from a page for a dish, and take the item of a line from a person ([ADR 0036](docs/decisions/0036-a-recipe-from-a-page-that-the-person-chooses.md), step 2 of 3). The database gets two tables at the next start of a command. No command and no screen uses them yet.
 - Development: the program can read the ingredients of a recipe from a page of a recipe site ([ADR 0036](docs/decisions/0036-a-recipe-from-a-page-that-the-person-chooses.md), step 1 of 3). No command and no screen uses it yet. The fuzz targets are seven.
 - The vendored REAS standard is 1.9.1-draft ([ADR 0035](docs/decisions/0035-reas-1-9-1-draft-and-its-execution-protocol.md)). Nothing of the program changes. `AGENTS.md` has the execution protocol of that version: a working slice first, the hardening after it, and a stop with a short report when a correction grows.
 - The desktop window has the screen "Next order", and opens on it ([ADR 0033](docs/decisions/0033-the-desktop-window-is-a-thin-tauri-shell.md), step 3): what your next grocery order most likely holds, as `qm due` lists it. Tick the rows that you want and copy them as text. Add an item by hand with its reason, and take it off again.

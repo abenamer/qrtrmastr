@@ -17,9 +17,9 @@ use super::values::{
 use super::{SqliteStore, database_error};
 use crate::application::ports::{
     AliasOverview, AliasRequest, AttemptRecord, Catalog, GroceryStore, HomeSwaps, InsertOutcome,
-    KnownShops, MealFinish, MealStore, MealWritten, NewAddition, NewRawMessage, ParseFinish,
-    PendingMessage, ProductLabel, RawMessageStore, ShopChanged, ShopChoice, ShopChoices,
-    ShoppingList, StoreError,
+    KeptRecipes, KnownShops, MealFinish, MealStore, MealWritten, NewAddition, NewRawMessage,
+    ParseFinish, PendingMessage, ProductLabel, RawMessageStore, ShopChanged, ShopChoice,
+    ShopChoices, ShoppingList, StoreError,
 };
 use crate::domain::eaten::DishLine;
 use crate::domain::ids::{AdditionId, AliasId, MessageKey, OrderNumber, ProductId, RawMessageId};
@@ -27,6 +27,7 @@ use crate::domain::list::{Addition, ItemText};
 use crate::domain::meal::MealName;
 use crate::domain::merge::{AliasFacts, Move};
 use crate::domain::money::Money;
+use crate::domain::recipe_page::{DishName, ITEM_RULE_VERSION, ItemName, KeptRecipe, PageAddress};
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{AddReason, KeyKind, MessageKind, ParseState, Platform, SoldBy};
 use crate::domain::swap::Swap;
@@ -469,6 +470,132 @@ impl HomeSwaps for SqliteStore {
             .map_err(|e| database_error("remove home swap", e))?
             .rows_affected();
         Ok(removed > 0)
+    }
+}
+
+/// One row of `kept_recipes`: its number, the dish, the title, the address, what it makes
+/// and the day it was read.
+type KeptRecipeRow = (i64, String, String, String, Option<String>, String);
+
+impl SqliteStore {
+    /// The kept recipe of one row, with its lines. Each text goes through the constructors
+    /// of the domain.
+    async fn kept_recipe_of(&self, row: KeptRecipeRow) -> Result<KeptRecipe, StoreError> {
+        let (id, dish, title, address, makes, read_on) = row;
+        let lines: Vec<(String, Option<String>, bool)> = sqlx::query_as(
+            "select line_text, item, corrected from kept_recipe_lines \
+             where recipe_id = ?1 order by line_no",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list the lines of a kept recipe", e))?;
+        let dish = DishName::parse(&dish).map_err(|e| invalid_row("kept_recipes", id, &e))?;
+        let address =
+            PageAddress::parse(&address).map_err(|e| invalid_row("kept_recipes", id, &e))?;
+        let read_on = date("kept_recipes", id, &read_on)?;
+        KeptRecipe::new(dish, address, &title, makes.as_deref(), read_on, lines)
+            .map_err(|e| invalid_row("kept_recipes", id, &e))
+    }
+}
+
+impl KeptRecipes for SqliteStore {
+    async fn keep(&self, recipe: &KeptRecipe) -> Result<bool, StoreError> {
+        let mut tx = self.begin().await?;
+        // The lines of the old recipe go with it: the foreign key removes them.
+        let replaced = sqlx::query("delete from kept_recipes where dish_name = ?1")
+            .bind(recipe.dish.as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database_error("remove the kept recipe of before", e))?
+            .rows_affected();
+        let id = sqlx::query(
+            "insert into kept_recipes (dish_name, title, address, makes, read_on, kept_at) \
+             values (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .bind(recipe.dish.as_str())
+        .bind(&recipe.title)
+        .bind(recipe.address.as_str())
+        .bind(recipe.makes.as_deref())
+        .bind(date_text(recipe.read_on))
+        .bind(now_text())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| database_error("store a kept recipe", e))?
+        .last_insert_rowid();
+        for (line_no, line) in (1_i64..).zip(&recipe.lines) {
+            sqlx::query(
+                "insert into kept_recipe_lines \
+                 (recipe_id, line_no, line_text, item, item_rule_version, corrected) \
+                 values (?1, ?2, ?3, ?4, ?5, ?6)",
+            )
+            .bind(id)
+            .bind(line_no)
+            .bind(&line.text)
+            .bind(line.item.as_ref().map(ItemName::as_str))
+            .bind(i64::from(ITEM_RULE_VERSION))
+            .bind(line.corrected)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database_error("store a line of a kept recipe", e))?;
+        }
+        tx.commit().await.map_err(|e| database_error("commit", e))?;
+        Ok(replaced == 0)
+    }
+
+    async fn kept(&self, dish: &DishName) -> Result<Option<KeptRecipe>, StoreError> {
+        let row: Option<KeptRecipeRow> = sqlx::query_as(
+            "select id, dish_name, title, address, makes, read_on from kept_recipes \
+             where dish_name = ?1",
+        )
+        .bind(dish.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| database_error("read a kept recipe", e))?;
+        match row {
+            Some(row) => Ok(Some(self.kept_recipe_of(row).await?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn all_kept(&self) -> Result<Vec<KeptRecipe>, StoreError> {
+        let rows: Vec<KeptRecipeRow> = sqlx::query_as(
+            "select id, dish_name, title, address, makes, read_on from kept_recipes \
+             order by dish_name",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list the kept recipes", e))?;
+        let mut recipes = Vec::with_capacity(rows.len());
+        for row in rows {
+            recipes.push(self.kept_recipe_of(row).await?);
+        }
+        Ok(recipes)
+    }
+
+    async fn correct_item(
+        &self,
+        dish: &DishName,
+        line_no: usize,
+        item: Option<&ItemName>,
+    ) -> Result<bool, StoreError> {
+        // A number that the store cannot hold is the number of no line.
+        let Ok(line_no) = i64::try_from(line_no) else {
+            return Ok(false);
+        };
+        let changed = sqlx::query(
+            "update kept_recipe_lines set item = ?1, corrected = 1 \
+             where line_no = ?2 \
+             and recipe_id = (select id from kept_recipes where dish_name = ?3)",
+        )
+        .bind(item.map(ItemName::as_str))
+        .bind(line_no)
+        .bind(dish.as_str())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| database_error("correct the item of a line", e))?
+        .rows_affected();
+        Ok(changed == 1)
     }
 }
 
