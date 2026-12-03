@@ -76,3 +76,10 @@ path = "fuzz_targets/gmail_json.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "recipe_page"
+path = "fuzz_targets/recipe_page.rs"
+test = false
+doc = false
+bench = false

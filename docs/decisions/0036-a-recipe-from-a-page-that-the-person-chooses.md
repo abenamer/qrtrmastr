@@ -27,7 +27,7 @@ sources:
 
 ## Status
 
-Proposed. The maintainer decided the points of the Context in a conversation on 2026-12-02. He approved a mock-up of the screen on 2026-12-03 and has not read this record. Nothing of it is built. The record was proposed with the number 0035; it took 0036 when the record of REAS 1.9.1-draft reached `main` first with that number.
+Accepted by the maintainer on 2026-12-03. He decided the points of the Context on 2026-12-02, approved a mock-up of the screen on 2026-12-03, and then accepted the record with what a session proposed in it. Step 1 is built; no screen yet. The record was proposed with the number 0035; it took 0036 when the record of REAS 1.9.1-draft reached `main` first with that number.
 
 ## Context
 
@@ -57,12 +57,13 @@ The screen "Recipes":
 
 Reading a page:
 
-* The system shall read only an address that starts with `https://` and names a host by a name: no address of a number, no `localhost`, no port.
+* The system shall read only an address that starts with `https://` and names a host by a name: no address of a number, no `localhost`, no port. The last part of the name has letters only, or is a name in the form of other alphabets (`xn--`): each form of a number address that a lookup reads, such as `127.1` and `0x7f.0x1`, has a last part with a digit.
+* The system shall use no proxy, also when a variable of the environment names one: a proxy looks the name up itself and gets the address of the page.
 * The system shall follow no redirect. When a page answers with one, the window says that the page moved and asks for its new address.
 * The system shall read at most 4 mebibytes of a page and wait at most 30 seconds, and shall send no cookie and no sign-in.
-* The system shall read the `application/ld+json` blocks of the page and nothing else of it, and shall run nothing of the page.
+* The system shall read the `application/ld+json` blocks of the page and nothing else of it, and shall run nothing of the page. It finds the blocks in one pass over the text of the page and builds no tree of the page: the time of the reading grows with the size of the page and no faster.
 * A page has a recipe when a block has the type `Recipe` and a list `recipeIngredient` with one line or more. The program takes the name, `recipeYield` and the lines. It takes no method, no picture and no text of a person.
-* An ingredient line gets its item, the plain name that the basket matches on, by a rule without a model: the amount, the unit and what is in parentheses or after a comma are taken off. The rule is version 1 of a parser. It is tested on fixtures that are made up, and its results on a list of real lines of public pages are in this record before the screen uses it.
+* An ingredient line gets its item, the plain name that the basket matches on, by a rule without a model. What is in parentheses is taken off. The line is read in its parts between commas, and the item comes from the first part that names a thing: of two things with "or" between them the first; without words after it such as "to taste"; and without the words of an amount at its start, which are a number, a unit, and a word that says how the thing is cut, kept or sized. The rule is version 1 of a parser. It is tested on fixtures that are made up, and its results on a list of real lines of public pages are in this record before the screen uses it.
 * The person sees each line and its item, and corrects an item that is wrong.
 
 What is stored:
@@ -79,7 +80,7 @@ Where the code is:
 
 ## What could go wrong
 
-1. The address names a machine of the person or of their network, and the window reads a page that the open web cannot. The system shall refuse an address without a host name, with a port, or with `localhost`, and shall follow no redirect. A name that leads to a private address is not prevented by this; the answer of such a page is read as a recipe page only, and nothing of it is shown but a recipe. Step 1 decides whether the reader also refuses a name that leads to a private address, after the name is looked up, and records the decision here.
+1. The address names a machine of the person or of their network, and the window reads a page that the open web cannot. The system shall refuse an address without a host name, with a port, or with `localhost`, and shall follow no redirect. A name that leads to a private address is not prevented by this; the answer of such a page is read as a recipe page only, and nothing of it is shown but a recipe. Decided in step 1: the reader looks the name up before it asks for the page, and refuses the name when one of its addresses is not of the open web: of this computer, of a private, a shared (100.64.0.0/10) or a link-local network, of a kept or a test range, and of IPv6 each address outside `2000::/3` and the ranges in it that carry an IPv4 address. On a network that has IPv6 only and reaches IPv4 sites through `64:ff9b::/96`, the reader refuses those sites. The lookup of the operating system has no time limit of its own. The HTTP client looks the name up again when it connects. A site that gives two answers to the two lookups is not caught; the answer of such a page is still read as a recipe page only.
 2. A page is very large, or never ends. The limits of size and time stop the reading.
 3. A page holds a text that is made to look like a part of the window, or a script, in the name of a recipe or in an ingredient. The system shall show each text of a page as text.
 4. The rule of the item reads a line wrongly, and the basket names a wrong product. The person sees the item beside the line and corrects it. The basket says which product it found.
@@ -103,6 +104,13 @@ Each is a pull request:
 1. The reader of a recipe page and the rule of the item, with their fixtures, the fuzz target and the results of the rule on real lines. No screen.
 2. The tables and the kept recipe: the use cases to try a page, to keep a recipe and to correct an item.
 3. The screen "Recipes": the dishes with a field for each, the search words, the answer, the ingredients with what the basket says, and the buttons that keep a recipe and add a new ingredient to the next order.
+
+## Runs
+
+* Step 1, on 2026-12-03: the address of a page, the rule of the item (version 1) and the reader of a page, with no screen. In the domain, 5 tests: an address that is taken; each refusal of an address, at, below and above its length, with seven forms of a number address; 28 lines with their items; lines with no item. In the adapter, 9 tests: a made-up page of a recipe site; a recipe as one value, in a list, in a graph and with a list of types; 16 pages that hold no recipe that can be read, and one at each limit; a block that is deep or long; which addresses are of the open web; a local server for a page, a redirect, an error, a page of the most bytes and of one more; that a name is looked up first and that one that is not public gets no request; the lookup of the system; the blocks of a page in one pass, with a page of 400,000 open elements that is read in under five seconds. A fuzz target, `recipe_page`, with four seeds: the seventh target.
+* The rule on real lines. The 15 ingredient lines of one public recipe page of cooking.nytimes.com, "Deluxe Fried Rice (Yangzhou Chau Fan)", read on 2026-12-02. 14 items are the thing of the line: `peanut oil`, `salt`, `egg`, `ginger`, `chinese roast pork`, `shrimp`, `ham`, `snow peas`, `dry sherry`, `chicken stock`, `scallion`, `plain rice`, `white pepper`, `sugar`. One is wrong: "Approximately a quarter of a small head of iceberg lettuce, cut to match the snow peas" gives the whole first part and not `iceberg lettuce`, because the line starts with a word that is no amount. The first form of the rule lost the thing of "1 1/2 pounds boneless, skinless chicken thighs", a line of a test, and gave `white pepper as desired`; the rule reads the parts between commas and takes words such as "as desired" off since then. One page is a small sample: the rule was made with these lines in view, so the count says little about other pages. A person sees each item beside its line and corrects it; that correction is step 2.
+* The review of step 1 by a second reader, before the commit, found what the first form got wrong, and the step corrects each: the page was built into a tree, which for a page of 800 kilobytes of open elements took 30 seconds and for 4 mebibytes many minutes, on a thread of the executor and outside each limit; an address such as `https://0x7f.0x1/` was taken, and only the check of the lookup stood before it; a proxy of the environment was used; no test held that the reader makes the check of the lookup; the shared range and others counted as the open web; a read that failed in the body was called a page that is too large; marks of direction that are not seen stayed in a title. It also found lines that the rule read wrongly, corrected since: `2 or 3 tomatoes`, `400g flour`, `1-inch piece ginger`, `1 - 2 cups flour`, `1 tablespoon hot sauce`. Wrong still, and known: `Cloves` alone gives no item, because the word is a unit; `1 T sugar` gives `t sugar`; `3 eggs / 150 g` keeps the amount after the slash; and the line of the lettuce above.
+* Not run: a page of a site from the program on the machine of a person. The reader got a page from a local server over plain HTTP in its tests. No test asks a site of the open web for a page, and none looks a name up through the network.
 
 ## Alternatives
 

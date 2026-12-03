@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SEEDS = ROOT / "fuzz" / "seeds"
 SYNTHETIC = ROOT / "tests" / "fixtures" / "synthetic" / "input" / "freshdirect"
-TARGETS = ("takeout", "mime", "classify", "receipt", "pack", "gmail_json")
+TARGETS = ("takeout", "mime", "classify", "receipt", "pack", "gmail_json", "recipe_page")
 
 RECEIPT_SUBJECT = "Your FreshDirect order is in the works! Here's your receipt"
 
@@ -204,6 +204,12 @@ def seeds() -> dict[str, bytes]:
         "gmail_json/list-last-page": b'{"resultSizeEstimate":0}',
         "gmail_json/message": ('{"id":"18c2a9f0e1","threadId":"18c2a9f0e1","raw":"' + raw + '"}').encode("ascii"),
         "gmail_json/message-with-padding": b'{"raw":"aGk=","sizeEstimate":2}',
+        # The reader of recipe pages: a page with a recipe block, a block that is a list, an
+        # address of a page, and an ingredient line.
+        "recipe_page/page": (ROOT / "tests" / "fixtures" / "synthetic" / "pages" / "fried-rice.html").read_bytes(),
+        "recipe_page/list": b'<script type="application/ld+json">[{"@type":"WebSite","name":"x"},{"@type":["Recipe"],"name":"Soup","recipeYield":4,"recipeIngredient":["1 onion, diced","2 cups stock (or water)"]}]</script>',
+        "recipe_page/address": b"https://cooking.example.com/recipes/1-fried-rice?x=1",
+        "recipe_page/line": "1 1/2 pounds boneless, skinless chicken thighs (about 4)".encode("utf-8"),
     }
     for number, size in enumerate(("36ct, 0.17oz ea", "1/2 gallon", "approx. 1.5lb", "10-12ct", "375ml", "1 dozen", "64\ufb02 oz", "0ct")):
         out[f"pack/size-{number}"] = size.encode("utf-8")
