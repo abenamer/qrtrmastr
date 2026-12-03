@@ -28,14 +28,21 @@ use crate::adapters::recipes::{self, RecipesError};
 use crate::adapters::sqlite::SqliteStore;
 use crate::application::eaten::{EatenOptions, WhatWeEat};
 use crate::application::import::{ImportError, ImportMail};
+use crate::application::list::ManageList;
 use crate::application::meals::ParseMeals;
 use crate::application::migrate::Migrate;
 use crate::application::parse::ParsePending;
-use crate::application::ports::{MailSource, MailStream, RawMessageStore, ShopChoices, StoreError};
+use crate::application::ports::{
+    MailSource, MailStream, ProductLabel, RawMessageStore, ShopChoices, StoreError,
+};
+use crate::application::recommend::{Due, HabitOptions, HabitReport, HabitRow, ReminderRow};
 use crate::domain::eaten::{Eaten, OptionCount};
+use crate::domain::ids::AdditionId;
+use crate::domain::list::{Addition, ItemText, ItemTextError};
 use crate::domain::meal::MealName;
 use crate::domain::recipe::RecipeBook;
-use crate::domain::states::Platform;
+use crate::domain::recommend::{Thresholds, days_between};
+use crate::domain::states::{AddReason, Platform, SoldBy};
 
 /// Why the window cannot open its data or answer a screen. The text of each variant is
 /// what the window shows; it holds no value of a receipt.
@@ -59,6 +66,18 @@ pub enum AppError {
     /// A text is no name of a shop: it is empty or too long.
     #[error("that is no name of a shop")]
     NoShopName,
+    /// A text is no item for the next order: it is empty, too long, or holds a line break
+    /// or a control character.
+    #[error("that is no item: {0}")]
+    NoItem(#[from] ItemTextError),
+    /// A text is no reason for an addition. It is a fault of the page: the page offers the
+    /// reasons that the program gives it.
+    #[error("that is no reason for an addition")]
+    NoReason,
+    /// No addition has this number: it was taken off already, or an order was delivered
+    /// since it was added.
+    #[error("that addition is no longer on the list")]
+    NoAddition,
     /// The person did not mark the box that says that they use the fetch from Gmail at
     /// their own risk. The program takes no OAuth client without it.
     #[error("mark the box first: you use the fetch from Gmail at your own risk")]
@@ -194,6 +213,181 @@ struct Importing<'a>(&'a AtomicBool);
 impl Drop for Importing<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Release);
+    }
+}
+
+/// How many extras and how many reminders the screen "Next order" lists, as `qm due` does
+/// without `--top` and `--remember`.
+const EXTRAS: usize = 10;
+const REMINDERS: usize = 5;
+
+/// The screen "Next order": what the next grocery order most likely holds, by the habit
+/// rule of `qm due` (ADR 0009, ADR 0011).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct NextOrderView {
+    /// The day that the lists are of, `2026-12-02`.
+    pub as_of: String,
+    /// How many grocery orders are stored.
+    pub orders: usize,
+    /// Over how many of the latest orders `in_recent` of a row is counted; 0 when no row
+    /// is listed.
+    pub recent_orders: usize,
+    /// In at least a quarter of the latest orders: the core of the next order.
+    pub essentials: Vec<OrderRowView>,
+    /// The next most habitual products.
+    pub extras: Vec<OrderRowView>,
+    /// Bought before and gone from the latest orders. The list changes each day.
+    pub remember: Vec<RememberRowView>,
+    /// What the person added by hand since the latest order.
+    pub additions: Vec<AdditionView>,
+    /// Habitual products that are left out because the last purchase was a stock.
+    pub stocked: Vec<StockedView>,
+    /// The reasons that an addition can have, for the form.
+    pub reasons: Vec<ReasonView>,
+}
+
+/// One product of the essentials or the extras.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct OrderRowView {
+    /// The name of the product, without its size.
+    pub name: String,
+    /// The size as the receipt printed it; `null` when it printed none.
+    pub size: Option<String>,
+    /// In how many of the latest orders the product is.
+    pub in_recent: usize,
+    /// The day of the last purchase, `2026-11-23`.
+    pub last_bought: String,
+    /// The usual quantity: `3`, or `2.63 lb` for a product that is sold by weight.
+    pub quantity: String,
+}
+
+/// One product of "Remember this?".
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RememberRowView {
+    /// The name of the product, without its size.
+    pub name: String,
+    /// The size as the receipt printed it; `null` when it printed none.
+    pub size: Option<String>,
+    /// In how many orders of the whole history the product is.
+    pub orders: usize,
+    /// The day of the last purchase, `2023-10-14`.
+    pub last_bought: String,
+}
+
+/// One item that the person added by hand.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct AdditionView {
+    /// The number of the addition, which takes it off the list.
+    pub id: i64,
+    /// What the person typed.
+    pub item: String,
+    /// Why, as a person says it: `almost running out`.
+    pub reason: String,
+    /// The day it was added, `2026-12-02`.
+    pub added_on: String,
+}
+
+/// One habitual product that is left out as stocked.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct StockedView {
+    /// The name of the product, without its size.
+    pub name: String,
+    /// The size as the receipt printed it; `null` when it printed none.
+    pub size: Option<String>,
+    /// The day until which the stock is expected to last, `2027-02-10`.
+    pub until: String,
+}
+
+/// One reason that an addition can have.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct ReasonView {
+    /// The stored text of the reason, which the page gives back: `running-low`.
+    pub value: String,
+    /// The reason as a person says it: `almost running out`.
+    pub phrase: String,
+}
+
+impl OrderRowView {
+    fn of(row: &HabitRow) -> Self {
+        let ProductLabel {
+            display_name,
+            size_text,
+            sold_by,
+            ..
+        } = &row.product;
+        // Without zeros at its end: 1.56 and not 1.560.
+        let amount = row.recommendation.typical_quantity.as_decimal().normalize();
+        Self {
+            name: display_name.clone(),
+            size: size_text.clone(),
+            in_recent: row.recommendation.in_recent,
+            last_bought: row.recommendation.last_bought.to_string(),
+            quantity: match sold_by {
+                SoldBy::Each => amount.to_string(),
+                SoldBy::Weight => format!("{amount} lb"),
+            },
+        }
+    }
+}
+
+impl RememberRowView {
+    fn of(row: &ReminderRow) -> Self {
+        Self {
+            name: row.product.display_name.clone(),
+            size: row.product.size_text.clone(),
+            orders: row.reminder.orders_with_product,
+            last_bought: row.reminder.last_bought.to_string(),
+        }
+    }
+}
+
+impl AdditionView {
+    fn of(addition: &Addition) -> Self {
+        Self {
+            id: addition.id.get(),
+            item: addition.item.as_str().to_owned(),
+            reason: addition.reason.phrase().to_owned(),
+            added_on: addition.added_on.to_string(),
+        }
+    }
+}
+
+impl NextOrderView {
+    fn of(report: &HabitReport) -> Self {
+        let rows = |rows: &[HabitRow]| rows.iter().map(OrderRowView::of).collect();
+        Self {
+            as_of: report.as_of.to_string(),
+            orders: report.orders,
+            recent_orders: report
+                .essentials
+                .iter()
+                .chain(&report.extras)
+                .map(|row| row.recommendation.recent_orders)
+                .next()
+                .unwrap_or(0),
+            essentials: rows(&report.essentials),
+            extras: rows(&report.extras),
+            remember: report.remember.iter().map(RememberRowView::of).collect(),
+            additions: report.additions.iter().map(AdditionView::of).collect(),
+            stocked: report
+                .stocked
+                .iter()
+                .filter_map(|row| {
+                    Some(StockedView {
+                        name: row.product.display_name.clone(),
+                        size: row.product.size_text.clone(),
+                        until: row.recommendation.stocked_until?.to_string(),
+                    })
+                })
+                .collect(),
+            reasons: AddReason::ALL
+                .iter()
+                .map(|reason| ReasonView {
+                    value: reason.as_str().to_owned(),
+                    phrase: reason.phrase().to_owned(),
+                })
+                .collect(),
+        }
     }
 }
 
@@ -558,6 +752,77 @@ impl App {
         self.shops().await
     }
 
+    /// The day of the clock of the computer: the day of the screen "Next order" and of an
+    /// addition that a person makes now.
+    pub fn today() -> jiff::civil::Date {
+        jiff::ZonedDateTime::now().date()
+    }
+
+    /// The screen "Next order" as of a day: the essentials, 10 extras, 5 reminders, the
+    /// additions and the stocked products, as `qm due` gives them. The reminders are a
+    /// shuffle that the day fixes, so the list is the same all day and another the next.
+    ///
+    /// # Errors
+    ///
+    /// [`AppError::Store`] when the store fails or holds a row that the domain refuses.
+    pub async fn next_order(&self, as_of: jiff::civil::Date) -> Result<NextOrderView, AppError> {
+        let options = HabitOptions {
+            extras: EXTRAS,
+            remember: REMINDERS,
+            // The day as a number: the days since the first day of year 1, that day counted.
+            seed: days_between(jiff::civil::date(1, 1, 1), as_of)
+                .saturating_add(1)
+                .unsigned_abs(),
+        };
+        // The habit rule does not read the settings of the gap rule.
+        let report = Due::new(self.store.clone(), Thresholds::default())
+            .run_habit(options, as_of)
+            .await?;
+        Ok(NextOrderView::of(&report))
+    }
+
+    /// Adds an item to the next order by hand, with its reason (ADR 0011), and gives the
+    /// screen again. `reason` is the stored text of a reason, which the screen got from
+    /// the program. `today` is the day of the addition and of the screen.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NoItem`] when `item` is empty, too long, or holds a line break or a
+    ///   control character. Nothing is added.
+    /// - [`AppError::NoReason`] when `reason` is no reason. Nothing is added.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn add_to_next_order(
+        &self,
+        item: &str,
+        reason: &str,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        let item = ItemText::parse(item)?;
+        let reason: AddReason = reason.parse().map_err(|_| AppError::NoReason)?;
+        ManageList::new(self.store.clone())
+            .add(item, reason, today)
+            .await?;
+        self.next_order(today).await
+    }
+
+    /// Takes an addition off the next order, and gives the screen again as of `today`.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NoAddition`] when no addition has the number `id`.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn drop_from_next_order(
+        &self,
+        id: i64,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        let id = AdditionId::new(id).map_err(|_| AppError::NoAddition)?;
+        if !ManageList::new(self.store.clone()).drop(id).await? {
+            return Err(AppError::NoAddition);
+        }
+        self.next_order(today).await
+    }
+
     /// The screen "What we eat": the `top` dishes that are ordered most, without the drinks
     /// unless `drinks` is set.
     ///
@@ -583,7 +848,119 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use std::str::FromStr;
+
+    use jiff::civil::date;
+    use rust_decimal::Decimal;
+
     use super::*;
+    use crate::domain::ids::ProductId;
+    use crate::domain::money::{Money, Quantity};
+    use crate::domain::recommend::{HabitRecommendation, Reminder};
+
+    fn label(id: i64, name: &str, size: Option<&str>, sold_by: SoldBy) -> ProductLabel {
+        ProductLabel {
+            id: ProductId::new(id).expect("an id"),
+            display_name: name.to_owned(),
+            size_text: size.map(str::to_owned),
+            sold_by,
+            department: None,
+            latest_raw_name: name.to_owned(),
+        }
+    }
+
+    fn row(
+        product: ProductLabel,
+        in_recent: usize,
+        recent_orders: usize,
+        quantity: &str,
+        stocked_until: Option<jiff::civil::Date>,
+    ) -> HabitRow {
+        HabitRow {
+            recommendation: HabitRecommendation {
+                product: product.id,
+                in_recent,
+                recent_orders,
+                in_long: 30,
+                long_orders: 50,
+                last_bought: date(2026, 11, 23),
+                typical_quantity: Quantity::new(Decimal::from_str(quantity).expect("a decimal"))
+                    .expect("a quantity"),
+                last_price: Money::from_cents(499),
+                stocked_until,
+            },
+            product,
+        }
+    }
+
+    #[test]
+    fn the_screen_of_the_next_order_has_each_list_of_the_report_as_a_person_reads_it() {
+        let milk = label(1, "Whole Milk", Some("1/2 gallon"), SoldBy::Each);
+        let chops = label(2, "Pork Chop", None, SoldBy::Weight);
+        let seaweed = label(3, "Seaweed Snack", Some("24 pk"), SoldBy::Each);
+        let salsa = label(4, "Chunky Salsa", Some("15.5 oz"), SoldBy::Each);
+        let report = HabitReport {
+            as_of: date(2026, 12, 2),
+            orders: 512,
+            // No essentials: the number of the latest orders comes from the extras then.
+            essentials: Vec::new(),
+            extras: vec![
+                row(milk, 16, 20, "3.000", None),
+                row(chops, 7, 20, "2.630", None),
+            ],
+            remember: vec![ReminderRow {
+                product: salsa,
+                reminder: Reminder {
+                    product: ProductId::new(4).expect("an id"),
+                    orders_with_product: 22,
+                    last_bought: date(2023, 10, 14),
+                    last_price: Money::from_cents(399),
+                },
+            }],
+            seed: 9,
+            additions: Vec::new(),
+            stocked: vec![
+                row(seaweed, 5, 20, "1", Some(date(2027, 2, 10))),
+                // A row of the stocked list without a day is not a stock, and is left out.
+                row(label(5, "No Day", None, SoldBy::Each), 5, 20, "1", None),
+            ],
+        };
+        assert_eq!(
+            serde_json::to_value(NextOrderView::of(&report)).expect("json"),
+            serde_json::json!({
+                "as_of": "2026-12-02",
+                "orders": 512,
+                "recent_orders": 20,
+                "essentials": [],
+                "extras": [
+                    { "name": "Whole Milk", "size": "1/2 gallon", "in_recent": 16,
+                      "last_bought": "2026-11-23", "quantity": "3" },
+                    { "name": "Pork Chop", "size": null, "in_recent": 7,
+                      "last_bought": "2026-11-23", "quantity": "2.63 lb" },
+                ],
+                "remember": [
+                    { "name": "Chunky Salsa", "size": "15.5 oz", "orders": 22, "last_bought": "2023-10-14" },
+                ],
+                "additions": [],
+                "stocked": [
+                    { "name": "Seaweed Snack", "size": "24 pk", "until": "2027-02-10" },
+                ],
+                "reasons": [
+                    { "value": "out-of-stock", "phrase": "ran out, need to replace" },
+                    { "value": "running-low", "phrase": "almost running out" },
+                    { "value": "recipe", "phrase": "making a recipe" },
+                    { "value": "new-food", "phrase": "new food to try" },
+                    { "value": "repeat-favorite", "phrase": "repeat favorite" },
+                ],
+            })
+        );
+        // With essentials, their number of the latest orders is the one of the screen.
+        let with_essentials = HabitReport {
+            essentials: vec![row(label(6, "Eggs", None, SoldBy::Each), 6, 12, "2", None)],
+            ..report
+        };
+        assert_eq!(NextOrderView::of(&with_essentials).recent_orders, 12);
+    }
 
     #[tokio::test]
     async fn the_window_talks_to_the_hosts_of_google_over_https_unless_a_test_says_another() {

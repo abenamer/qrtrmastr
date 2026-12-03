@@ -201,6 +201,15 @@ async fn the_work_of_a_screen_can_move_between_threads() {
     // The fetch from Gmail, which the shell runs on its pool too. No client is stored.
     assert!(can_move(app.gmail_fetch()).await.is_err());
     assert!(can_move(app.gmail_fetch_again()).await.is_err());
+    // The next order, an addition and its removal.
+    let day = App::today();
+    assert!(can_move(app.next_order(day)).await.is_ok());
+    assert!(
+        can_move(app.add_to_next_order("", "recipe", day))
+            .await
+            .is_err()
+    );
+    assert!(can_move(app.drop_from_next_order(0, day)).await.is_err());
     fn shared<T: Send + Sync>() {}
     shared::<App>();
 }
@@ -1107,4 +1116,139 @@ async fn a_fetch_that_fails_does_not_move_the_moment_to_read_again_from() {
         .map(|call| after_of(&call.target))
         .collect();
     assert_eq!(lists, vec![None, None]);
+}
+
+// ---- The next order.
+
+#[tokio::test]
+async fn the_next_order_is_empty_at_first_and_has_the_products_of_an_order_after_an_import() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let app = App::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    let day = jiff::civil::date(2026, 3, 10);
+
+    let empty = serde_json::to_value(app.next_order(day).await.expect("the screen")).expect("json");
+    assert_eq!(empty["orders"], 0);
+    assert_eq!(empty["recent_orders"], 0);
+    for list in ["essentials", "extras", "remember", "additions", "stocked"] {
+        assert_eq!(empty[list], serde_json::json!([]), "{list}");
+    }
+    assert_eq!(empty["reasons"].as_array().expect("reasons").len(), 5);
+
+    let export = folder.path().join("All mail");
+    write_export(&export);
+    app.import_takeout(&export).await.expect("the import");
+    let view = serde_json::to_value(app.next_order(day).await.expect("the screen")).expect("json");
+    assert_eq!(view["as_of"], "2026-03-10");
+    assert_eq!(view["orders"], 1);
+    assert_eq!(view["recent_orders"], 1);
+    // The products of the one order, with the size apart from the name, and with "lb" for
+    // a product that is sold by weight.
+    assert_eq!(
+        view["essentials"],
+        serde_json::json!([
+            { "name": "Lactaid 100% Lactose-Free Whole Milk, Carton", "size": "1/2 gallon",
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "3" },
+            { "name": "Organic Large Brown Eggs", "size": "12 Count",
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1" },
+            { "name": "Beefsteak Tomatoes, Large", "size": null,
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1.06 lb" },
+            { "name": "Ark Foods Green Shishito Peppers", "size": "approx. 8oz",
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "2" },
+            { "name": "Lime Seltzer", "size": "6 pk, 12 fl oz",
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1" },
+            { "name": "Oven Roasted Turkey Breast, Sliced", "size": null,
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "0.52 lb" },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn an_item_is_added_with_its_reason_and_taken_off_and_what_is_no_item_is_refused() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let app = App::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    let export = folder.path().join("All mail");
+    write_export(&export);
+    app.import_takeout(&export).await.expect("the import");
+    let day = jiff::civil::date(2026, 3, 10);
+
+    // What is no item, and what is no reason: nothing is added.
+    let long = "x".repeat(500);
+    for item in ["", "   ", "two\nlines", "bell\u{7}", long.as_str()] {
+        let error = app
+            .add_to_next_order(item, "running-low", day)
+            .await
+            .expect_err("no item");
+        assert!(matches!(error, AppError::NoItem(_)), "{item:?}: {error:?}");
+        assert!(
+            error.to_string().starts_with("that is no item: "),
+            "{error}"
+        );
+    }
+    for reason in ["", "because", "Running-Low", "running-low "] {
+        let error = app
+            .add_to_next_order("oat milk", reason, day)
+            .await
+            .expect_err("no reason");
+        assert!(matches!(error, AppError::NoReason), "{reason:?}: {error:?}");
+    }
+    assert!(
+        app.next_order(day)
+            .await
+            .expect("the screen")
+            .additions
+            .is_empty()
+    );
+
+    // An item, with its words joined by one space, and its reason as a person says it.
+    let view = app
+        .add_to_next_order("  oat   milk <b>", "running-low", day)
+        .await
+        .expect("the addition");
+    let json = serde_json::to_value(&view).expect("json");
+    let id = json["additions"][0]["id"].as_i64().expect("a number");
+    assert_eq!(
+        json["additions"],
+        serde_json::json!([
+            { "id": id, "item": "oat milk <b>", "reason": "almost running out", "added_on": "2026-03-10" },
+        ])
+    );
+    // The lists of the products are as before.
+    assert_eq!(view.essentials.len(), 6);
+    let second = app
+        .add_to_next_order("limes", "recipe", day)
+        .await
+        .expect("a second addition");
+    assert_eq!(second.additions.len(), 2);
+    assert_eq!(second.additions[1].reason, "making a recipe");
+
+    // Taken off: the other stays. A number that is on no list is refused.
+    let after = app.drop_from_next_order(id, day).await.expect("taken off");
+    assert_eq!(after.additions.len(), 1);
+    assert_eq!(after.additions[0].item, "limes");
+    for gone in [id, 0, -1, i64::MAX] {
+        let error = app
+            .drop_from_next_order(gone, day)
+            .await
+            .expect_err("no addition");
+        assert!(matches!(error, AppError::NoAddition), "{gone}: {error:?}");
+    }
+    assert_eq!(
+        app.next_order(day)
+            .await
+            .expect("the screen")
+            .additions
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn today_is_a_day_of_the_clock() {
+    // The shell gives this day to the screen and to an addition.
+    let today = App::today();
+    assert!(today >= jiff::civil::date(2026, 12, 1), "{today}");
 }

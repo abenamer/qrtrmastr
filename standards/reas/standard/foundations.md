@@ -141,6 +141,7 @@ Make the first instance small and correct before you make it complete.
 One pure domain function with validated inputs, one adapter that owns its SQL, one test that fails when the behavior it names is removed: these cost little and set the pattern for everything after them.
 Do not let the first instance carry the shortcut you plan to remove later; it will be copied before you remove it.
 When you find that a copied pattern is wrong, fix the template and the copies in one change, as [REAS-DOC-006](documentation.md#reas-doc-006) specifies for defect classes, so that the next copy is of the fixed version.
+When the copies lie outside the files the task names, stop and report the scope instead of widening the change.
 Examples in documentation are instructions in the same way, as [REAS-DOC-003](documentation.md#reas-doc-003) specifies.
 
 ### Verification

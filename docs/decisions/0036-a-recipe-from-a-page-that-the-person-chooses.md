@@ -23,11 +23,11 @@ sources:
     title: ADR 0033, the desktop window is a thin Tauri shell
 ---
 
-# ADR 0035: A recipe from a page that the person chooses
+# ADR 0036: A recipe from a page that the person chooses
 
 ## Status
 
-Proposed. The maintainer decided the points of the Context in a conversation on 2026-12-02. He has not read this record, and nothing of it is built.
+Proposed. The maintainer decided the points of the Context in a conversation on 2026-12-02. He has not read this record, and nothing of it is built. The record was proposed with the number 0035; it took 0036 when the record of REAS 1.9.1-draft reached `main` first with that number.
 
 ## Context
 
