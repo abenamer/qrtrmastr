@@ -257,6 +257,13 @@ pub struct ThingView {
     /// The line of the next order that is this thing: an essential, or an addition of the
     /// person. `null` when the next order does not have the thing yet.
     pub in_next_order: Option<String>,
+    /// The number of the addition, when the line of the next order is the addition that
+    /// the tick of this thing makes: the person can take it off the order again here.
+    /// `null` for another addition, for an essential and for no line.
+    pub addition: Option<i64>,
+    /// Whether the line of the next order is an essential: a reminder of what the
+    /// household buys often, and nothing that the person chose.
+    pub essential: bool,
     /// The product of that kind that the household bought last; `null` when the thing is
     /// new to the orders.
     pub bought: Option<BoughtView>,
@@ -299,35 +306,64 @@ pub struct OrderedView {
 
 /// The lines of the next order that a thing of a recipe is compared with.
 struct NextOrderLines {
-    /// What the person added, as the list shows it.
-    additions: Vec<String>,
+    /// What the person added, as the list shows it, each with its number.
+    additions: Vec<(i64, String)>,
     /// The essentials, each with its size.
     essentials: Vec<String>,
 }
 
+/// The line of the next order that is a thing of a recipe.
+#[derive(Debug, PartialEq, Eq)]
+struct InOrder {
+    /// The line, as the next order shows it.
+    line: String,
+    /// The number of the addition, when the line is the addition that the tick of the
+    /// thing makes: the same words. Taking the tick off takes this addition off.
+    addition: Option<i64>,
+    /// Whether the line is an essential: a reminder of what the household buys often.
+    essential: bool,
+}
+
 impl NextOrderLines {
-    /// The line of the next order that is the thing `want`, whose button adds `add`. An
-    /// addition comes before an essential: the person chose it. An addition is the thing
-    /// when it is the text of the button, when the item rule of a recipe line (ADR 0036)
-    /// reads the thing in it, or when it is of the kind of the thing; an essential, when
-    /// it is of the kind.
-    fn line_for(&self, want: &str, add: Option<&str>) -> Option<String> {
+    /// The line of the next order that is the thing `want`, whose tick adds `add`.
+    ///
+    /// First the addition with the words of the tick: the person made it for this thing,
+    /// and can take it off again here. Then another addition that is the thing: the item
+    /// rule of a recipe line (ADR 0036) reads the thing in it, or it is of the kind. The
+    /// person made that one for a reason of their own, so it has no number here and the
+    /// recipe cannot take it off. Then an essential of the kind.
+    fn line_for(&self, want: &str, add: Option<&str>) -> Option<InOrder> {
         // The store keeps an addition with one space between its words.
         let add = add.and_then(|add| ItemText::parse(add).ok());
-        self.additions
+        let same = self.additions.iter().find(|(_, addition)| {
+            add.as_ref()
+                .is_some_and(|add| add.as_str() == addition.as_str())
+        });
+        if let Some((id, addition)) = same {
+            return Some(InOrder {
+                line: addition.clone(),
+                addition: Some(*id),
+                essential: false,
+            });
+        }
+        let other = self.additions.iter().find(|(_, addition)| {
+            item_of(addition).as_deref() == Some(want) || is_the_thing(want, addition)
+        });
+        if let Some((_, addition)) = other {
+            return Some(InOrder {
+                line: addition.clone(),
+                addition: None,
+                essential: false,
+            });
+        }
+        self.essentials
             .iter()
-            .find(|addition| {
-                add.as_ref()
-                    .is_some_and(|add| add.as_str() == addition.as_str())
-                    || item_of(addition).as_deref() == Some(want)
-                    || is_the_thing(want, addition)
+            .find(|essential| is_the_thing(want, essential))
+            .map(|essential| InOrder {
+                line: essential.clone(),
+                addition: None,
+                essential: true,
             })
-            .or_else(|| {
-                self.essentials
-                    .iter()
-                    .find(|essential| is_the_thing(want, essential))
-            })
-            .cloned()
     }
 }
 
@@ -1088,11 +1124,14 @@ impl App {
                 .chain([line.want.as_str()])
                 .find(|text| ItemText::parse(text).is_ok())
                 .map(str::to_owned);
+            let in_order = next_order.line_for(&line.want, add.as_deref());
             ThingView {
                 thing: line.want.clone(),
                 line: of_the_recipe,
                 recipe_says: line.recipe_says.clone(),
-                in_next_order: next_order.line_for(&line.want, add.as_deref()),
+                addition: in_order.as_ref().and_then(|line| line.addition),
+                essential: in_order.as_ref().is_some_and(|line| line.essential),
+                in_next_order: in_order.map(|line| line.line),
                 add,
                 bought: line.bought.as_ref().map(|bought| BoughtView {
                     product: bought.shown.clone(),
@@ -1145,7 +1184,7 @@ impl App {
             additions: order
                 .additions
                 .into_iter()
-                .map(|addition| addition.item)
+                .map(|addition| (addition.id, addition.item))
                 .collect(),
             essentials: order
                 .essentials
@@ -1360,44 +1399,48 @@ mod tests {
     }
 
     #[test]
-    fn a_thing_is_in_the_next_order_by_the_text_of_its_button_or_by_its_kind() {
+    fn a_thing_is_in_the_next_order_by_the_words_of_its_tick_or_by_its_kind() {
         let order = NextOrderLines {
             additions: vec![
-                "4 garlic cloves, minced".to_owned(),
-                "1 (14-ounce) can coconut milk".to_owned(),
-                "oat milk".to_owned(),
+                (7, "4 garlic cloves, minced".to_owned()),
+                (8, "1 (14-ounce) can coconut milk".to_owned()),
+                (9, "oat milk".to_owned()),
             ],
             essentials: vec![
                 "Organic Large Brown Eggs (12 Count)".to_owned(),
                 "Whole Milk (1 gal)".to_owned(),
             ],
         };
-        // The line that the button added is the thing, also where the kind test reads
-        // another kind in it: the last word of the first is `clove`, and the second has a
-        // parenthesis before the thing. The words of the button can have more spaces.
+        let found = |want: &str, add: Option<&str>| {
+            order
+                .line_for(want, add)
+                .map(|found| (found.line, found.addition, found.essential))
+        };
+        // The addition with the words of the tick is the thing, with its number, also
+        // where the kind test reads another kind in it: the last word of the line is
+        // `clove`. The words of the tick can have more spaces.
         assert_eq!(
-            order.line_for("garlic", Some("4  garlic cloves,  minced")),
-            Some("4 garlic cloves, minced".to_owned())
+            found("garlic", Some("4  garlic cloves,  minced")),
+            Some(("4 garlic cloves, minced".to_owned(), Some(7), false))
+        );
+        // Another addition is the thing by the item rule or by its kind. The person made
+        // it for a reason of their own: it has no number, so the recipe cannot take it off.
+        assert_eq!(
+            found("coconut milk", Some("2 cups coconut milk")),
+            Some(("1 (14-ounce) can coconut milk".to_owned(), None, false))
         );
         assert_eq!(
-            order.line_for("coconut milk", Some("1 (14-ounce) can coconut milk")),
-            Some("1 (14-ounce) can coconut milk".to_owned())
+            found("milk", Some("1 cup milk")),
+            Some(("oat milk".to_owned(), None, false))
         );
-        // Without the text of the button, the item rule reads the thing in the line.
+        // An essential is the thing by its kind, after the additions, and is marked.
         assert_eq!(
-            order.line_for("coconut milk", None),
-            Some("1 (14-ounce) can coconut milk".to_owned())
+            found("egg", Some("2 eggs, beaten")),
+            Some(("Organic Large Brown Eggs (12 Count)".to_owned(), None, true))
         );
-        // An essential is the thing by its kind.
-        assert_eq!(
-            order.line_for("egg", Some("2 eggs, beaten")),
-            Some("Organic Large Brown Eggs (12 Count)".to_owned())
-        );
-        // An addition comes before an essential of the same kind.
-        assert_eq!(order.line_for("milk", None), Some("oat milk".to_owned()));
         // A thing that no line is.
-        assert_eq!(order.line_for("ginger", Some("1 teaspoon ginger")), None);
-        assert_eq!(order.line_for("ginger", None), None);
+        assert_eq!(found("ginger", Some("1 teaspoon ginger")), None);
+        assert_eq!(found("ginger", None), None);
     }
 
     #[test]

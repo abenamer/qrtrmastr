@@ -252,104 +252,120 @@ async function copyWords(words, said) {
   }
 }
 
-/** What a kept recipe shows. One line is there always: the title and how many things the
- *  next order does not have. The rest is behind that line, closed until the person opens
- *  it: each thing to buy, the pantry, the two costs, and each line of the page behind a
- *  click of its own. `open` shows the rest at once, as after "Keep it". */
-function renderKept(box, kept, open) {
-  // Drawn again after an addition: the recipe stays as open as the person left it.
-  const before = box.querySelector("details.keptbox");
-  const linesBefore = box.querySelector("details.all");
+/** What a kept recipe shows when its meal is open: one question, and each line of its
+ *  page in the order of the page, with a tick box where the line names a thing to buy. A
+ *  tick adds the thing to the next order at once, and taking the tick off takes the thing
+ *  off the order again. A thing that is an essential of the next order says so, and can
+ *  be ticked too. Below are the pantry and the two costs. The line of the meal
+ *  has the count; it is set here too, so that it follows a tick. */
+function renderKept(box, kept) {
   box.replaceChildren();
-  const whole = el("details", "keptbox");
-  whole.open = open === undefined ? Boolean(before && before.open) : open;
-  const missing = kept.to_buy.filter((thing) => !thing.in_next_order).length;
-  const summary = el("summary", "kept");
-  summary.append(el("span", "tag", "recipe kept"), el("span", "", " " + kept.title
-    + (kept.makes ? ", makes " + kept.makes : "") + "."
-    + (kept.to_buy.length > 0
-      ? " To buy for it: " + count(kept.to_buy.length, "thing", "things") + ", "
-        + (missing ? missing + " not in your next order." : "all in your next order.")
-      : "")));
-  whole.append(summary);
-  box.append(whole);
-
-  if (kept.to_buy.length > 0) {
-    const list = el("div", "buy");
-    // An addition changes the count and the row: the recipe is drawn again.
-    // When the person read another page in the meantime, its answer stays in the box.
-    for (const thing of kept.to_buy) {
-      list.append(thingRow(thing, () => {
-        if (whole.isConnected) renderKept(box, kept);
-      }));
-    }
-    whole.append(list);
+  // A tick is the addition that this line made: the same words. Another line of the
+  // next order that is the thing, an essential or an addition of another day, is said
+  // beside the line and is not changed from here.
+  const added = (thing) => Boolean(thing.in_next_order) && thing.addition !== null;
+  const can = kept.to_buy.filter((thing) => thing.add);
+  const missing = can.filter((thing) => !added(thing)).length;
+  const meal = box.closest(".meal");
+  if (meal) {
+    const mark = meal.querySelector(".keptmark");
+    mark.textContent = can.length === 0 ? "recipe" : missing ? "recipe, " + missing + " to buy" : "recipe, all in your next order";
+    // The search words are for a meal that has no recipe yet.
+    meal.querySelector(".search").hidden = true;
   }
+  box.append(el("div", "kept", kept.title + (kept.makes ? ", makes " + kept.makes : "") + "."));
+  if (can.length > 0) box.append(el("div", "askline", "Add these ingredients to next order?"));
+
+  // Each line of the page, with the thing to buy that is from it. A thing is from one
+  // line; a thing whose line the page does not have is listed after the lines.
+  const left = kept.to_buy.slice();
+  const rows = kept.lines.map((text) => {
+    const at = left.findIndex((thing) => thing.line === text);
+    return { text: text, thing: at < 0 ? null : left.splice(at, 1)[0] };
+  }).concat(left.map((thing) => ({ text: thing.thing, thing: thing })));
+  const list = el("div", "buy");
+  for (const row of rows) {
+    const thing = row.thing;
+    const line = el(thing && thing.add ? "label" : "div", "line");
+    const words = el("span", "what", row.text);
+    if (thing && thing.recipe_says) words.append(el("span", "m", " \u2192 you buy " + thing.thing));
+    if (!thing || !thing.add) {
+      // No thing to buy is read in the line, or the thing is of the pantry.
+      line.append(el("span", ""), words);
+      list.append(line);
+      continue;
+    }
+    const tick = el("input");
+    tick.type = "checkbox";
+    tick.checked = added(thing);
+    if (thing.in_next_order && !added(thing)) {
+      // An essential is a reminder of what the household buys often; another addition
+      // is one that the person made for a reason of their own. The box stays free.
+      words.append(el("span", "m", thing.essential
+        ? " \u00b7 usually in your order"
+        : " \u00b7 in your next order as: " + thing.in_next_order));
+      if (thing.essential) line.title = "Usually in your order: " + thing.in_next_order;
+    } else {
+      line.title = thing.bought
+        ? "You bought: " + thing.bought.product + ", " + thing.bought.price + ", last " + thing.bought.last + "."
+        : "Not in your orders before.";
+    }
+    tick.addEventListener("change", async () => {
+      clearProblem();
+      // One change at a time: each box of the recipe waits for the answer.
+      for (const other of list.querySelectorAll("input[type=checkbox]")) other.disabled = true;
+      changedSinceLoad = true;
+      try {
+        if (tick.checked) {
+          const order = await ask("add_to_next_order", { item: thing.add, reason: "recipe" });
+          // The newest addition with the words of this thing is the one that was made.
+          const made = order.additions.filter((addition) => addition.item === thing.add.trim().split(/\s+/).join(" ")).pop();
+          if (!made) {
+            // The addition is made and its number is not known: the screen is read again.
+            wantedMeal = meal ? meal.querySelector("summary .n").firstChild.textContent : null;
+            loadRecipes();
+            return;
+          }
+          thing.in_next_order = thing.add;
+          thing.addition = made.id;
+          thing.essential = false;
+        } else {
+          await ask("drop_from_next_order", { id: thing.addition });
+          // Another line of the order that is the thing is known again when the screen
+          // is loaded.
+          thing.in_next_order = null;
+          thing.addition = null;
+          thing.essential = false;
+        }
+      } catch (error) {
+        showProblem(error);
+      }
+      // The count and the tick follow what the order holds now. When the person read
+      // another page in the meantime, its answer stays in the box.
+      if (list.isConnected) renderKept(box, kept);
+    });
+    line.append(tick, words);
+    list.append(line);
+  }
+  box.append(list);
+
+  const more = el("div", "cost");
   if (kept.pantry.length > 0) {
-    whole.append(el("div", "m", "From the pantry, if you have none: " + kept.pantry.join(", ") + "."));
+    more.append(el("div", "", "From the pantry, if you have none: " + kept.pantry.join(", ") + "."));
   }
   // A recipe of the pantry alone has nothing to buy and no cost at home; the price of
   // the meal ordered is said for it too.
-  if (kept.to_buy.length > 0 || kept.ordered) {
-    const cost = el("div", "cost");
-    if (kept.to_buy.length > 0) {
-      cost.append(el("div", "", kept.at_home
-        ? "At home: " + kept.at_home.sum + " for " + kept.at_home.priced + " of the " + count(kept.at_home.things, "thing", "things")
-          + ", each at the price that you last paid for it." + (kept.makes ? " The recipe makes " + kept.makes + "." : "")
-        : "At home: no thing has a price yet."));
-    }
-    if (kept.ordered) {
-      cost.append(el("div", "", "Ordered: about " + kept.ordered.price + " for one " + kept.ordered.dish
-        + ", on " + count(kept.ordered.orders, "order", "orders") + "."));
-    }
-    whole.append(cost);
+  if (kept.to_buy.length > 0) {
+    more.append(el("div", "", kept.at_home
+      ? "At home: " + kept.at_home.sum + " for " + kept.at_home.priced + " of the " + count(kept.at_home.things, "thing", "things")
+        + " to buy, each at the price that you last paid for it."
+      : "At home: no thing has a price yet."));
   }
-
-  const all = el("details", "all");
-  all.open = Boolean(linesBefore && linesBefore.open);
-  all.append(el("summary", "", "The recipe: " + count(kept.lines.length, "ingredient line", "ingredient lines")));
-  const lines = el("ul", "lines");
-  for (const text of kept.lines) lines.append(el("li", "", text));
-  all.append(lines);
-  whole.append(all);
-  whole.append(el("div", "m", "Paste another address to replace it."));
-}
-
-/** One thing to buy: its name and the line of the recipe, then the line of the next order
- *  that has it, or that the next order does not have it yet, with the product that was
- *  bought last and a button that adds the thing. `added` is called after an addition. */
-function thingRow(thing, added) {
-  const row = el("div", "line");
-  const cell = nameCell(thing.thing, thing.line);
-  if (thing.recipe_says) cell.append(el("div", "m", "Your swap; the recipe says " + thing.recipe_says + "."));
-  row.append(cell);
-  if (thing.in_next_order) {
-    cell.append(el("div", "m have", "In your next order: " + thing.in_next_order + "."));
-    return row;
+  if (kept.ordered) {
+    more.append(el("div", "", "Ordered: about " + kept.ordered.price + " for one " + kept.ordered.dish
+      + ", on " + count(kept.ordered.orders, "order", "orders") + "."));
   }
-  cell.append(el("div", "m new", "Not in your next order."));
-  if (thing.bought) {
-    cell.append(el("div", "m", "You bought: " + thing.bought.product + ", " + thing.bought.price + ", last " + thing.bought.last + "."));
-  }
-  if (thing.add) {
-    const add = el("button", "btn small quiet", "Add to next order");
-    add.type = "button";
-    add.addEventListener("click", async () => {
-      clearProblem();
-      // One press, one addition: the button waits for the answer.
-      add.disabled = true;
-      try {
-        await ask("add_to_next_order", { item: thing.add, reason: "recipe" });
-        thing.in_next_order = thing.add;
-        added();
-      } catch (error) {
-        add.disabled = false;
-        showProblem(error);
-      }
-    });
-    row.append(add);
-  }
-  return row;
+  if (more.children.length > 0) box.append(more);
 }
 
 /** A recipe that was read: its title, each ingredient line, what looks wrong, and one
@@ -377,7 +393,7 @@ function renderRead(box, dish, read, input) {
       // The meal has this recipe now: "Not this one" on a later page comes back to it.
       dish.kept = kept;
       input.value = kept.address;
-      renderKept(box, kept, true);
+      renderKept(box, kept);
     } catch (error) {
       keep.disabled = false;
       showProblem(error);
@@ -394,9 +410,24 @@ function renderRead(box, dish, read, input) {
 }
 
 function renderRecipeDish(dish, index) {
-  const card = el("div", "meal");
-  const top = el("div", "top");
-  top.append(el("div", "n", dish.name), el("div", "num", dish.orders), el("div", "num places", dish.places),
+  // A meal is one line until the person opens it; one meal is open at a time.
+  const card = el("details", "meal");
+  card.addEventListener("toggle", () => {
+    if (!card.open) return;
+    for (const other of document.querySelectorAll("#recipes-list details.meal[open]")) {
+      if (other !== card) other.open = false;
+    }
+    // A tick in one meal changes the order for each meal: after one, a meal that is
+    // opened is read again, so that two recipes with one thing do not add it two times.
+    if (changedSinceLoad) {
+      wantedMeal = dish.name;
+      loadRecipes();
+    }
+  });
+  const top = el("summary", "top");
+  const name = el("div", "n", dish.name);
+  name.append(el("span", "keptmark", ""));
+  top.append(name, el("div", "num", dish.orders), el("div", "num places", dish.places),
     el("div", "num", dish.price || ""), el("div", "num last", dish.last));
   const said = el("span", "m");
   const search = el("div", "search");
@@ -450,7 +481,7 @@ function renderRecipeDish(dish, index) {
     run();
   });
   paste.append(input, read);
-  card.append(top, search, paste, out);
+  card.append(top, out, search, paste);
   if (dish.kept) {
     input.value = dish.kept.address;
     renderKept(out, dish.kept);
@@ -480,9 +511,13 @@ function renderRecipes(view) {
 /** The meal that the person chose on "What we eat"; the Recipes screen goes to it once. */
 let wantedMeal = null;
 
+/** Whether a tick changed the next order since the screen was read. */
+let changedSinceLoad = false;
+
 async function loadRecipes() {
   const wanted = wantedMeal;
   wantedMeal = null;
+  changedSinceLoad = false;
   try {
     const same = (dish) => dish.name.toLowerCase() === wanted.toLowerCase();
     let view = await ask("recipes", { top: 25 });
@@ -492,7 +527,10 @@ async function loadRecipes() {
     if (!wanted) return;
     const input = byId("recipe-address-" + view.dishes.findIndex(same));
     if (input) {
-      input.scrollIntoView({ block: "center" });
+      // The meal is opened: its recipe when one is kept, and the field for an address.
+      const meal = input.closest("details.meal");
+      meal.open = true;
+      meal.scrollIntoView({ block: "center" });
       input.focus();
     }
   } catch (error) {

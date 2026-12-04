@@ -1644,16 +1644,16 @@ async fn the_screen_of_recipes_has_each_dish_with_its_search_words_and_its_kept_
             ],
             "to_buy": [
                 { "thing": "egg", "line": "1 egg, beaten lightly with 1 teaspoon water",
-                  "recipe_says": null, "bought": null, "in_next_order": null,
+                  "recipe_says": null, "bought": null, "in_next_order": null, "addition": null, "essential": false,
                   "add": "1 egg, beaten lightly with 1 teaspoon water" },
                 { "thing": "ginger", "line": "1 teaspoon minced fresh ginger",
-                  "recipe_says": null, "bought": null, "in_next_order": null,
+                  "recipe_says": null, "bought": null, "in_next_order": null, "addition": null, "essential": false,
                   "add": "1 teaspoon minced fresh ginger" },
                 { "thing": "white rice", "line": "2 cups cold cooked white rice",
-                  "recipe_says": null, "bought": null, "in_next_order": null,
+                  "recipe_says": null, "bought": null, "in_next_order": null, "addition": null, "essential": false,
                   "add": "2 cups cold cooked white rice" },
                 { "thing": "scallions", "line": "2 scallions, thinly sliced",
-                  "recipe_says": null, "bought": null, "in_next_order": null,
+                  "recipe_says": null, "bought": null, "in_next_order": null, "addition": null, "essential": false,
                   "add": "2 scallions, thinly sliced" },
             ],
             // The oil and the salt are of the pantry. No grocery order is stored, so no
@@ -1811,6 +1811,28 @@ async fn a_kept_recipe_has_its_whole_basket_with_the_product_bought_last_and_the
         in_order(&kept),
         [Some("Beefsteak Tomatoes, Large".to_owned()), None, None]
     );
+    // The ginger is an addition, with the number that takes it off the order; the
+    // tomatoes are an essential, which has none.
+    let number = |kept: &qrtrmastr::adapters::app::KeptView| -> Vec<Option<i64>> {
+        kept.to_buy.iter().map(|thing| thing.addition).collect()
+    };
+    assert_eq!(number(&kept), [None, None, None]);
+    let essential = |kept: &qrtrmastr::adapters::app::KeptView| -> Vec<bool> {
+        kept.to_buy.iter().map(|thing| thing.essential).collect()
+    };
+    assert_eq!(essential(&kept), [true, false, false]);
+    assert_eq!(essential(&again), [true, false, false]);
+    assert_eq!(number(&again), [None, Some(order.additions[0].id), None]);
+    // Taken off the order again, the ginger is not in it.
+    app.drop_from_next_order(order.additions[0].id, day)
+        .await
+        .expect("dropped");
+    app.read_recipe("Tomato Salad", "https://kitchen.example.com/groceries")
+        .await
+        .expect("the page");
+    let after = app.keep_recipe("Tomato Salad", day).await.expect("kept");
+    assert_eq!(in_order(&after), in_order(&kept));
+    assert_eq!(number(&after), [None, None, None]);
     assert_eq!(order.additions[0].reason, "making a recipe");
 }
 
