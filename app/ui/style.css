@@ -57,7 +57,18 @@ h2 { font-size:14px; margin:24px 0 6px; text-transform:uppercase; letter-spacing
 .copytext { width:100%; max-width:640px; font:inherit; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
 .meals .head, .meals .top { display:grid; grid-template-columns:minmax(0,1fr) 64px 64px 78px 92px; gap:10px; align-items:baseline; }
 .meals .head { padding:9px 0; }
-.meal { border-top:1px solid var(--line); padding:11px 0 12px; display:grid; gap:8px; }
+.meals .top .n { font-size:15px; font-weight:650; overflow-wrap:anywhere; }
+.meal { border-top:1px solid var(--line); }
+.meal > summary { cursor:pointer; padding:10px 0; list-style:none; }
+.meal > summary::-webkit-details-marker { display:none; }
+.meal > summary .n::before { content:"\25B8"; display:inline-block; width:16px; color:var(--faint); font-weight:400; }
+.meal[open] > summary .n::before { content:"\25BE"; }
+.meal > summary:hover .n, .meal > summary:focus-visible .n { color:var(--accent); }
+.meal[open] { padding-bottom:14px; }
+.meal[open] > summary { border-bottom:1px solid var(--line); margin-bottom:10px; }
+.meal > :not(summary) { margin-left:16px; }
+.meal > .search, .meal > .paste { margin-top:10px; }
+.keptmark { margin-left:10px; font-size:12.5px; font-weight:400; color:var(--soft); }
 .search { display:flex; flex-wrap:wrap; gap:6px 8px; align-items:center; color:var(--soft); font-size:12.5px; }
 .term { all:unset; cursor:pointer; font:12px ui-monospace, Menlo, Consolas, monospace; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:2px 7px; color:var(--ink); }
 .term:hover, .term:focus-visible { border-color:var(--accent); }
@@ -71,8 +82,13 @@ h2 { font-size:14px; margin:24px 0 6px; text-transform:uppercase; letter-spacing
 .warnline { margin-top:6px; color:var(--warn); font-weight:600; }
 .ask { display:flex; flex-wrap:wrap; gap:8px; align-items:center; font-weight:600; }
 .buy { display:grid; gap:0; margin-top:6px; }
-.buy .line { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center; padding:6px 0; border-top:1px solid var(--line); }
+.buy .line { display:grid; grid-template-columns:22px minmax(0,1fr); gap:0 10px; align-items:center; padding:3px 0; font-size:13.5px; }
+.buy .what { overflow-wrap:anywhere; }
+.buy label.line { cursor:default; }
+.askline { margin-top:8px; font-weight:600; font-size:13.5px; }
 .tag.new { background:var(--warn-tint); color:var(--warn); }
+.buy .m { font-size:12.5px; color:var(--soft); overflow-wrap:anywhere; }
+.cost { margin-top:10px; font-size:12.5px; color:var(--soft); }
 .kept { color:var(--soft); font-size:12.5px; overflow-wrap:anywhere; }
 .advanced { margin:28px 0 0; border-top:1px solid var(--line); padding-top:14px; }
 .advanced summary { cursor:pointer; color:var(--soft); font-weight:600; }

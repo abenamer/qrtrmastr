@@ -70,7 +70,7 @@ async fn drop_from_next_order(
 async fn recipes(opened: tauri::State<'_, Opened>, top: usize) -> Result<RecipesView, String> {
     opened
         .app()?
-        .recipes(top)
+        .recipes(top, App::today())
         .await
         .map_err(|error| error.to_string())
 }
