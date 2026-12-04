@@ -2360,6 +2360,23 @@ async fn a_basket_names_the_product_that_the_stored_orders_have_and_the_swap_of_
         detail: None,
         optional: false,
     };
+    // The list of what the household buys counts the two orders, and each product one time.
+    let bought = qrtrmastr::application::basket::WhatWeBuy::new(store.clone())
+        .list()
+        .await
+        .expect("the list");
+    assert_eq!(bought.orders, 2);
+    let eggs_bought = bought
+        .products
+        .iter()
+        .filter(|product| product.name == "Organic Large Brown Eggs")
+        .collect::<Vec<_>>();
+    assert_eq!(eggs_bought.len(), 1);
+    assert_eq!(
+        (eggs_bought[0].orders, eggs_bought[0].last),
+        (2, jiff::civil::date(2026, 3, 10))
+    );
+
     let book = RecipeBook::new(vec![Recipe {
         name: "Shrimp fried rice".to_owned(),
         dishes: vec!["Fried Rice".to_owned()],

@@ -16,7 +16,7 @@ The [command line reference](docs/reference/cli.md) lists every command, and the
 
 ## Two ways to use it
 
-**The desktop window**, for Windows and macOS ([ADR 0033](docs/decisions/0033-the-desktop-window-is-a-thin-tauri-shell.md)). It has three screens today: "Next order", "What we eat" and "Get your receipts". It needs no Docker and no terminal. More screens are planned; the command line has all of the program.
+**The desktop window**, for Windows and macOS ([ADR 0033](docs/decisions/0033-the-desktop-window-is-a-thin-tauri-shell.md)). It has five screens today: "Next order", "What we eat at home", "What we eat out", "Recipes" and "Get your receipts". It needs no Docker and no terminal. More screens are planned; the command line has all of the program.
 
 * GitHub Actions builds an installer for Windows and an application for macOS on each pull request and on `main` (`.github/workflows/app.yml`). They are artifacts of the run and are kept for 14 days.
 * They are not signed, so the operating system warns before it opens them. The program is for the maintainer and a few friends for now.

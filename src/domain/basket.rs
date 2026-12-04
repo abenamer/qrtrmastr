@@ -172,6 +172,21 @@ fn product_for<'a>(want: &[String], bought: &'a [Bought]) -> Option<&'a Bought> 
         .max_by(|a, b| (a.last, a.orders).cmp(&(b.last, b.orders)))
 }
 
+/// The products in the order of the list of what the household buys: the one on the most
+/// orders first; of two on as many orders, the one that was bought later; of two of one
+/// day, by name, and two sizes of one name by the name with the size.
+pub fn most_bought_first(mut products: Vec<Bought>) -> Vec<Bought> {
+    products.sort_by(|a, b| {
+        (b.orders, b.last, a.name.as_str(), a.shown.as_str()).cmp(&(
+            a.orders,
+            a.last,
+            b.name.as_str(),
+            b.shown.as_str(),
+        ))
+    });
+    products
+}
+
 /// Whether a line of the next order is the thing to buy: the name of a product, or what a
 /// person added, is of the kind of the thing. It is the test that finds the product of a
 /// thing, so `egg` is `Organic Large Brown Eggs (12 Count)` and `2 eggs, beaten`, and
@@ -349,6 +364,45 @@ mod tests {
 
     fn wants(basket: &DishBasket) -> Vec<&str> {
         basket.to_buy.iter().map(|l| l.want.as_str()).collect()
+    }
+
+    #[test]
+    fn the_list_of_what_is_bought_has_the_product_on_the_most_orders_first() {
+        let product = |name: &str, orders: usize, day: i8| Bought {
+            name: name.to_owned(),
+            shown: name.to_owned(),
+            last: date(2026, 3, day),
+            orders,
+            price: Money::ZERO,
+        };
+        let listed = most_bought_first(vec![
+            Bought {
+                shown: "Seltzer (6 pk)".to_owned(),
+                ..product("Seltzer", 1, 3)
+            },
+            Bought {
+                shown: "Seltzer (12 pk)".to_owned(),
+                ..product("Seltzer", 1, 3)
+            },
+            product("Bread", 5, 3),
+            product("Apples", 5, 3),
+            product("Milk", 5, 10),
+            product("Eggs", 9, 1),
+        ]);
+        let names: Vec<&str> = listed.iter().map(|p| p.shown.as_str()).collect();
+        // The most orders; then the later day; then the name; then the name with its size.
+        assert_eq!(
+            names,
+            [
+                "Eggs",
+                "Milk",
+                "Apples",
+                "Bread",
+                "Seltzer (12 pk)",
+                "Seltzer (6 pk)"
+            ]
+        );
+        assert!(most_bought_first(Vec::new()).is_empty());
     }
 
     #[test]

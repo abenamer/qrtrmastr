@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use qrtrmastr::adapters::app::{
-    App, EatenView, GmailView, ImportView, KeptView, NextOrderView, ReadView, RecipesView, ShopsView,
+    App, EatenView, GmailView, GroceriesView, ImportView, KeptView, NextOrderView, ReadView,
+    RecipesView, ShopsView,
 };
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
@@ -101,7 +102,17 @@ async fn keep_recipe(opened: tauri::State<'_, Opened>, dish: String) -> Result<K
         .map_err(|error| error.to_string())
 }
 
-/// The screen "What we eat".
+/// The screen "What we eat at home": each product of the grocery orders.
+#[tauri::command]
+async fn groceries(opened: tauri::State<'_, Opened>) -> Result<GroceriesView, String> {
+    opened
+        .app()?
+        .groceries(App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The screen "What we eat out".
 #[tauri::command]
 async fn eaten(
     opened: tauri::State<'_, Opened>,
@@ -261,6 +272,7 @@ fn main() {
             read_recipe,
             keep_recipe,
             eaten,
+            groceries,
             choose_export,
             import_takeout,
             import_progress,

@@ -26,7 +26,7 @@ use crate::adapters::receipts::registry::Registry;
 use crate::adapters::receipts::seamless::MealParsers;
 use crate::adapters::recipe_page::RecipeSite;
 use crate::adapters::sqlite::SqliteStore;
-use crate::application::basket::FillBasket;
+use crate::application::basket::{FillBasket, WhatWeBuy};
 use crate::application::eaten::{EatenOptions, WhatWeEat};
 use crate::application::import::{ImportError, ImportMail};
 use crate::application::list::ManageList;
@@ -302,6 +302,39 @@ pub struct OrderedView {
     pub price: String,
     /// On how many orders the dish is.
     pub orders: usize,
+}
+
+/// The screen "What we eat at home": each product of the grocery orders.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct GroceriesView {
+    /// How many grocery orders are stored with a line.
+    pub orders: usize,
+    /// Each product, the one on the most orders first.
+    pub products: Vec<GroceryView>,
+    /// The reasons that an addition can have, for the question after a tick.
+    pub reasons: Vec<ReasonView>,
+}
+
+/// One product of the grocery orders.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct GroceryView {
+    /// The name of the product with its size, as the latest receipt printed it.
+    pub name: String,
+    /// On how many orders it is.
+    pub orders: usize,
+    /// The day of the latest order with it, `2026-03-10`.
+    pub last: String,
+    /// The price last paid: of one for a product sold by the piece, of the line for one
+    /// sold by weight. `$3.99`.
+    pub price: String,
+    /// Whether the name is a text that the next order takes as an addition: the row has
+    /// a tick box then.
+    pub addable: bool,
+    /// The number of the addition of the next order that has the words of the name;
+    /// `null` when the person did not add the product. The tick of the row is this.
+    pub addition: Option<i64>,
+    /// The reason of that addition, as a person says it; `null` with no addition.
+    pub reason: Option<String>,
 }
 
 /// The lines of the next order that a thing of a recipe is compared with.
@@ -642,7 +675,7 @@ impl NextOrderView {
     }
 }
 
-/// The screen "What we eat".
+/// The screen "What we eat out".
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct EatenView {
     /// How many dishes the orders have in all, drinks too.
@@ -655,7 +688,7 @@ pub struct EatenView {
     pub dishes: Vec<DishView>,
 }
 
-/// One dish of the screen "What we eat".
+/// One dish of the screen "What we eat out".
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct DishView {
     /// The name of the dish.
@@ -1327,8 +1360,51 @@ impl App {
         }
     }
 
-    /// The screen "What we eat": the `top` dishes that are ordered most, without the drinks
-    /// unless `drinks` is set.
+    /// The screen "What we eat at home": each product of the grocery orders, the one on
+    /// the most orders first. A product that the person added to the next order by its
+    /// name has the number and the reason of that addition. `today` is the day of the
+    /// next order.
+    ///
+    /// # Errors
+    ///
+    /// [`AppError::Store`] when the store fails or holds a row that the domain refuses.
+    pub async fn groceries(&self, today: jiff::civil::Date) -> Result<GroceriesView, AppError> {
+        let list = WhatWeBuy::new(self.store.clone()).list().await?;
+        let order = self.next_order(today).await?;
+        Ok(GroceriesView {
+            orders: list.orders,
+            products: list
+                .products
+                .into_iter()
+                .map(|product| {
+                    // The store keeps an addition with one space between its words.
+                    let item = ItemText::parse(&product.shown).ok();
+                    let added = item.as_ref().and_then(|item| {
+                        // The newest addition of two with the same words, as the screen
+                        // takes after a tick.
+                        order
+                            .additions
+                            .iter()
+                            .rev()
+                            .find(|addition| addition.item == item.as_str())
+                    });
+                    GroceryView {
+                        addable: item.is_some(),
+                        addition: added.map(|addition| addition.id),
+                        reason: added.map(|addition| addition.reason.clone()),
+                        name: product.shown,
+                        orders: product.orders,
+                        last: product.last.to_string(),
+                        price: product.price.to_string(),
+                    }
+                })
+                .collect(),
+            reasons: order.reasons,
+        })
+    }
+
+    /// The screen "What we eat out": the `top` dishes that are ordered most, without the
+    /// drinks unless `drinks` is set.
     ///
     /// # Errors
     ///
