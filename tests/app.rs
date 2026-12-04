@@ -1335,9 +1335,10 @@ async fn a_recipe_is_read_for_a_dish_kept_and_shown_with_what_the_orders_do_not_
     assert_eq!(kept.address, "https://kitchen.example.com/fried-rice");
     // No grocery order is stored, so each thing that is not of the pantry is new.
     let things: Vec<(&str, &str)> = kept
-        .new_to_orders
+        .to_buy
         .iter()
-        .map(|new| (new.thing.as_str(), new.add.as_str()))
+        .filter(|thing| thing.bought.is_none())
+        .map(|thing| (thing.thing.as_str(), thing.add.as_deref().unwrap_or("")))
         .collect();
     // The addition is the line of the recipe: it says how much.
     assert_eq!(
@@ -1489,9 +1490,12 @@ async fn a_recipe_that_looks_wrong_is_read_with_its_doubts_and_each_refusal_has_
     let day = jiff::civil::date(2026, 12, 3);
     let kept = app.keep_recipe("Fried Rice", day).await.expect("kept");
     assert_eq!(kept.title, "Flourless <b>Chocolate</b> Cake");
-    assert_eq!(kept.new_to_orders.len(), 1);
-    assert_eq!(kept.new_to_orders[0].thing, "bittersweet chocolate");
-    assert_eq!(kept.new_to_orders[0].add, "8 ounces bittersweet chocolate");
+    assert_eq!(kept.to_buy.len(), 1);
+    assert_eq!(kept.to_buy[0].thing, "bittersweet chocolate");
+    assert_eq!(
+        kept.to_buy[0].add.as_deref(),
+        Some("8 ounces bittersweet chocolate")
+    );
 }
 
 #[tokio::test]
@@ -1623,16 +1627,25 @@ async fn the_screen_of_recipes_has_each_dish_with_its_search_words_and_its_kept_
                 "1 tablespoon peanut oil", "Salt", "1 egg, beaten lightly with 1 teaspoon water",
                 "1 teaspoon minced fresh ginger", "2 cups cold cooked white rice", "2 scallions, thinly sliced",
             ],
-            "new_to_orders": [
+            "to_buy": [
                 { "thing": "egg", "line": "1 egg, beaten lightly with 1 teaspoon water",
+                  "recipe_says": null, "bought": null,
                   "add": "1 egg, beaten lightly with 1 teaspoon water" },
                 { "thing": "ginger", "line": "1 teaspoon minced fresh ginger",
+                  "recipe_says": null, "bought": null,
                   "add": "1 teaspoon minced fresh ginger" },
                 { "thing": "white rice", "line": "2 cups cold cooked white rice",
+                  "recipe_says": null, "bought": null,
                   "add": "2 cups cold cooked white rice" },
                 { "thing": "scallions", "line": "2 scallions, thinly sliced",
+                  "recipe_says": null, "bought": null,
                   "add": "2 scallions, thinly sliced" },
             ],
+            // The oil and the salt are of the pantry. No grocery order is stored, so no
+            // thing has a price; the soup is on one restaurant order.
+            "pantry": ["peanut oil", "salt"],
+            "at_home": null,
+            "ordered": { "dish": "Miso Soup", "price": "$3.20", "orders": 1 },
         })
     );
     // The top of the screen is the number of dishes that it shows.
@@ -1685,7 +1698,7 @@ async fn each_doubt_has_its_sentence_and_one_page_is_read_at_a_time() {
 }
 
 #[tokio::test]
-async fn a_kept_recipe_lists_only_what_the_orders_do_not_have_and_what_an_addition_takes() {
+async fn a_kept_recipe_has_its_whole_basket_with_the_product_bought_last_and_the_cost_at_home() {
     let folder = tempfile::tempdir().expect("a folder");
     let path = folder.path().join("qm.sqlite");
     let app = App::open(&path)
@@ -1705,14 +1718,46 @@ async fn a_kept_recipe_lists_only_what_the_orders_do_not_have_and_what_an_additi
     assert_eq!(kept.lines.len(), 4);
     // The tomatoes are in the orders, the salt is of the pantry, and the thing with the
     // long name is longer than an addition is: the ginger is what is left.
+    // The whole basket, in the order of the recipe. The tomatoes are a product of the
+    // stored order, with the price that was last paid for it.
+    let tomatoes = &kept.to_buy[0];
+    assert_eq!(tomatoes.thing, "beefsteak tomatoes");
+    assert_eq!(tomatoes.line, "2 large beefsteak tomatoes");
+    assert_eq!(
+        serde_json::to_value(&tomatoes.bought).expect("json"),
+        serde_json::json!({
+            "product": "Beefsteak Tomatoes, Large", "last": "2026-03-03", "price": "$3.17",
+        })
+    );
+    // A thing that is in the orders has its button too: the recipe needs it bought again.
+    assert_eq!(tomatoes.add.as_deref(), Some("2 large beefsteak tomatoes"));
+    // The thing with the long name is shown, and has nothing that a button can add.
+    let long = &kept.to_buy[2];
+    assert!(long.thing.starts_with("long long") && long.line.starts_with("1 cup long"));
+    assert_eq!((long.add.as_deref(), long.bought.is_none()), (None, true));
+    assert_eq!(kept.to_buy.len(), 3);
+    assert_eq!(kept.pantry, ["salt"]);
+    // The cost at home is the price of the one thing that has a product, of three things.
+    assert_eq!(
+        serde_json::to_value(&kept.at_home).expect("json"),
+        serde_json::json!({ "sum": "$3.17", "priced": 1, "things": 3 })
+    );
+    // No restaurant order has the dish.
+    assert!(kept.ordered.is_none());
     let things: Vec<&str> = kept
-        .new_to_orders
+        .to_buy
         .iter()
-        .map(|new| new.thing.as_str())
+        .filter(|thing| thing.bought.is_none() && thing.add.is_some())
+        .map(|thing| thing.thing.as_str())
         .collect();
     assert_eq!(things, ["ginger"]);
     // What the button adds is a thing that the next order takes, with how much of it.
-    let add = kept.new_to_orders[0].add.as_str();
+    let add = kept
+        .to_buy
+        .iter()
+        .find(|thing| thing.thing == "ginger")
+        .and_then(|thing| thing.add.as_deref())
+        .expect("the ginger");
     assert_eq!(add, "1 teaspoon minced fresh ginger");
     let order = app
         .add_to_next_order(add, "recipe", day)
@@ -1809,19 +1854,21 @@ async fn a_thing_that_a_home_swap_changed_is_added_by_its_name_and_not_by_the_li
         .expect("the page");
     let kept = app.keep_recipe("Fried Rice", day).await.expect("kept");
     let rice = kept
-        .new_to_orders
+        .to_buy
         .iter()
         .find(|new| new.thing == "brown rice")
         .expect("the thing after the swap");
     // The line of the recipe is shown; it names the white rice, so the addition is the
     // thing that the household buys.
     assert_eq!(rice.line, "2 cups cold cooked white rice");
-    assert_eq!(rice.add, "brown rice");
+    assert_eq!(rice.add.as_deref(), Some("brown rice"));
+    assert_eq!(rice.recipe_says.as_deref(), Some("white rice"));
     // A thing without a swap is added by its line.
     let egg = kept
-        .new_to_orders
+        .to_buy
         .iter()
         .find(|new| new.thing == "egg")
         .expect("the egg");
-    assert_eq!(egg.add, egg.line);
+    assert_eq!(egg.add.as_deref(), Some(egg.line.as_str()));
+    assert_eq!(egg.recipe_says, None);
 }

@@ -252,19 +252,62 @@ async function copyWords(words, said) {
   }
 }
 
-/** What a kept recipe shows: its title and address, and the things that the orders do not
- *  have, each with a button that adds it to the next order. */
+/** What a kept recipe shows: its title, each line of the page behind one click, and its
+ *  basket: each thing to buy with the line that says how much and the product that was
+ *  bought last, the pantry, and what the things cost at home and the meal ordered. */
 function renderKept(box, kept) {
   box.replaceChildren();
   const line = el("div", "kept");
   line.append(el("span", "tag", "recipe kept"), el("span", "", " " + kept.title
     + (kept.makes ? ", makes " + kept.makes : "") + ". Paste another address to replace it."));
   box.append(line);
-  if (kept.new_to_orders.length === 0) return;
-  box.append(el("div", "m", count(kept.new_to_orders.length, "thing of it is", "things of it are") + " not in your orders:"));
-  const list = el("div", "buy");
-  for (const thing of kept.new_to_orders) {
-    const row = el("div", "line");
+
+  const all = el("details", "all");
+  all.append(el("summary", "", "The recipe: " + count(kept.lines.length, "ingredient line", "ingredient lines")));
+  const lines = el("ul", "lines");
+  for (const text of kept.lines) lines.append(el("li", "", text));
+  all.append(lines);
+  box.append(all);
+
+  if (kept.to_buy.length > 0) {
+    const fresh = kept.to_buy.filter((thing) => !thing.bought).length;
+    box.append(el("div", "m", "To buy for it: " + count(kept.to_buy.length, "thing", "things")
+      + (fresh ? ", " + fresh + " not in your orders" : "") + "."));
+    const list = el("div", "buy");
+    for (const thing of kept.to_buy) list.append(thingRow(thing));
+    box.append(list);
+  }
+  if (kept.pantry.length > 0) {
+    box.append(el("div", "m", "From the pantry, if you have none: " + kept.pantry.join(", ") + "."));
+  }
+  // A recipe of the pantry alone has nothing to buy and no cost at home; the price of
+  // the meal ordered is said for it too.
+  if (kept.to_buy.length === 0 && !kept.ordered) return;
+  const cost = el("div", "cost");
+  if (kept.to_buy.length > 0) {
+    cost.append(el("div", "", kept.at_home
+      ? "At home: " + kept.at_home.sum + " for " + kept.at_home.priced + " of the " + count(kept.at_home.things, "thing", "things")
+        + ", each at the price that you last paid for it." + (kept.makes ? " The recipe makes " + kept.makes + "." : "")
+      : "At home: no thing has a price yet."));
+  }
+  if (kept.ordered) {
+    cost.append(el("div", "", "Ordered: about " + kept.ordered.price + " for one " + kept.ordered.dish
+      + ", on " + count(kept.ordered.orders, "order", "orders") + "."));
+  }
+  box.append(cost);
+}
+
+/** One thing to buy: its name, below it the line of the recipe and the product that was
+ *  bought last, and a button that adds it to the next order. */
+function thingRow(thing) {
+  const row = el("div", "line");
+  const cell = nameCell(thing.thing, thing.line);
+  if (thing.recipe_says) cell.append(el("div", "m", "Your swap; the recipe says " + thing.recipe_says + "."));
+  cell.append(thing.bought
+    ? el("div", "m", "You buy: " + thing.bought.product + ", " + thing.bought.price + ", last " + thing.bought.last + ".")
+    : el("div", "m new", "Not in your orders."));
+  row.append(cell);
+  if (thing.add) {
     const add = el("button", "btn small quiet", "Add to next order");
     add.type = "button";
     add.addEventListener("click", async () => {
@@ -276,11 +319,9 @@ function renderKept(box, kept) {
         showProblem(error);
       }
     });
-    // The thing, and below it the line of the recipe, which says how much.
-    row.append(nameCell(thing.thing, thing.line), add);
-    list.append(row);
+    row.append(add);
   }
-  box.append(list);
+  return row;
 }
 
 /** A recipe that was read: its title, each ingredient line, what looks wrong, and one

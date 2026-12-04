@@ -225,22 +225,70 @@ pub struct KeptView {
     pub makes: Option<String>,
     /// Each ingredient line, as the page has it.
     pub lines: Vec<String>,
-    /// The things of the recipe that the orders do not have: what a person may add to the
-    /// next order. The things of the pantry are not among them.
-    pub new_to_orders: Vec<NewThingView>,
+    /// The things to buy for the recipe, in its order, after the home swaps. The things of
+    /// the pantry are not among them.
+    pub to_buy: Vec<ThingView>,
+    /// The things of a pantry that the recipe needs, which a household has in most weeks.
+    pub pantry: Vec<String>,
+    /// What the things to buy cost at the prices last paid; `null` when no thing has a
+    /// price yet.
+    pub at_home: Option<HomeCostView>,
+    /// What the dish costs ordered; `null` when no order has the dish with a price.
+    pub ordered: Option<OrderedView>,
 }
 
-/// One thing of a kept recipe that the orders do not have.
+/// One thing to buy for a kept recipe.
 #[derive(Debug, Serialize, PartialEq, Eq)]
-pub struct NewThingView {
+pub struct ThingView {
     /// The plain name of the thing, after a home swap: `uncooked pizza dough`.
     pub thing: String,
     /// The line of the recipe, which says how much of it: `1 pound uncooked pizza dough`.
     pub line: String,
+    /// What the recipe says, when a home swap changed it into the thing; else `null`.
+    pub recipe_says: Option<String>,
     /// What the button adds to the next order: the line of the recipe, so that the
     /// addition says how much. The name of the thing when a home swap changed the thing,
-    /// or when the line is none that the next order takes: too long, or not found.
-    pub add: String,
+    /// or when the line is none that the next order takes: too long, or not found. `null`
+    /// when the name is none that the next order takes either: the thing has no button.
+    pub add: Option<String>,
+    /// The product of that kind that the household bought last; `null` when the thing is
+    /// new to the orders.
+    pub bought: Option<BoughtView>,
+}
+
+/// The product that the household bought last for a thing.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct BoughtView {
+    /// The name of the product with its size, as the latest receipt printed it.
+    pub product: String,
+    /// The day of the latest order with it, `2026-03-10`.
+    pub last: String,
+    /// The price last paid: of one for a product sold by the piece, of the line for one
+    /// sold by weight. `$3.99`.
+    pub price: String,
+}
+
+/// What the things to buy cost at the prices last paid. It is the sum of whole packs, and
+/// the pantry is not in it: no price of one meal.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct HomeCostView {
+    /// The sum, `$12.40`.
+    pub sum: String,
+    /// How many things have a product with a price.
+    pub priced: usize,
+    /// How many things the recipe needs bought.
+    pub things: usize,
+}
+
+/// What the household pays when it orders the dish.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct OrderedView {
+    /// The name of the dish on the orders.
+    pub dish: String,
+    /// The median price of one, `$9.21`.
+    pub price: String,
+    /// On how many orders the dish is.
+    pub orders: usize,
 }
 
 fn doubt_text(doubt: &Doubt, dish: &str, title: &str) -> String {
@@ -968,50 +1016,75 @@ impl App {
         self.next_order(today).await
     }
 
-    /// A kept recipe as the screen shows it, with the things of it that the orders do not
-    /// have: the basket of ADR 0030 says which, after the home swaps and without the
-    /// pantry.
+    /// A kept recipe as the screen shows it, with its basket (ADR 0030, ADR 0031): the
+    /// things to buy after the home swaps, each with the product that the household bought
+    /// last, the pantry, and what the things cost at home and the dish ordered.
     async fn kept_view(&self, kept: &KeptRecipe) -> Result<KeptView, AppError> {
         let recipe = kept.as_recipe();
         let baskets = FillBasket::new(self.store.clone())
             // A kept recipe needs no other recipe: the book has nothing to give.
             .baskets(&[&recipe], &RecipeBook::default())
             .await?;
-        let new_to_orders = baskets
-            .iter()
-            .flat_map(|basket| &basket.to_buy)
-            .filter(|line| line.bought.is_none())
-            .filter_map(|line| {
-                // The line of the recipe that the thing is from: its item is what the
-                // recipe says, which a home swap can change into the thing to buy.
-                let says = line.recipe_says.as_deref().unwrap_or(&line.want);
-                let of_the_recipe = recipe
-                    .ingredients
-                    .iter()
-                    .find(|ingredient| ingredient.item == says)
-                    .map(|ingredient| ingredient.amount.clone())
-                    .unwrap_or_default();
-                // The addition says how much when the line is about the thing to buy and
-                // is one that the next order takes; else it is the name of the thing.
-                let add = [of_the_recipe.as_str(), line.want.as_str()]
-                    .into_iter()
-                    .filter(|_| line.recipe_says.is_none())
-                    .chain([line.want.as_str()])
-                    .find(|text| ItemText::parse(text).is_ok())?
-                    .to_owned();
-                Some(NewThingView {
-                    thing: line.want.clone(),
-                    line: of_the_recipe,
-                    add,
-                })
-            })
-            .collect();
+        let basket = baskets.into_iter().next();
+        let thing = |line: &crate::domain::basket::Line| {
+            // The line of the recipe that the thing is from: its item is what the recipe
+            // says, which a home swap can change into the thing to buy.
+            let says = line.recipe_says.as_deref().unwrap_or(&line.want);
+            let of_the_recipe = recipe
+                .ingredients
+                .iter()
+                .find(|ingredient| ingredient.item == says)
+                .map(|ingredient| ingredient.amount.clone())
+                .unwrap_or_default();
+            // The addition says how much when the line is about the thing to buy and is
+            // one that the next order takes; else it is the name of the thing.
+            let add = [of_the_recipe.as_str(), line.want.as_str()]
+                .into_iter()
+                .filter(|_| line.recipe_says.is_none())
+                .chain([line.want.as_str()])
+                .find(|text| ItemText::parse(text).is_ok())
+                .map(str::to_owned);
+            ThingView {
+                thing: line.want.clone(),
+                line: of_the_recipe,
+                recipe_says: line.recipe_says.clone(),
+                add,
+                bought: line.bought.as_ref().map(|bought| BoughtView {
+                    product: bought.shown.clone(),
+                    last: bought.last.to_string(),
+                    price: bought.price.to_string(),
+                }),
+            }
+        };
         Ok(KeptView {
             title: kept.title.clone(),
             address: kept.address.as_str().to_owned(),
             makes: kept.makes.clone(),
             lines: kept.lines.iter().map(|line| line.text.clone()).collect(),
-            new_to_orders,
+            to_buy: basket
+                .iter()
+                .flat_map(|basket| basket.to_buy.iter().map(thing))
+                .collect(),
+            pantry: basket
+                .as_ref()
+                .map(|basket| basket.pantry.clone())
+                .unwrap_or_default(),
+            at_home: basket
+                .as_ref()
+                .map(|basket| basket.at_home)
+                .filter(|cost| cost.priced > 0)
+                .map(|cost| HomeCostView {
+                    sum: cost.sum.to_string(),
+                    priced: cost.priced,
+                    things: cost.things,
+                }),
+            ordered: basket
+                .and_then(|basket| basket.ordered)
+                .map(|ordered| OrderedView {
+                    dish: ordered.dish,
+                    price: ordered.price_of_one.to_string(),
+                    orders: ordered.orders,
+                }),
         })
     }
 
