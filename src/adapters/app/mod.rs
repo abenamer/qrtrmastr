@@ -232,7 +232,20 @@ pub struct KeptView {
     pub lines: Vec<String>,
     /// The things of the recipe that the orders do not have: what a person may add to the
     /// next order. The things of the pantry are not among them.
-    pub new_to_orders: Vec<String>,
+    pub new_to_orders: Vec<NewThingView>,
+}
+
+/// One thing of a kept recipe that the orders do not have.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct NewThingView {
+    /// The plain name of the thing, after a home swap: `uncooked pizza dough`.
+    pub thing: String,
+    /// The line of the recipe, which says how much of it: `1 pound uncooked pizza dough`.
+    pub line: String,
+    /// What the button adds to the next order: the line of the recipe, so that the
+    /// addition says how much. The name of the thing when a home swap changed the thing,
+    /// or when the line is none that the next order takes: too long, or not found.
+    pub add: String,
 }
 
 fn doubt_text(doubt: &Doubt, dish: &str, title: &str) -> String {
@@ -540,7 +553,8 @@ pub struct DishView {
     pub usually: Vec<String>,
     /// The options that it has on a fifth of its orders or more.
     pub sometimes: Vec<String>,
-    /// The name of the recipe for the dish; `null` when the program has none.
+    /// The title of the recipe that is kept for the dish, else the name of the recipe of
+    /// the program for it; `null` when there is neither.
     pub recipe: Option<String>,
 }
 
@@ -549,7 +563,13 @@ fn texts(options: &[OptionCount]) -> Vec<String> {
 }
 
 impl DishView {
-    fn of(dish: &Eaten, book: &RecipeBook) -> Self {
+    fn of(dish: &Eaten, book: &RecipeBook, kept: &[KeptRecipe]) -> Self {
+        // The orders print one dish in more than one way of capitals.
+        let name = dish.name.to_lowercase();
+        let kept = kept
+            .iter()
+            .find(|kept| kept.dish.as_str().to_lowercase() == name)
+            .map(|kept| kept.title.clone());
         Self {
             name: dish.name.clone(),
             orders: dish.orders,
@@ -558,7 +578,7 @@ impl DishView {
             price: dish.price_of_one.map(|price| price.to_string()),
             usually: texts(&dish.usually),
             sometimes: texts(&dish.sometimes),
-            recipe: book.for_dish(&dish.name).map(|recipe| recipe.name.clone()),
+            recipe: kept.or_else(|| book.for_dish(&dish.name).map(|recipe| recipe.name.clone())),
         }
     }
 }
@@ -968,10 +988,30 @@ impl App {
             .iter()
             .flat_map(|basket| &basket.to_buy)
             .filter(|line| line.bought.is_none())
-            .map(|line| line.want.clone())
-            // Only a thing that the next order takes: an item can be longer than an
-            // addition is.
-            .filter(|want| ItemText::parse(want).is_ok())
+            .filter_map(|line| {
+                // The line of the recipe that the thing is from: its item is what the
+                // recipe says, which a home swap can change into the thing to buy.
+                let says = line.recipe_says.as_deref().unwrap_or(&line.want);
+                let of_the_recipe = recipe
+                    .ingredients
+                    .iter()
+                    .find(|ingredient| ingredient.item == says)
+                    .map(|ingredient| ingredient.amount.clone())
+                    .unwrap_or_default();
+                // The addition says how much when the line is about the thing to buy and
+                // is one that the next order takes; else it is the name of the thing.
+                let add = [of_the_recipe.as_str(), line.want.as_str()]
+                    .into_iter()
+                    .filter(|_| line.recipe_says.is_none())
+                    .chain([line.want.as_str()])
+                    .find(|text| ItemText::parse(text).is_ok())?
+                    .to_owned();
+                Some(NewThingView {
+                    thing: line.want.clone(),
+                    line: of_the_recipe,
+                    add,
+                })
+            })
             .collect();
         Ok(KeptView {
             title: kept.title.clone(),
@@ -1113,6 +1153,7 @@ impl App {
         let report = WhatWeEat::new(self.store.clone())
             .report(EatenOptions { top, drinks })
             .await?;
+        let kept = self.store.all_kept().await?;
         Ok(EatenView {
             all_dishes: report.all_dishes,
             on_five_orders_or_more: report.on_five_orders_or_more,
@@ -1120,7 +1161,7 @@ impl App {
             dishes: report
                 .dishes
                 .iter()
-                .map(|dish| DishView::of(dish, &self.book))
+                .map(|dish| DishView::of(dish, &self.book, &kept))
                 .collect(),
         })
     }

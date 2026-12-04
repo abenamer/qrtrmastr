@@ -1311,6 +1311,11 @@ async fn a_recipe_is_read_for_a_dish_kept_and_shown_with_what_the_orders_do_not_
         }])
     );
 
+    // "What we eat" marks the recipe of the program for the dish: no recipe is kept yet.
+    let eaten = app.eaten(25, true).await.expect("the screen");
+    assert_eq!(eaten.dishes[0].name, "Fried Rice");
+    assert_eq!(eaten.dishes[0].recipe.as_deref(), Some("Shrimp fried rice"));
+
     let read = app
         .read_recipe("Fried Rice", "https://kitchen.example.com/fried-rice")
         .await
@@ -1320,11 +1325,28 @@ async fn a_recipe_is_read_for_a_dish_kept_and_shown_with_what_the_orders_do_not_
     assert!(read.doubts.is_empty(), "{:?}", read.doubts);
 
     let kept = app.keep_recipe("Fried Rice", day).await.expect("kept");
+    // And now it marks the kept one, before the one of the program.
+    let eaten = app.eaten(25, true).await.expect("the screen");
+    assert_eq!(
+        eaten.dishes[0].recipe.as_deref(),
+        Some("Weeknight Fried Rice")
+    );
     assert_eq!(kept.address, "https://kitchen.example.com/fried-rice");
     // No grocery order is stored, so each thing that is not of the pantry is new.
+    let things: Vec<(&str, &str)> = kept
+        .new_to_orders
+        .iter()
+        .map(|new| (new.thing.as_str(), new.add.as_str()))
+        .collect();
+    // The addition is the line of the recipe: it says how much.
     assert_eq!(
-        kept.new_to_orders,
-        ["egg", "ginger", "white rice", "scallions"]
+        things,
+        [
+            ("egg", "1 egg, beaten lightly with 1 teaspoon water"),
+            ("ginger", "1 teaspoon minced fresh ginger"),
+            ("white rice", "2 cups cold cooked white rice"),
+            ("scallions", "2 scallions, thinly sliced"),
+        ]
     );
     // The screen has the kept recipe now.
     let screen = app.recipes(25).await.expect("the screen");
@@ -1466,7 +1488,9 @@ async fn a_recipe_that_looks_wrong_is_read_with_its_doubts_and_each_refusal_has_
     let day = jiff::civil::date(2026, 12, 3);
     let kept = app.keep_recipe("Fried Rice", day).await.expect("kept");
     assert_eq!(kept.title, "Flourless <b>Chocolate</b> Cake");
-    assert_eq!(kept.new_to_orders, ["bittersweet chocolate"]);
+    assert_eq!(kept.new_to_orders.len(), 1);
+    assert_eq!(kept.new_to_orders[0].thing, "bittersweet chocolate");
+    assert_eq!(kept.new_to_orders[0].add, "8 ounces bittersweet chocolate");
 }
 
 #[tokio::test]
@@ -1598,7 +1622,16 @@ async fn the_screen_of_recipes_has_each_dish_with_its_search_words_and_its_kept_
                 "1 tablespoon peanut oil", "Salt", "1 egg, beaten lightly with 1 teaspoon water",
                 "1 teaspoon minced fresh ginger", "2 cups cold cooked white rice", "2 scallions, thinly sliced",
             ],
-            "new_to_orders": ["egg", "ginger", "white rice", "scallions"],
+            "new_to_orders": [
+                { "thing": "egg", "line": "1 egg, beaten lightly with 1 teaspoon water",
+                  "add": "1 egg, beaten lightly with 1 teaspoon water" },
+                { "thing": "ginger", "line": "1 teaspoon minced fresh ginger",
+                  "add": "1 teaspoon minced fresh ginger" },
+                { "thing": "white rice", "line": "2 cups cold cooked white rice",
+                  "add": "2 cups cold cooked white rice" },
+                { "thing": "scallions", "line": "2 scallions, thinly sliced",
+                  "add": "2 scallions, thinly sliced" },
+            ],
         })
     );
     // The top of the screen is the number of dishes that it shows.
@@ -1671,13 +1704,21 @@ async fn a_kept_recipe_lists_only_what_the_orders_do_not_have_and_what_an_additi
     assert_eq!(kept.lines.len(), 4);
     // The tomatoes are in the orders, the salt is of the pantry, and the thing with the
     // long name is longer than an addition is: the ginger is what is left.
-    assert_eq!(kept.new_to_orders, ["ginger"]);
-    // What is listed is a thing that the next order takes.
+    let things: Vec<&str> = kept
+        .new_to_orders
+        .iter()
+        .map(|new| new.thing.as_str())
+        .collect();
+    assert_eq!(things, ["ginger"]);
+    // What the button adds is a thing that the next order takes, with how much of it.
+    let add = kept.new_to_orders[0].add.as_str();
+    assert_eq!(add, "1 teaspoon minced fresh ginger");
     let order = app
-        .add_to_next_order(&kept.new_to_orders[0], "recipe", day)
+        .add_to_next_order(add, "recipe", day)
         .await
         .expect("added");
     assert_eq!(order.additions.len(), 1);
+    assert_eq!(order.additions[0].item, "1 teaspoon minced fresh ginger");
     assert_eq!(order.additions[0].reason, "making a recipe");
 }
 
@@ -1743,4 +1784,43 @@ async fn a_kept_recipe_is_found_for_its_dish_in_other_capitals_and_a_failed_keep
             .map(|kept| kept.title.as_str()),
         Some("Weeknight Fried Rice")
     );
+}
+
+#[tokio::test]
+async fn a_thing_that_a_home_swap_changed_is_added_by_its_name_and_not_by_the_line_of_the_recipe() {
+    use qrtrmastr::application::ports::HomeSwaps;
+    use qrtrmastr::domain::swap::Swap;
+
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("qm.sqlite");
+    let app = App::open(&path)
+        .await
+        .expect("open")
+        .with_recipe_pages(pages_by_word);
+    let store = SqliteStore::open(&path).await.expect("the store");
+    store
+        .put_swap(&Swap::new("white rice", "brown rice", false).expect("a swap"))
+        .await
+        .expect("stored");
+    let day = jiff::civil::date(2026, 12, 3);
+    app.read_recipe("Fried Rice", "https://kitchen.example.com/rice")
+        .await
+        .expect("the page");
+    let kept = app.keep_recipe("Fried Rice", day).await.expect("kept");
+    let rice = kept
+        .new_to_orders
+        .iter()
+        .find(|new| new.thing == "brown rice")
+        .expect("the thing after the swap");
+    // The line of the recipe is shown; it names the white rice, so the addition is the
+    // thing that the household buys.
+    assert_eq!(rice.line, "2 cups cold cooked white rice");
+    assert_eq!(rice.add, "brown rice");
+    // A thing without a swap is added by its line.
+    let egg = kept
+        .new_to_orders
+        .iter()
+        .find(|new| new.thing == "egg")
+        .expect("the egg");
+    assert_eq!(egg.add, egg.line);
 }

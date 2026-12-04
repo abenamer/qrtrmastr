@@ -263,20 +263,21 @@ function renderKept(box, kept) {
   if (kept.new_to_orders.length === 0) return;
   box.append(el("div", "m", count(kept.new_to_orders.length, "thing of it is", "things of it are") + " not in your orders:"));
   const list = el("div", "buy");
-  for (const item of kept.new_to_orders) {
+  for (const thing of kept.new_to_orders) {
     const row = el("div", "line");
     const add = el("button", "btn small quiet", "Add to next order");
     add.type = "button";
     add.addEventListener("click", async () => {
       clearProblem();
       try {
-        await ask("add_to_next_order", { item: item, reason: "recipe" });
+        await ask("add_to_next_order", { item: thing.add, reason: "recipe" });
         add.replaceWith(el("span", "tag new", "added, making a recipe"));
       } catch (error) {
         showProblem(error);
       }
     });
-    row.append(el("div", "", item), add);
+    // The thing, and below it the line of the recipe, which says how much.
+    row.append(nameCell(thing.thing, thing.line), add);
     list.append(row);
   }
   box.append(list);
@@ -407,9 +408,24 @@ function renderRecipes(view) {
   view.dishes.forEach((dish, index) => list.append(renderRecipeDish(dish, index)));
 }
 
+/** The meal that the person chose on "What we eat"; the Recipes screen goes to it once. */
+let wantedMeal = null;
+
 async function loadRecipes() {
+  const wanted = wantedMeal;
+  wantedMeal = null;
   try {
-    renderRecipes(await ask("recipes", { top: 25 }));
+    const same = (dish) => dish.name.toLowerCase() === wanted.toLowerCase();
+    let view = await ask("recipes", { top: 25 });
+    // A meal further down the list than the screen shows: show the list as far as it.
+    if (wanted && !view.dishes.some(same)) view = await ask("recipes", { top: 200 });
+    renderRecipes(view);
+    if (!wanted) return;
+    const input = byId("recipe-address-" + view.dishes.findIndex(same));
+    if (input) {
+      input.scrollIntoView({ block: "center" });
+      input.focus();
+    }
   } catch (error) {
     showProblem(error);
   }
@@ -450,8 +466,15 @@ function renderEaten(view) {
     const row = el("div", "row");
     const name = el("span", "n", dish.name);
     if (dish.recipe) {
-      const tag = el("span", "tag", "recipe");
+      // To the Recipes screen, at this meal: its recipe when one is kept, else the field.
+      const tag = el("button", "tag", "recipe");
+      tag.type = "button";
       tag.title = dish.recipe;
+      tag.setAttribute("aria-label", "Recipe for " + dish.name);
+      tag.addEventListener("click", () => {
+        wantedMeal = dish.name;
+        show("recipes");
+      });
       name.append(tag);
     }
     row.append(name, el("span", "m opt", optionsText(dish)), el("span", "num", dish.orders),
