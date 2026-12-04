@@ -24,8 +24,10 @@ use crate::adapters::mail::gmail::{
 use crate::adapters::mail::takeout::TakeoutExport;
 use crate::adapters::receipts::registry::Registry;
 use crate::adapters::receipts::seamless::MealParsers;
+use crate::adapters::recipe_page::RecipeSite;
 use crate::adapters::recipes::{self, RecipesError};
 use crate::adapters::sqlite::SqliteStore;
+use crate::application::basket::FillBasket;
 use crate::application::eaten::{EatenOptions, WhatWeEat};
 use crate::application::import::{ImportError, ImportMail};
 use crate::application::list::ManageList;
@@ -33,14 +35,17 @@ use crate::application::meals::ParseMeals;
 use crate::application::migrate::Migrate;
 use crate::application::parse::ParsePending;
 use crate::application::ports::{
-    MailSource, MailStream, ProductLabel, RawMessageStore, ShopChoices, StoreError,
+    KeptRecipes, MailSource, MailStream, PageError, ProductLabel, RawMessageStore, RecipePages,
+    ShopChoices, StoreError,
 };
+use crate::application::recipe_kept::{RecipeError, Recipes};
 use crate::application::recommend::{Due, HabitOptions, HabitReport, HabitRow, ReminderRow};
 use crate::domain::eaten::{Eaten, OptionCount};
 use crate::domain::ids::AdditionId;
 use crate::domain::list::{Addition, ItemText, ItemTextError};
 use crate::domain::meal::MealName;
 use crate::domain::recipe::RecipeBook;
+use crate::domain::recipe_page::{DishName, Doubt, KeptRecipe, PageAddress, PageRecipe, doubts};
 use crate::domain::recommend::{Thresholds, days_between};
 use crate::domain::states::{AddReason, Platform, SoldBy};
 
@@ -60,6 +65,9 @@ pub enum AppError {
     /// The export could not be read: no file, no mail in it, or a broken archive.
     #[error(transparent)]
     Import(#[from] ImportError),
+    /// A page is read already. One page is read at a time.
+    #[error("a page is read already; wait until it ends")]
+    Reading,
     /// An import or a fetch runs already. One runs at a time.
     #[error("an import or a fetch runs already; wait until it ends")]
     Busy,
@@ -78,6 +86,13 @@ pub enum AppError {
     /// since it was added.
     #[error("that addition is no longer on the list")]
     NoAddition,
+    /// A recipe could not be read from a page, kept, or read back.
+    #[error(transparent)]
+    Recipe(#[from] RecipeError),
+    /// The person asked to keep a recipe for a dish, and no recipe was read for that dish
+    /// since the window opened or since another page was read.
+    #[error("read the recipe of a page for this dish first")]
+    NothingRead,
     /// The person did not mark the box that says that they use the fetch from Gmail at
     /// their own risk. The program takes no OAuth client without it.
     #[error("mark the box first: you use the fetch from Gmail at your own risk")]
@@ -128,6 +143,123 @@ pub struct App {
     google: Endpoints,
     /// Whether a call to Google must be HTTPS. False in a test only.
     https_only: bool,
+    /// Where the recipe of a page is read from.
+    pages: PageReader,
+    /// The recipe that was read last, with its dish and its address, until it is kept or
+    /// another page is read. The page asks to keep it by the name of the dish, and gives
+    /// no recipe back.
+    read_last: Mutex<Option<(DishName, PageAddress, PageRecipe)>>,
+    /// Whether a page is read now. One page is read at a time, so that the recipe that the
+    /// screen shows is the one that the program holds.
+    reading: AtomicBool,
+}
+
+/// Where the recipe of a page is read from: a site of the web, or, in a test, a function
+/// that answers with no connection.
+#[derive(Debug, Clone)]
+pub enum PageReader {
+    /// The reader of the program.
+    Site(RecipeSite),
+    /// For a test.
+    Fixed(fn(&PageAddress) -> Result<PageRecipe, PageError>),
+}
+
+impl RecipePages for PageReader {
+    async fn recipe(&self, address: &PageAddress) -> Result<PageRecipe, PageError> {
+        match self {
+            Self::Site(site) => site.recipe(address).await,
+            Self::Fixed(answer) => {
+                // A page of the web is not there at once: the answer of a test waits one
+                // turn too, so that a test can ask for two pages at one time.
+                tokio::task::yield_now().await;
+                answer(address)
+            }
+        }
+    }
+}
+
+/// The screen "Recipes" (ADR 0036): the dishes that are ordered most, each with words to
+/// search with and the recipe that the person kept for it.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RecipesView {
+    /// The dishes, the one on the most orders first.
+    pub dishes: Vec<RecipeDishView>,
+}
+
+/// One dish of the screen "Recipes".
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct RecipeDishView {
+    /// The name of the dish.
+    pub name: String,
+    /// On how many orders it is.
+    pub orders: usize,
+    /// At how many restaurants.
+    pub places: usize,
+    /// The median price of one ordered, `$30.97`; `null` when no line has a price.
+    pub price: Option<String>,
+    /// The day of the latest order, `2026-10-03`.
+    pub last: String,
+    /// Words to search for a recipe with. The window names no site.
+    pub search: Vec<String>,
+    /// The recipe that the person kept for the dish; `null` when there is none.
+    pub kept: Option<KeptView>,
+}
+
+/// A recipe that was read from a page, before the person keeps it.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct ReadView {
+    /// The title of the recipe.
+    pub title: String,
+    /// How much it makes; `null` when the page says none.
+    pub makes: Option<String>,
+    /// Each ingredient line, as the page has it.
+    pub lines: Vec<String>,
+    /// What looks wrong about the recipe for this dish, in sentences; empty when nothing
+    /// does.
+    pub doubts: Vec<String>,
+}
+
+/// A recipe that the person kept for a dish.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct KeptView {
+    /// The title of the recipe.
+    pub title: String,
+    /// The address of its page.
+    pub address: String,
+    /// How much it makes; `null` when the page says none.
+    pub makes: Option<String>,
+    /// Each ingredient line, as the page has it.
+    pub lines: Vec<String>,
+    /// The things of the recipe that the orders do not have: what a person may add to the
+    /// next order. The things of the pantry are not among them.
+    pub new_to_orders: Vec<NewThingView>,
+}
+
+/// One thing of a kept recipe that the orders do not have.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct NewThingView {
+    /// The plain name of the thing, after a home swap: `uncooked pizza dough`.
+    pub thing: String,
+    /// The line of the recipe, which says how much of it: `1 pound uncooked pizza dough`.
+    pub line: String,
+    /// What the button adds to the next order: the line of the recipe, so that the
+    /// addition says how much. The name of the thing when a home swap changed the thing,
+    /// or when the line is none that the next order takes: too long, or not found.
+    pub add: String,
+}
+
+fn doubt_text(doubt: &Doubt, dish: &str, title: &str) -> String {
+    match doubt {
+        Doubt::AnotherDish => {
+            format!("The recipe is \"{title}\", and the meal is \"{dish}\".")
+        }
+        Doubt::FewLines(1) => "It has only 1 ingredient.".to_owned(),
+        Doubt::FewLines(lines) => format!("It has only {lines} ingredients."),
+        Doubt::ManyLines(lines) => format!("It has {lines} ingredients."),
+        Doubt::LinesWithoutItem(without, of) => {
+            format!("In {without} of its {of} lines the program found nothing to buy.")
+        }
+    }
 }
 
 /// What the screen knows of the fetch from Gmail. It never holds the client secret or the
@@ -421,7 +553,8 @@ pub struct DishView {
     pub usually: Vec<String>,
     /// The options that it has on a fifth of its orders or more.
     pub sometimes: Vec<String>,
-    /// The name of the recipe for the dish; `null` when the program has none.
+    /// The title of the recipe that is kept for the dish, else the name of the recipe of
+    /// the program for it; `null` when there is neither.
     pub recipe: Option<String>,
 }
 
@@ -430,7 +563,13 @@ fn texts(options: &[OptionCount]) -> Vec<String> {
 }
 
 impl DishView {
-    fn of(dish: &Eaten, book: &RecipeBook) -> Self {
+    fn of(dish: &Eaten, book: &RecipeBook, kept: &[KeptRecipe]) -> Self {
+        // The orders print one dish in more than one way of capitals.
+        let name = dish.name.to_lowercase();
+        let kept = kept
+            .iter()
+            .find(|kept| kept.dish.as_str().to_lowercase() == name)
+            .map(|kept| kept.title.clone());
         Self {
             name: dish.name.clone(),
             orders: dish.orders,
@@ -439,7 +578,7 @@ impl DishView {
             price: dish.price_of_one.map(|price| price.to_string()),
             usually: texts(&dish.usually),
             sometimes: texts(&dish.sometimes),
-            recipe: book.for_dish(&dish.name).map(|recipe| recipe.name.clone()),
+            recipe: kept.or_else(|| book.for_dish(&dish.name).map(|recipe| recipe.name.clone())),
         }
     }
 }
@@ -472,6 +611,9 @@ impl App {
             fetched_from: Mutex::new(None),
             google: Endpoints::default(),
             https_only: true,
+            pages: PageReader::Site(RecipeSite::new()),
+            read_last: Mutex::new(None),
+            reading: AtomicBool::new(false),
         })
     }
 
@@ -481,6 +623,17 @@ impl App {
     pub fn with_google_at(mut self, endpoints: Endpoints) -> Self {
         self.google = endpoints;
         self.https_only = false;
+        self
+    }
+
+    /// For a test: the same program with a function in the place of the recipe pages of the
+    /// web. The shell does not call it.
+    #[must_use]
+    pub fn with_recipe_pages(
+        mut self,
+        answer: fn(&PageAddress) -> Result<PageRecipe, PageError>,
+    ) -> Self {
+        self.pages = PageReader::Fixed(answer);
         self
     }
 
@@ -823,6 +976,173 @@ impl App {
         self.next_order(today).await
     }
 
+    /// A kept recipe as the screen shows it, with the things of it that the orders do not
+    /// have: the basket of ADR 0030 says which, after the home swaps and without the
+    /// pantry.
+    async fn kept_view(&self, kept: &KeptRecipe) -> Result<KeptView, AppError> {
+        let recipe = kept.as_recipe();
+        let baskets = FillBasket::new(self.store.clone())
+            .baskets(&[&recipe], &self.book)
+            .await?;
+        let new_to_orders = baskets
+            .iter()
+            .flat_map(|basket| &basket.to_buy)
+            .filter(|line| line.bought.is_none())
+            .filter_map(|line| {
+                // The line of the recipe that the thing is from: its item is what the
+                // recipe says, which a home swap can change into the thing to buy.
+                let says = line.recipe_says.as_deref().unwrap_or(&line.want);
+                let of_the_recipe = recipe
+                    .ingredients
+                    .iter()
+                    .find(|ingredient| ingredient.item == says)
+                    .map(|ingredient| ingredient.amount.clone())
+                    .unwrap_or_default();
+                // The addition says how much when the line is about the thing to buy and
+                // is one that the next order takes; else it is the name of the thing.
+                let add = [of_the_recipe.as_str(), line.want.as_str()]
+                    .into_iter()
+                    .filter(|_| line.recipe_says.is_none())
+                    .chain([line.want.as_str()])
+                    .find(|text| ItemText::parse(text).is_ok())?
+                    .to_owned();
+                Some(NewThingView {
+                    thing: line.want.clone(),
+                    line: of_the_recipe,
+                    add,
+                })
+            })
+            .collect();
+        Ok(KeptView {
+            title: kept.title.clone(),
+            address: kept.address.as_str().to_owned(),
+            makes: kept.makes.clone(),
+            lines: kept.lines.iter().map(|line| line.text.clone()).collect(),
+            new_to_orders,
+        })
+    }
+
+    /// The screen "Recipes": the `top` dishes that are ordered most, without the drinks,
+    /// each with words to search with and its kept recipe.
+    ///
+    /// # Errors
+    ///
+    /// [`AppError::Store`] when the store fails or holds a row that the domain refuses.
+    pub async fn recipes(&self, top: usize) -> Result<RecipesView, AppError> {
+        let report = WhatWeEat::new(self.store.clone())
+            .report(EatenOptions { top, drinks: false })
+            .await?;
+        let kept = self.store.all_kept().await?;
+        let mut dishes = Vec::with_capacity(report.dishes.len());
+        for dish in &report.dishes {
+            let name = dish.name.to_lowercase();
+            let mut search = vec![format!("{name} recipe")];
+            if let Some(option) = dish.usually.first() {
+                search.push(format!("{name} {} recipe", option.text.to_lowercase()));
+            }
+            // The orders print one dish in more than one way of capitals, and the screen
+            // shows the way that is printed most: the recipe is found whatever the capitals.
+            let kept = match kept
+                .iter()
+                .find(|kept| kept.dish.as_str().to_lowercase() == name)
+            {
+                Some(kept) => Some(self.kept_view(kept).await?),
+                None => None,
+            };
+            dishes.push(RecipeDishView {
+                name: dish.name.clone(),
+                orders: dish.orders,
+                places: dish.places,
+                price: dish.price_of_one.map(|price| price.to_string()),
+                last: dish.last.to_string(),
+                search,
+                kept,
+            });
+        }
+        Ok(RecipesView { dishes })
+    }
+
+    /// Reads the recipe of the page at an address that the person pasted for a dish, and
+    /// gives it with what looks wrong about it. Nothing is stored: the program holds the
+    /// recipe until the person keeps it or reads another page.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::Recipe`] when `dish` is no name of a dish, the text is no address of a
+    ///   page that the program reads, or the page cannot be read or holds no recipe.
+    /// - [`AppError::Reading`] when a page is read already. No page is asked for.
+    pub async fn read_recipe(&self, dish: &str, address: &str) -> Result<ReadView, AppError> {
+        let dish = DishName::parse(dish).map_err(RecipeError::from)?;
+        if self.reading.swap(true, Ordering::AcqRel) {
+            return Err(AppError::Reading);
+        }
+        // The same guard as for an import: the flag falls when the read ends, also with an
+        // error.
+        let _reading = Importing(&self.reading);
+        let (address, recipe) = Recipes::new(self.pages.clone(), self.store.clone())
+            .read(address)
+            .await?;
+        let view = ReadView {
+            title: recipe.title.clone(),
+            makes: recipe.makes.clone(),
+            lines: recipe.lines.iter().map(|line| line.text.clone()).collect(),
+            doubts: doubts(&dish, &recipe)
+                .iter()
+                .map(|doubt| doubt_text(doubt, dish.as_str(), &recipe.title))
+                .collect(),
+        };
+        *self
+            .read_last
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((dish, address, recipe));
+        Ok(view)
+    }
+
+    /// Keeps the recipe that was read last for this dish, on the day `today`, and gives it
+    /// as the screen shows a kept recipe. A recipe that the dish had is replaced.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NothingRead`] when no recipe was read for this dish. Nothing is stored.
+    /// - [`AppError::Recipe`] when `dish` is no name of a dish, or the store fails.
+    /// - [`AppError::Store`] when the store fails while the basket of the recipe is read;
+    ///   the recipe is kept then.
+    pub async fn keep_recipe(
+        &self,
+        dish: &str,
+        today: jiff::civil::Date,
+    ) -> Result<KeptView, AppError> {
+        let wanted = DishName::parse(dish).map_err(RecipeError::from)?;
+        let read = {
+            let mut read_last = self
+                .read_last
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            match read_last.take() {
+                Some((of, address, recipe)) if of == wanted => (address, recipe),
+                other => {
+                    *read_last = other;
+                    return Err(AppError::NothingRead);
+                }
+            }
+        };
+        let kept = Recipes::new(self.pages.clone(), self.store.clone())
+            .keep(dish, read.0.clone(), read.1.clone(), today)
+            .await;
+        match kept {
+            Ok((kept, _first)) => self.kept_view(&kept).await,
+            Err(error) => {
+                // Nothing was kept: the recipe waits for another try, unless a page was
+                // read in between.
+                self.read_last
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get_or_insert((wanted, read.0, read.1));
+                Err(error.into())
+            }
+        }
+    }
+
     /// The screen "What we eat": the `top` dishes that are ordered most, without the drinks
     /// unless `drinks` is set.
     ///
@@ -833,6 +1153,7 @@ impl App {
         let report = WhatWeEat::new(self.store.clone())
             .report(EatenOptions { top, drinks })
             .await?;
+        let kept = self.store.all_kept().await?;
         Ok(EatenView {
             all_dishes: report.all_dishes,
             on_five_orders_or_more: report.on_five_orders_or_more,
@@ -840,7 +1161,7 @@ impl App {
             dishes: report
                 .dishes
                 .iter()
-                .map(|dish| DishView::of(dish, &self.book))
+                .map(|dish| DishView::of(dish, &self.book, &kept))
                 .collect(),
         })
     }

@@ -11,6 +11,7 @@
   <nav id="nav" aria-label="Screens">
     <button type="button" class="on" data-screen="order"><span class="ico" aria-hidden="true">&#10003;</span>Next order</button>
     <button type="button" data-screen="eaten"><span class="ico" aria-hidden="true">&#9776;</span>What we eat</button>
+    <button type="button" data-screen="recipes"><span class="ico" aria-hidden="true">&#9998;</span>Recipes</button>
     <button type="button" data-screen="import"><span class="ico" aria-hidden="true">&#8681;</span>Get your receipts</button>
     <div class="foot" id="foot"></div>
   </nav>
@@ -52,6 +53,12 @@
         <label class="chip"><input type="checkbox" id="eaten-drinks"> with the drinks</label>
       </div>
       <div class="card eat" id="eaten-list"></div>
+    </section>
+    <section id="recipes" aria-labelledby="recipes-title">
+      <h1 id="recipes-title">Recipes for what you order</h1>
+      <p class="sub" id="recipes-sub">The meals you order most, with what one costs ordered. Search for a recipe you would cook, then paste its address beside the meal. Quartermaster reads the ingredients from that page and tells you if it could.</p>
+      <p class="sub">Quartermaster reads one page for each address that you paste, for your own use. Whether a site allows a program to read its pages is for you to judge.</p>
+      <div class="card meals" id="recipes-list"></div>
     </section>
     <section id="import" aria-labelledby="import-title">
       <h1 id="import-title">Get your receipts</h1>
