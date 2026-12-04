@@ -7,5 +7,4 @@ pub mod config;
 pub mod mail;
 pub mod receipts;
 pub mod recipe_page;
-pub mod recipes;
 pub mod sqlite;

@@ -489,10 +489,11 @@ impl KeptRecipe {
     /// The kept recipe in the form of a recipe of the program, so that the basket of a dish
     /// (ADR 0030) reads it as it reads the recipes of the book: one ingredient for each
     /// line that has an item, with the line as its amount. A line without an item names
-    /// nothing to buy and is left out.
+    /// nothing to buy and is left out. The recipe has the name of its dish: a person keeps
+    /// one recipe for a dish, and two dishes can have pages of one title.
     pub fn as_recipe(&self) -> super::recipe::Recipe {
         super::recipe::Recipe {
-            name: self.title.clone(),
+            name: self.dish.as_str().to_owned(),
             dishes: vec![self.dish.as_str().to_owned()],
             makes: self.makes.clone().unwrap_or_default(),
             source: self.address.host().to_owned(),
@@ -516,6 +517,28 @@ impl KeptRecipe {
                 .collect(),
         }
     }
+}
+
+/// The book of the recipes that a person kept: the one book that the program has, because
+/// it comes with no recipe of its own. A kept recipe with no line that names an item has
+/// nothing for a basket and is not in the book. When the store holds one dish in two ways
+/// of capitals, the first that has an item is in the book.
+///
+/// # Errors
+///
+/// [`super::recipe::RecipeError`] when the recipes break a rule of the book that a kept
+/// recipe cannot break by the checks of its parts. It is a fault of the program.
+pub fn book_of(
+    kept: &[KeptRecipe],
+) -> Result<super::recipe::RecipeBook, super::recipe::RecipeError> {
+    let mut dishes = std::collections::BTreeSet::new();
+    let recipes = kept
+        .iter()
+        .map(KeptRecipe::as_recipe)
+        .filter(|recipe| !recipe.ingredients.is_empty())
+        .filter(|recipe| dishes.insert(recipe.name.to_lowercase()))
+        .collect();
+    super::recipe::RecipeBook::new(recipes)
 }
 
 /// The fewest ingredient lines of a recipe that raises no doubt, and the most.
@@ -928,6 +951,64 @@ mod tests {
     }
 
     #[test]
+    fn the_book_is_the_kept_recipes_and_no_kept_recipe_is_the_book_without_a_recipe() {
+        let kept = |dish: &str, title: &str, lines: &[&str]| {
+            KeptRecipe::of_page(
+                DishName::parse(dish).expect("a dish"),
+                PageAddress::parse("https://kitchen.example.com/a-page").expect("an address"),
+                page_recipe(title, lines),
+                jiff::civil::date(2026, 12, 3),
+            )
+            .expect("a kept recipe")
+        };
+        // An address that was pasted with its scheme in capitals is an address of the book.
+        let mut capitals = kept("Stew", "A Stew", &["1 leek"]);
+        capitals.address = PageAddress::parse("HTTPS://Kitchen.Example.COM/stew").expect("one");
+        assert_eq!(book_of(&[capitals]).expect("a book").recipes().len(), 1);
+
+        // The program comes with no recipe.
+        let none = book_of(&[]).expect("a book");
+        assert!(none.recipes().is_empty());
+        assert_eq!(none, super::super::recipe::RecipeBook::default());
+        assert!(none.for_dish("Margherita Pizza").is_none());
+
+        let book = book_of(&[
+            // No line of the first way of capitals names an item: the second is the recipe.
+            kept("CRÈME BRÛLÉE", "Nothing", &["1/2 cup"]),
+            kept("Crème Brûlée", "A Custard", &["4 egg yolks"]),
+            kept("Fried Rice", "A Dinner", &["1 egg", "2 cups rice"]),
+            // A second dish with a page of the same title: each dish has its recipe.
+            kept("Lentil Soup", "A Dinner", &["1 cup lentils"]),
+            // One dish in a second way of capitals: the first is the recipe of the dish.
+            kept("FRIED RICE", "Another", &["1 leek"]),
+            // No line names an item: nothing for a basket.
+            kept("Toast", "Toast", &["1/2 cup", "2 cups"]),
+        ])
+        .expect("a book");
+        let names: Vec<&str> = book.recipes().iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["Crème Brûlée", "Fried Rice", "Lentil Soup"]);
+        // A dish is found in each way of capitals, also with a letter that is not ASCII.
+        assert_eq!(
+            book.for_dish("CRÈME BRÛLÉE").map(|r| r.title.as_str()),
+            Some("A Custard")
+        );
+        assert_eq!(
+            book.named("crème brûlée").map(|r| r.title.as_str()),
+            Some("A Custard")
+        );
+        let rice = book
+            .named("fried rice")
+            .expect("by the dish, whatever the capitals");
+        assert_eq!(rice.title, "A Dinner");
+        assert_eq!(rice.ingredients.len(), 2);
+        assert_eq!(
+            book.for_dish("lentil soup").map(|r| r.ingredients.len()),
+            Some(1)
+        );
+        assert!(book.for_dish("Toast").is_none());
+    }
+
+    #[test]
     fn a_kept_recipe_is_a_recipe_of_the_basket_with_an_ingredient_for_each_line_with_an_item() {
         let kept = KeptRecipe::of_page(
             DishName::parse("Fried Rice").expect("a dish"),
@@ -945,7 +1026,7 @@ mod tests {
         let recipe = kept.as_recipe();
         assert_eq!(
             (recipe.name.as_str(), recipe.title.as_str()),
-            ("Weeknight Fried Rice", "Weeknight Fried Rice")
+            ("Fried Rice", "Weeknight Fried Rice")
         );
         assert_eq!(recipe.dishes, ["Fried Rice"]);
         assert_eq!(

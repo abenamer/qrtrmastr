@@ -1,5 +1,7 @@
-//! The recipes of the dishes that the household orders most (ADR 0028): for each, the
+//! The recipes of the dishes that the household orders (ADR 0028, ADR 0037): for each, the
 //! ingredients of one published recipe with the amounts of its page, and where the page is.
+//! The program comes with no recipe: the book is made of the recipes that a person kept
+//! (`recipe_page::book_of`).
 //!
 //! A recipe is data that a person reads and corrects. The book checks what a later step
 //! relies on: each recipe has a name of its own, ingredients, and the address of its page;
@@ -80,8 +82,8 @@ pub enum RecipeError {
     TwoForOneDish(String),
 }
 
-/// The recipes, checked.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The recipes, checked. The book without a recipe is the book of a person who kept none.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecipeBook(Vec<Recipe>);
 
 impl RecipeBook {
@@ -96,7 +98,7 @@ impl RecipeBook {
     /// - [`RecipeError::NoIngredient`] when a recipe has no ingredient.
     /// - [`RecipeError::ItemNotSmall`] when an item has a capital letter.
     /// - [`RecipeError::NoAddress`] when the address of a page does not start with
-    ///   `https://`.
+    ///   `https://`, in small letters or in capitals.
     /// - [`RecipeError::UsesUnknown`] when a recipe uses a name that is not another recipe.
     /// - [`RecipeError::TwoForOneDish`] when two recipes name one dish.
     pub fn new(recipes: Vec<Recipe>) -> Result<Self, RecipeError> {
@@ -124,7 +126,12 @@ impl RecipeBook {
                     ingredient.item.clone(),
                 ));
             }
-            if !recipe.url.starts_with("https://") {
+            // A person can paste the scheme in capitals, and the address is kept as pasted.
+            let https = recipe
+                .url
+                .get(..8)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"));
+            if !https {
                 return Err(RecipeError::NoAddress(recipe.name.clone()));
             }
             for dish in &recipe.dishes {
@@ -151,9 +158,12 @@ impl RecipeBook {
 
     /// The recipe for a dish of `qm eaten`, without regard to capitals.
     pub fn for_dish(&self, dish: &str) -> Option<&Recipe> {
+        // As the book counts two dishes as one: by the small letters of each alphabet.
+        let dish = dish.to_lowercase();
+        let dish = dish.as_str();
         self.0
             .iter()
-            .find(|recipe| recipe.dishes.iter().any(|d| d.eq_ignore_ascii_case(dish)))
+            .find(|recipe| recipe.dishes.iter().any(|d| d.to_lowercase() == dish))
     }
 
     /// The recipe with this name, or else the recipe for a dish with this name.
@@ -161,7 +171,7 @@ impl RecipeBook {
         let name = name.trim();
         self.0
             .iter()
-            .find(|recipe| recipe.name.eq_ignore_ascii_case(name))
+            .find(|recipe| recipe.name.to_lowercase() == name.to_lowercase())
             .or_else(|| self.for_dish(name))
     }
 }

@@ -185,7 +185,8 @@ pub enum Command {
     },
     /// The recipe for a dish that you order: its ingredients with their amounts, and the
     /// page that it is from. Without a name the command lists the recipes. The recipes are
-    /// a part of the program; `qm` looks up nothing on the web.
+    /// the ones that you kept in the window, on the screen "Recipes"; `qm` comes with none
+    /// and looks up nothing on the web.
     Recipe {
         /// The name of a recipe or of a dish: `qm recipe margherita pizza`.
         #[arg(value_name = "NAME")]
@@ -936,6 +937,9 @@ pub fn render_basket(baskets: &[DishBasket]) -> String {
 /// What `qm recipe` prints without a name: each recipe with what it makes, its source and
 /// the dishes that it is for.
 pub fn render_recipes(book: &RecipeBook) -> String {
+    if book.recipes().is_empty() {
+        return "no recipe is kept\nqm comes with no recipe: keep one for a meal in the window, on the screen Recipes\n".to_owned();
+    }
     let mut out = format!("{} recipes\n", book.recipes().len());
     for recipe in book.recipes() {
         out.push_str(&format!(
@@ -956,8 +960,8 @@ pub fn render_recipes(book: &RecipeBook) -> String {
 }
 
 /// What `qm recipe NAME` prints: the recipe with its ingredients by part, the recipes that
-/// it needs, its note, and its page. The file of the recipes is a part of the source, and
-/// its text still goes through [`terminal_text`], as each text that the program did not make.
+/// it needs, its note, and its page. A recipe is read from a page of the web, so each text
+/// of it goes through [`terminal_text`].
 pub fn render_recipe(recipe: &Recipe, swaps: &[Swap]) -> String {
     let mut out = format!(
         "{}\nmakes {}\n",
@@ -1466,6 +1470,13 @@ mod tests {
             ),
         ])
         .unwrap()
+    }
+
+    #[test]
+    fn the_list_of_no_recipe_says_where_a_recipe_is_kept() {
+        let text = render_recipes(&RecipeBook::default());
+        assert!(text.starts_with("no recipe is kept\n"), "{text}");
+        assert!(text.contains("the screen Recipes"), "{text}");
     }
 
     #[test]

@@ -271,3 +271,84 @@ async fn the_commands_reach_a_database_and_each_rule_of_due_prints_its_own_repor
         "as of 2026-03-27, 0 orders, usual gap between orders unknown\nnothing is due\n"
     );
 }
+
+#[tokio::test]
+async fn the_recipes_of_the_commands_are_the_kept_ones_and_a_new_database_has_none() {
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    use qrtrmastr::application::ports::KeptRecipes;
+    use qrtrmastr::domain::recipe_page::{
+        DishName, IngredientLine, KeptRecipe, PageAddress, PageRecipe,
+    };
+
+    let dir = tempfile::tempdir().expect("a directory");
+    let file = dir.path().join("qm.sqlite");
+    let run = |arguments: &'static [&'static str]| {
+        let dir = dir.path().to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let file = dir.join("qm.sqlite");
+            qm(
+                &dir,
+                &[("QM_DATABASE", file.to_str().expect("text"))],
+                arguments,
+            )
+        })
+    };
+
+    // The program comes with no recipe: a new database lists none, and no name finds one.
+    let none = run(&["recipe"]).await.expect("the task");
+    assert_eq!(none.status.code(), Some(0), "{}", stderr(&none));
+    assert!(
+        stdout(&none).starts_with("no recipe is kept\n"),
+        "{}",
+        stdout(&none)
+    );
+    for name in [
+        &["recipe", "margherita", "pizza"],
+        &["recipe", "fried", "rice"],
+        &["basket", "tuna roll", ""],
+    ] as [&'static [&'static str]; 3]
+    {
+        let refused = run(name).await.expect("the task");
+        assert_eq!(refused.status.code(), Some(1), "{name:?}");
+        assert!(
+            stderr(&refused).contains("no recipe"),
+            "{}",
+            stderr(&refused)
+        );
+    }
+
+    // A recipe that the person kept, as the window stores it.
+    let store = SqliteStore::open(&file).await.expect("the database");
+    let kept = KeptRecipe::of_page(
+        DishName::parse("Fried Rice").expect("a dish"),
+        PageAddress::parse("https://kitchen.example.com/fried-rice").expect("an address"),
+        PageRecipe {
+            title: "Weeknight Fried Rice".to_owned(),
+            makes: Some("2 servings".to_owned()),
+            lines: ["2 cups cooked rice", "1 egg, beaten", "Salt"]
+                .into_iter()
+                .map(|line| IngredientLine::of(line.to_owned()))
+                .collect(),
+        },
+        jiff::civil::date(2026, 12, 3),
+    )
+    .expect("a kept recipe");
+    assert!(store.keep(&kept).await.expect("kept"));
+    drop(store);
+
+    let list = run(&["recipe"]).await.expect("the task");
+    assert_eq!(
+        stdout(&list),
+        "1 recipes\nFried Rice (2 servings; kitchen.example.com)\n    for: Fried Rice\nqm recipe NAME shows one\n"
+    );
+    let one = run(&["recipe", "fried", "rice"]).await.expect("the task");
+    assert_eq!(one.status.code(), Some(0), "{}", stderr(&one));
+    let text = stdout(&one);
+    assert!(
+        text.contains("1 egg, beaten") && text.contains("https://kitchen.example.com/fried-rice"),
+        "{text}"
+    );
+    let basket = run(&["basket", "fried rice"]).await.expect("the task");
+    assert_eq!(basket.status.code(), Some(0), "{}", stderr(&basket));
+    assert!(stdout(&basket).contains("egg"), "{}", stdout(&basket));
+}

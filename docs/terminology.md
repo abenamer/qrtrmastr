@@ -4,7 +4,7 @@ title: Project terminology
 description: Project-specific technical terms used in this bundle and in the code.
 tags: [terminology, ste]
 generated: { by: "process:claude-code", at: "2026-11-13T18:00:00Z" }
-updated: 2026-11-30
+updated: 2026-12-03
 sources:
   - id: reas-terms
     resource: https://github.com/abenamer/reas/blob/main/standard/terminology.md
@@ -43,7 +43,7 @@ These are project-specific technical terms. They are not a reproduction of the A
 | Platform | Where a message came from: `freshdirect`, or a restaurant platform (`seamless`, `grubhub`, `toast`, `square`, `clover`, `doordash`). Found from the exact sender address. Another source adds a value, not a table. |
 | Purchase | One line of one order, read through its alias to a product: product, delivery date, billed quantity and price. The `purchases` view. |
 | Raw message | The record of one imported mail: its key, platform, kind, date and parse state, and no text of the mail. Stored in `raw_messages`. A row of before 2026-11-24 also holds the redacted subject and bodies. |
-| Recipe | The ingredients of one published recipe for a dish that is ordered often, with the amounts of its page and the address of the page. A part of the program, in `src/adapters/recipes/recipes.toml` ([ADR 0028](/decisions/0028-recipes-for-the-dishes-that-are-ordered-most.md)). |
+| Recipe | The ingredients of one published recipe for a dish that is ordered often, with the amounts of its page and the address of the page. A person keeps it from a page that they choose; the program comes with none ([ADR 0028](/decisions/0028-recipes-for-the-dishes-that-are-ordered-most.md), [ADR 0036](/decisions/0036-a-recipe-from-a-page-that-the-person-chooses.md), [ADR 0037](/decisions/0037-the-program-comes-with-no-recipe.md)). |
 | Reconciled | The receipt of an order agrees with itself within one cent in three checks: the line prices sum to the subtotal; the subtotal, tax, bottle deposit, delivery fee, service fee and tip sum to the total; each line with a unit price is that price times its billed quantity, except a line with an options price or the special-price flag, which is not checked. Stored as `reconciled` on the order. |
 | Redaction term | Until 2026-11-24: a text that the redactor removed before storage. The program has no redactor now ([ADR 0021](/decisions/0021-store-the-extracted-items-and-not-the-mail.md)). The local privacy canary still reads your terms from `canary-terms.txt`. |
 | Reminder | A product in at least 3 orders of the history and in none of the latest 20, shown under "remember this?". Picked by a shuffle with a seed. |

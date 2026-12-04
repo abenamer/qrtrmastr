@@ -4,14 +4,11 @@ title: Recipes for the dishes that are ordered most
 description: Why the recipes are a file of the program that a session wrote from published pages, what a recipe holds and does not hold, which pages were read, and the limits.
 tags: [decision, restaurants, recipes]
 generated: { by: "process:claude-code", at: "2026-11-30T08:00:00Z" }
-updated: 2026-11-29
+updated: 2026-12-03
 sources:
-  - id: file
-    resource: ../../src/adapters/recipes/recipes.toml
-    title: The recipes
-  - id: reader
-    resource: ../../src/adapters/recipes/mod.rs
-    title: The reader of the recipe file
+  - id: adr-0037
+    resource: 0037-the-program-comes-with-no-recipe.md
+    title: ADR 0037, the program comes with no recipe
   - id: rules
     resource: ../../src/domain/recipe.rs
     title: A recipe and the checks of the book
@@ -24,7 +21,9 @@ sources:
 
 ## Status
 
-Accepted. The maintainer decided on 2026-11-29 where the recipes come from and how many there are at first.
+Replaced in part by [ADR 0037](/decisions/0037-the-program-comes-with-no-recipe.md) on 2026-12-03: the program comes with no recipe, and the file of the ten recipes and its reader are removed. The form of a recipe and the checks of the book stay. The rest of this record is history.
+
+Accepted before that: the maintainer decided on 2026-11-29 where the recipes come from and how many there are at first.
 
 ## Context
 
