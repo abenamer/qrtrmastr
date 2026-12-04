@@ -10,7 +10,8 @@
 <div class="app">
   <nav id="nav" aria-label="Screens">
     <button type="button" class="on" data-screen="order"><span class="ico" aria-hidden="true">&#10003;</span>Next order</button>
-    <button type="button" data-screen="eaten"><span class="ico" aria-hidden="true">&#9776;</span>What we eat</button>
+    <button type="button" data-screen="home"><span class="ico" aria-hidden="true">&#8962;</span>What we eat at home</button>
+    <button type="button" data-screen="eaten"><span class="ico" aria-hidden="true">&#9776;</span>What we eat out</button>
     <button type="button" data-screen="recipes"><span class="ico" aria-hidden="true">&#9998;</span>Recipes</button>
     <button type="button" data-screen="import"><span class="ico" aria-hidden="true">&#8681;</span>Get your receipts</button>
     <div class="foot" id="foot"></div>
@@ -46,8 +47,17 @@
         <p class="status" id="order-stocked" hidden></p>
       </div>
     </section>
+    <section id="home" aria-labelledby="home-title">
+      <h1 id="home-title">What we eat at home</h1>
+      <p class="sub" id="home-sub">Reading your orders.</p>
+      <div class="chips">
+        <input type="search" id="home-find" placeholder="Find a product" autocomplete="off" spellcheck="false" aria-label="Find a product">
+      </div>
+      <p class="askline" id="home-ask" hidden>Tick a product to add it to your next order.</p>
+      <div class="card eat home" id="home-list"></div>
+    </section>
     <section id="eaten" aria-labelledby="eaten-title">
-      <h1 id="eaten-title">What we eat</h1>
+      <h1 id="eaten-title">What we eat out</h1>
       <p class="sub" id="eaten-sub">Reading your orders.</p>
       <div class="chips">
         <label class="chip"><input type="checkbox" id="eaten-drinks"> with the drinks</label>

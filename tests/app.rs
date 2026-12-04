@@ -1943,3 +1943,86 @@ async fn a_thing_that_a_home_swap_changed_is_added_by_its_name_and_not_by_the_li
     assert_eq!(egg.add.as_deref(), Some(egg.line.as_str()));
     assert_eq!(egg.recipe_says, None);
 }
+
+#[tokio::test]
+async fn the_screen_of_groceries_has_each_product_with_its_orders_its_day_and_its_price() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let path = folder.path().join("qm.sqlite");
+    let app = App::open(&path).await.expect("open");
+    // A new database has no product, and the screen says so with nothing.
+    let day = jiff::civil::date(2026, 12, 4);
+    let none = app.groceries(day).await.expect("the screen");
+    assert_eq!((none.orders, none.products.len()), (0, 0));
+
+    let export = folder.path().join("All mail");
+    write_export(&export);
+    app.import_takeout(&export).await.expect("the import");
+    let view = app.groceries(day).await.expect("the screen");
+    assert_eq!(view.orders, 1);
+    // Each product of the one order is on one order of one day: the list is by name.
+    let names: Vec<&str> = view.products.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Ark Foods Green Shishito Peppers - (approx. 8oz)",
+            "Beefsteak Tomatoes, Large",
+            "Lactaid 100% Lactose-Free Whole Milk, Carton - (1/2 gallon)",
+            "Lime Seltzer - (6 pk, 12 fl oz)",
+            "Organic Large Brown Eggs - (12 Count)",
+            "Oven Roasted Turkey Breast, Sliced",
+        ]
+    );
+    // A row has the name with its size, the orders, the day and the price last paid. The
+    // tomatoes are sold by weight: the price is the one of the line.
+    assert_eq!(
+        serde_json::to_value(&view.products[1]).expect("json"),
+        serde_json::json!({
+            "name": "Beefsteak Tomatoes, Large", "orders": 1, "last": "2026-03-03", "price": "$3.17",
+            "addable": true, "addition": null, "reason": null,
+        })
+    );
+    // The reasons for the question after a tick are the ones of the next order.
+    let values: Vec<&str> = view.reasons.iter().map(|r| r.value.as_str()).collect();
+    assert_eq!(
+        values,
+        [
+            "out-of-stock",
+            "running-low",
+            "recipe",
+            "new-food",
+            "repeat-favorite"
+        ]
+    );
+
+    // A product that the person adds by its name has the number and the reason of the
+    // addition; the others have none. Spaces between the words do not count.
+    let order = app
+        .add_to_next_order("Beefsteak  Tomatoes,  Large", "running-low", day)
+        .await
+        .expect("added");
+    let view = app.groceries(day).await.expect("the screen");
+    assert_eq!(view.products[1].addition, Some(order.additions[0].id));
+    assert_eq!(
+        view.products[1].reason.as_deref(),
+        Some("almost running out")
+    );
+    assert!(
+        view.products
+            .iter()
+            .enumerate()
+            .all(|(place, product)| place == 1 || product.addition.is_none())
+    );
+    // An addition of other words is no tick of the product: the tomatoes of a recipe.
+    app.drop_from_next_order(order.additions[0].id, day)
+        .await
+        .expect("dropped");
+    app.add_to_next_order("2 large beefsteak tomatoes", "recipe", day)
+        .await
+        .expect("added");
+    let view = app.groceries(day).await.expect("the screen");
+    assert!(
+        view.products
+            .iter()
+            .all(|product| product.addition.is_none())
+    );
+}

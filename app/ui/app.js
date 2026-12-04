@@ -48,6 +48,7 @@ function show(screen) {
   }
   clearProblem();
   if (screen === "order") loadOrder();
+  if (screen === "home") loadHome();
   if (screen === "eaten") loadEaten();
   if (screen === "recipes") loadRecipes();
   if (screen === "import") {
@@ -508,7 +509,7 @@ function renderRecipes(view) {
   view.dishes.forEach((dish, index) => list.append(renderRecipeDish(dish, index)));
 }
 
-/** The meal that the person chose on "What we eat"; the Recipes screen goes to it once. */
+/** The meal that the person chose on "What we eat out"; the Recipes screen goes to it once. */
 let wantedMeal = null;
 
 /** Whether a tick changed the next order since the screen was read. */
@@ -538,7 +539,156 @@ async function loadRecipes() {
   }
 }
 
-// ---- What we eat.
+// ---- What we eat at home.
+
+/** The products of the screen, as the program gave them: the field finds among them. */
+let homeProducts = [];
+/** The reasons that an addition can have, for the question after a tick. */
+let homeReasons = [];
+/** A reason in the few words of the question; a reason that is not here has its phrase. */
+const SHORT_REASONS = {
+  "out-of-stock": "out of stock",
+  "running-low": "running low",
+  "recipe": "for a recipe",
+  "new-food": "new to try",
+  "repeat-favorite": "favorite",
+};
+
+/** One product: its tick, its name, and its numbers. A tick asks why, on a line below the
+ *  name; the answer adds the product to the next order at once. A tick that is taken off
+ *  takes that addition off the order. */
+function homeRow(product) {
+  const row = el(product.addable ? "label" : "div", "row");
+  const name = el("span", "n", product.name);
+  if (product.addition !== null) name.append(el("span", "because", " \u00b7 in your next order, " + product.reason));
+  const cells = [name, el("span", "num", product.orders), el("span", "num", product.price), el("span", "num last", product.last)];
+  if (!product.addable) {
+    row.append(el("span", ""), ...cells);
+    return row;
+  }
+  const tick = el("input");
+  tick.type = "checkbox";
+  tick.checked = product.addition !== null;
+  tick.setAttribute("aria-label", "Add to next order: " + product.name);
+  row.append(tick, ...cells);
+  // The row is drawn again from what the product is now. When the field drew the list
+  // again in the meantime, this row is not on the screen, and the list is drawn again.
+  const redraw = () => {
+    if (row.isConnected) row.replaceWith(homeRow(product));
+    else renderHome();
+  };
+  tick.addEventListener("change", async () => {
+    clearProblem();
+    const asked = row.querySelector(".why");
+    if (asked) asked.remove();
+    if (tick.checked) {
+      // The question. Nothing is added until it has its answer.
+      const why = el("span", "why");
+      // A press beside a reason is no press of the box: the question stays.
+      why.addEventListener("click", (event) => {
+        if (event.target.tagName !== "BUTTON") event.preventDefault();
+      });
+      why.append(el("span", "", "Why?"));
+      for (const reason of homeReasons) {
+        const pick = el("button", "", SHORT_REASONS[reason.value] || reason.phrase);
+        pick.type = "button";
+        pick.title = reason.phrase;
+        pick.addEventListener("click", async (event) => {
+          // The button is in the label of the box: its press is no press of the box.
+          event.preventDefault();
+          clearProblem();
+          for (const other of why.querySelectorAll("button")) other.disabled = true;
+          tick.disabled = true;
+          try {
+            const order = await ask("add_to_next_order", { item: product.name, reason: reason.value });
+            // The newest addition with the words of the product is the one that was made.
+            const words = product.name.trim().split(/\s+/).join(" ");
+            const made = order.additions.filter((addition) => addition.item === words).pop();
+            if (!made) {
+              loadHome();
+              return;
+            }
+            product.addition = made.id;
+            product.reason = made.reason;
+          } catch (error) {
+            showProblem(error);
+          }
+          redraw();
+        });
+        why.append(pick);
+      }
+      row.append(why);
+      return;
+    }
+    if (product.addition === null) return;
+    // One change at a time: the box waits for the answer.
+    tick.disabled = true;
+    try {
+      await ask("drop_from_next_order", { id: product.addition });
+      product.addition = null;
+      product.reason = null;
+    } catch (error) {
+      // The order is not what the screen knows: the list is read again.
+      showProblem(error);
+      loadHome();
+      return;
+    }
+    redraw();
+  });
+  return row;
+}
+
+function renderHome() {
+  const list = byId("home-list");
+  list.replaceChildren();
+  // Each word of the field is in the name, in each way of capitals.
+  const words = byId("home-find").value.toLowerCase().split(/\s+/).filter(Boolean);
+  const found = homeProducts.filter((product) => {
+    const name = product.name.toLowerCase();
+    return words.every((word) => name.includes(word));
+  });
+  if (found.length === 0) {
+    list.append(el("p", "none", "No product has these words."));
+    return;
+  }
+  const head = el("div", "row head");
+  head.append(el("span", ""), el("span", "", "Product"), el("span", "num", "Orders"), el("span", "num", "Price"), el("span", "num last", "Last"));
+  list.append(head);
+  for (const product of found) list.append(homeRow(product));
+}
+
+async function loadHome() {
+  try {
+    const view = await ask("groceries");
+    const sub = byId("home-sub");
+    const list = byId("home-list");
+    const find = byId("home-find");
+    homeProducts = view.products;
+    homeReasons = view.reasons;
+    find.hidden = view.products.length === 0;
+    byId("home-ask").hidden = view.products.length === 0;
+    if (view.products.length === 0) {
+      sub.textContent = "No grocery order yet.";
+      list.replaceChildren();
+      const none = el("p", "none", "When your receipts are read, each product that you buy is listed here. ");
+      const go = el("button", "btn small", "Get your receipts");
+      go.type = "button";
+      go.addEventListener("click", () => show("import"));
+      none.append(go);
+      list.append(none);
+      return;
+    }
+    sub.textContent = count(view.products.length, "product", "products") + " in your "
+      + count(view.orders, "grocery order", "grocery orders") + ", the one that you buy most often first.";
+    renderHome();
+  } catch (error) {
+    showProblem(error);
+  }
+}
+
+byId("home-find").addEventListener("input", renderHome);
+
+// ---- What we eat out.
 
 function optionsText(dish) {
   const parts = [];
