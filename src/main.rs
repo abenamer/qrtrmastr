@@ -27,7 +27,6 @@ use qrtrmastr::adapters::mail::takeout::TakeoutExport;
 use qrtrmastr::adapters::receipts::outline::page_outline;
 use qrtrmastr::adapters::receipts::registry::Registry;
 use qrtrmastr::adapters::receipts::seamless::MealParsers;
-use qrtrmastr::adapters::recipes;
 use qrtrmastr::adapters::sqlite::SqliteStore;
 use qrtrmastr::application::basket::FillBasket;
 use qrtrmastr::application::eaten::{EatenOptions, WhatWeEat};
@@ -38,12 +37,15 @@ use qrtrmastr::application::merge::MergeProducts;
 use qrtrmastr::application::migrate::Migrate;
 use qrtrmastr::application::outline::{OutlineMail, PageLine};
 use qrtrmastr::application::parse::ParsePending;
-use qrtrmastr::application::ports::{HomeSwaps, MailSource, RawMessageStore, ShopChoices};
+use qrtrmastr::application::ports::{
+    HomeSwaps, KeptRecipes, MailSource, RawMessageStore, ShopChoices,
+};
 use qrtrmastr::application::recommend::{Due, DueOptions, HabitOptions};
 use qrtrmastr::domain::ids::AdditionId;
 use qrtrmastr::domain::list::ItemText;
 use qrtrmastr::domain::meal::MealName;
 use qrtrmastr::domain::recipe::Recipe;
+use qrtrmastr::domain::recipe_page::book_of;
 use qrtrmastr::domain::recommend::days_between;
 use qrtrmastr::domain::states::Platform;
 use qrtrmastr::domain::swap::Swap;
@@ -396,10 +398,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Command::Eaten { top, drinks, html } => {
             let store = connect(&settings).await?;
+            let book = book_of(&store.all_kept().await?)?;
             let report = WhatWeEat::new(store)
                 .report(EatenOptions { top, drinks })
                 .await?;
-            let book = recipes::built_in()?;
             if html {
                 print!("{}", render_eaten_page(&report, &book));
             } else {
@@ -408,7 +410,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             Ok(())
         }
         Command::Recipe { name } => {
-            let book = recipes::built_in()?;
+            let store = connect(&settings).await?;
+            let book = book_of(&store.all_kept().await?)?;
             let name = name.join(" ");
             if name.trim().is_empty() {
                 print!("{}", render_recipes(&book));
@@ -418,12 +421,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 anyhow::bail!("no recipe for that name; `qm recipe` lists the recipes");
             };
             // The swaps of the user are read on top of the recipe.
-            let swaps = connect(&settings).await?.swaps().await?;
+            let swaps = store.swaps().await?;
             print!("{}", render_recipe(recipe, &swaps));
             Ok(())
         }
         Command::Basket { names } => {
-            let book = recipes::built_in()?;
+            let store = connect(&settings).await?;
+            let book = book_of(&store.all_kept().await?)?;
             if names.iter().all(|name| name.trim().is_empty()) {
                 println!("name the dishes: qm basket \"tuna roll\" \"pepperoni pizza\"");
                 print!("{}", render_recipes(&book));
@@ -442,7 +446,6 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     chosen.push(recipe);
                 }
             }
-            let store = connect(&settings).await?;
             let baskets = FillBasket::new(store).baskets(&chosen, &book).await?;
             print!("{}", render_basket(&baskets));
             Ok(())
@@ -467,7 +470,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     println!("removed");
                 }
             }
-            let book = recipes::built_in()?;
+            let book = book_of(&store.all_kept().await?)?;
             print!("{}", render_swaps(&store.swaps().await?, &book));
             Ok(())
         }

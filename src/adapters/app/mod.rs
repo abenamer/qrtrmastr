@@ -25,7 +25,6 @@ use crate::adapters::mail::takeout::TakeoutExport;
 use crate::adapters::receipts::registry::Registry;
 use crate::adapters::receipts::seamless::MealParsers;
 use crate::adapters::recipe_page::RecipeSite;
-use crate::adapters::recipes::{self, RecipesError};
 use crate::adapters::sqlite::SqliteStore;
 use crate::application::basket::FillBasket;
 use crate::application::eaten::{EatenOptions, WhatWeEat};
@@ -59,9 +58,6 @@ pub enum AppError {
     /// The store failed.
     #[error(transparent)]
     Store(#[from] StoreError),
-    /// The recipes of the program are not a book. It is a fault of the program.
-    #[error(transparent)]
-    Recipes(#[from] RecipesError),
     /// The export could not be read: no file, no mail in it, or a broken archive.
     #[error(transparent)]
     Import(#[from] ImportError),
@@ -123,10 +119,9 @@ pub const GMAIL_RISK: &str = "This gives the program permission to read your Gma
 /// The most messages that one fetch reads, as `qm fetch` without `--max`.
 const FETCH_MAX: usize = 500;
 
-/// What the window works on: the database file and the recipes of the program.
+/// What the window works on: the database file.
 pub struct App {
     store: SqliteStore,
-    book: RecipeBook,
     /// How many messages the import that runs has read. The window asks for it while it
     /// waits.
     read: Arc<AtomicUsize>,
@@ -553,8 +548,7 @@ pub struct DishView {
     pub usually: Vec<String>,
     /// The options that it has on a fifth of its orders or more.
     pub sometimes: Vec<String>,
-    /// The title of the recipe that is kept for the dish, else the name of the recipe of
-    /// the program for it; `null` when there is neither.
+    /// The title of the recipe that is kept for the dish; `null` when none is kept.
     pub recipe: Option<String>,
 }
 
@@ -563,7 +557,7 @@ fn texts(options: &[OptionCount]) -> Vec<String> {
 }
 
 impl DishView {
-    fn of(dish: &Eaten, book: &RecipeBook, kept: &[KeptRecipe]) -> Self {
+    fn of(dish: &Eaten, kept: &[KeptRecipe]) -> Self {
         // The orders print one dish in more than one way of capitals.
         let name = dish.name.to_lowercase();
         let kept = kept
@@ -578,7 +572,7 @@ impl DishView {
             price: dish.price_of_one.map(|price| price.to_string()),
             usually: texts(&dish.usually),
             sometimes: texts(&dish.sometimes),
-            recipe: kept.or_else(|| book.for_dish(&dish.name).map(|recipe| recipe.name.clone())),
+            recipe: kept,
         }
     }
 }
@@ -593,7 +587,6 @@ impl App {
     /// - [`AppError::Folder`] when the folder of the file cannot be made.
     /// - [`AppError::Store`] when the file cannot be opened or made, is no database, or a
     ///   migration cannot be applied.
-    /// - [`AppError::Recipes`] when the recipes of the program are not a book.
     pub async fn open(database: &Path) -> Result<Self, AppError> {
         if let Some(folder) = database.parent() {
             std::fs::create_dir_all(folder).map_err(AppError::Folder)?;
@@ -602,7 +595,6 @@ impl App {
         Migrate::new(store.clone()).run().await?;
         Ok(Self {
             store,
-            book: recipes::built_in()?,
             read: Arc::new(AtomicUsize::new(0)),
             importing: AtomicBool::new(false),
             folder: database
@@ -982,7 +974,8 @@ impl App {
     async fn kept_view(&self, kept: &KeptRecipe) -> Result<KeptView, AppError> {
         let recipe = kept.as_recipe();
         let baskets = FillBasket::new(self.store.clone())
-            .baskets(&[&recipe], &self.book)
+            // A kept recipe needs no other recipe: the book has nothing to give.
+            .baskets(&[&recipe], &RecipeBook::default())
             .await?;
         let new_to_orders = baskets
             .iter()
@@ -1161,7 +1154,7 @@ impl App {
             dishes: report
                 .dishes
                 .iter()
-                .map(|dish| DishView::of(dish, &self.book, &kept))
+                .map(|dish| DishView::of(dish, &kept))
                 .collect(),
         })
     }

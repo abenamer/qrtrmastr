@@ -9,9 +9,9 @@ sources:
   - id: adapter
     resource: ../../src/adapters/app/mod.rs
     title: The inbound adapter of the window
-  - id: recipes
-    resource: ../../src/adapters/recipes/mod.rs
-    title: The recipes of the program
+  - id: adr-0037
+    resource: 0037-the-program-comes-with-no-recipe.md
+    title: ADR 0037, the program comes with no recipe
   - id: adr-0028
     resource: 0028-recipes-for-the-dishes-that-are-ordered-most.md
     title: ADR 0028, recipes for the dishes that are ordered most
@@ -72,7 +72,7 @@ What is stored:
 
 * A kept recipe is in the database of the person: the dish, the title, the address, how much it makes, the day it was read, and each ingredient line with its item. A migration adds the tables.
 * A page that was read and not kept leaves nothing.
-* The ten recipes of the program stay. A kept recipe of the person for a dish comes before the recipe of the program for it.
+* The ten recipes of the program stay. A kept recipe of the person for a dish comes before the recipe of the program for it. (Changed on 2026-12-03 by [ADR 0037](/decisions/0037-the-program-comes-with-no-recipe.md): the program comes with no recipe, and the kept recipes are the only ones.)
 * An ingredient line is a text that another party wrote. The store takes it as a parameter, and a screen shows it as text.
 
 Where the code is:

@@ -2330,9 +2330,9 @@ async fn a_home_swap_is_stored_changed_and_removed_by_its_words() {
 #[tokio::test]
 async fn a_basket_names_the_product_that_the_stored_orders_have_and_the_swap_of_the_store() {
     let pool = fresh().await;
-    use qrtrmastr::adapters::recipes;
     use qrtrmastr::application::basket::FillBasket;
     use qrtrmastr::application::ports::HomeSwaps;
+    use qrtrmastr::domain::recipe::{Ingredient, Recipe, RecipeBook};
     use qrtrmastr::domain::swap::Swap;
 
     let store = SqliteStore::from_pool(pool.clone());
@@ -2352,7 +2352,33 @@ async fn a_basket_names_the_product_that_the_stored_orders_have_and_the_swap_of_
     let rice = Swap::new("rice", "brown rice", false).expect("swap");
     store.put_swap(&rice).await.expect("put");
 
-    let book = recipes::built_in().expect("the recipes of the source");
+    // The program has no recipe of its own: the test makes the one that it fills a basket for.
+    let ingredient = |item: &str, amount: &str| Ingredient {
+        part: None,
+        item: item.to_owned(),
+        amount: amount.to_owned(),
+        detail: None,
+        optional: false,
+    };
+    let book = RecipeBook::new(vec![Recipe {
+        name: "Shrimp fried rice".to_owned(),
+        dishes: vec!["Fried Rice".to_owned()],
+        makes: "serves 4".to_owned(),
+        source: "kitchen.example.com".to_owned(),
+        title: "Shrimp Fried Rice".to_owned(),
+        url: "https://kitchen.example.com/shrimp-fried-rice".to_owned(),
+        read_on: jiff::civil::date(2026, 3, 1),
+        note: None,
+        uses: Vec::new(),
+        ingredients: vec![
+            ingredient("jasmine rice", "2 cups, uncooked"),
+            ingredient("eggs", "2, beaten"),
+            ingredient("shrimp", "12 ounces, peeled and deveined"),
+            ingredient("onion", "1 medium, diced"),
+            ingredient("scallion", "1, chopped"),
+        ],
+    }])
+    .expect("a book");
     let chosen = [book.named("Shrimp fried rice").expect("a recipe")];
     let baskets = FillBasket::new(store)
         .baskets(&chosen, &book)

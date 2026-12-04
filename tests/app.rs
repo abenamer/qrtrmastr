@@ -108,9 +108,9 @@ async fn the_screen_of_dishes_has_each_dish_with_its_options_its_price_and_its_r
     let app = App::open(&path).await.expect("open");
     let view = app.eaten(25, false).await.expect("the screen");
     let json = serde_json::to_value(&view).expect("json");
-    // The pizza is on two orders, with the number of the menu taken off, and the program
-    // has a recipe for the dish. The soup has no option and no recipe. The drink is left
-    // out and counted.
+    // The pizza is on two orders, with the number of the menu taken off. No dish has a
+    // recipe: the program comes with none, and none is kept. The soup has no option. The
+    // drink is left out and counted.
     assert_eq!(
         json,
         serde_json::json!({
@@ -126,7 +126,7 @@ async fn the_screen_of_dishes_has_each_dish_with_its_options_its_price_and_its_r
                     "price": "$30.97",
                     "usually": ["Large", "Pepperoni"],
                     "sometimes": [],
-                    "recipe": "Large pepperoni pizza",
+                    "recipe": null,
                 },
                 {
                     "name": "Lentil Soup",
@@ -1311,10 +1311,11 @@ async fn a_recipe_is_read_for_a_dish_kept_and_shown_with_what_the_orders_do_not_
         }])
     );
 
-    // "What we eat" marks the recipe of the program for the dish: no recipe is kept yet.
+    // "What we eat" marks no recipe for the dish: the program comes with none, and none is
+    // kept yet.
     let eaten = app.eaten(25, true).await.expect("the screen");
     assert_eq!(eaten.dishes[0].name, "Fried Rice");
-    assert_eq!(eaten.dishes[0].recipe.as_deref(), Some("Shrimp fried rice"));
+    assert_eq!(eaten.dishes[0].recipe, None);
 
     let read = app
         .read_recipe("Fried Rice", "https://kitchen.example.com/fried-rice")
@@ -1325,7 +1326,7 @@ async fn a_recipe_is_read_for_a_dish_kept_and_shown_with_what_the_orders_do_not_
     assert!(read.doubts.is_empty(), "{:?}", read.doubts);
 
     let kept = app.keep_recipe("Fried Rice", day).await.expect("kept");
-    // And now it marks the kept one, before the one of the program.
+    // And now it marks the kept one.
     let eaten = app.eaten(25, true).await.expect("the screen");
     assert_eq!(
         eaten.dishes[0].recipe.as_deref(),
