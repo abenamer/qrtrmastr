@@ -202,7 +202,11 @@ async fn the_work_of_a_screen_can_move_between_threads() {
     assert!(can_move(app.gmail_fetch()).await.is_err());
     assert!(can_move(app.gmail_fetch_again()).await.is_err());
     // The recipes: the screen, a page that is read, and a recipe that is kept.
-    assert!(can_move(app.recipes(5)).await.is_ok());
+    assert!(
+        can_move(app.recipes(5, jiff::civil::date(2026, 12, 3)))
+            .await
+            .is_ok()
+    );
     assert!(can_move(app.read_recipe("", "")).await.is_err());
     assert!(
         can_move(app.keep_recipe("Soup", App::today()))
@@ -1301,7 +1305,12 @@ async fn a_recipe_is_read_for_a_dish_kept_and_shown_with_what_the_orders_do_not_
         .with_recipe_pages(fried_rice_page);
     let day = jiff::civil::date(2026, 12, 3);
 
-    let screen = serde_json::to_value(app.recipes(25).await.expect("the screen")).expect("json");
+    let screen = serde_json::to_value(
+        app.recipes(25, jiff::civil::date(2026, 12, 3))
+            .await
+            .expect("the screen"),
+    )
+    .expect("json");
     assert_eq!(
         screen["dishes"],
         serde_json::json!([{
@@ -1351,7 +1360,10 @@ async fn a_recipe_is_read_for_a_dish_kept_and_shown_with_what_the_orders_do_not_
         ]
     );
     // The screen has the kept recipe now.
-    let screen = app.recipes(25).await.expect("the screen");
+    let screen = app
+        .recipes(25, jiff::civil::date(2026, 12, 3))
+        .await
+        .expect("the screen");
     assert_eq!(
         screen.dishes[0]
             .kept
@@ -1561,7 +1573,7 @@ async fn a_recipe_is_kept_only_for_the_dish_that_it_was_read_for_and_one_time() 
     // No dish is ordered, so the screen lists none; the recipes wait in the store.
     assert!(
         again
-            .recipes(25)
+            .recipes(25, jiff::civil::date(2026, 12, 3))
             .await
             .expect("the screen")
             .dishes
@@ -1600,7 +1612,10 @@ async fn the_screen_of_recipes_has_each_dish_with_its_search_words_and_its_kept_
         .expect("the page");
     app.keep_recipe("Miso Soup", day).await.expect("kept");
 
-    let screen = app.recipes(25).await.expect("the screen");
+    let screen = app
+        .recipes(25, jiff::civil::date(2026, 12, 3))
+        .await
+        .expect("the screen");
     let names: Vec<&str> = screen
         .dishes
         .iter()
@@ -1629,16 +1644,16 @@ async fn the_screen_of_recipes_has_each_dish_with_its_search_words_and_its_kept_
             ],
             "to_buy": [
                 { "thing": "egg", "line": "1 egg, beaten lightly with 1 teaspoon water",
-                  "recipe_says": null, "bought": null,
+                  "recipe_says": null, "bought": null, "in_next_order": null,
                   "add": "1 egg, beaten lightly with 1 teaspoon water" },
                 { "thing": "ginger", "line": "1 teaspoon minced fresh ginger",
-                  "recipe_says": null, "bought": null,
+                  "recipe_says": null, "bought": null, "in_next_order": null,
                   "add": "1 teaspoon minced fresh ginger" },
                 { "thing": "white rice", "line": "2 cups cold cooked white rice",
-                  "recipe_says": null, "bought": null,
+                  "recipe_says": null, "bought": null, "in_next_order": null,
                   "add": "2 cups cold cooked white rice" },
                 { "thing": "scallions", "line": "2 scallions, thinly sliced",
-                  "recipe_says": null, "bought": null,
+                  "recipe_says": null, "bought": null, "in_next_order": null,
                   "add": "2 scallions, thinly sliced" },
             ],
             // The oil and the salt are of the pantry. No grocery order is stored, so no
@@ -1649,7 +1664,14 @@ async fn the_screen_of_recipes_has_each_dish_with_its_search_words_and_its_kept_
         })
     );
     // The top of the screen is the number of dishes that it shows.
-    assert_eq!(app.recipes(1).await.expect("the screen").dishes.len(), 1);
+    assert_eq!(
+        app.recipes(1, jiff::civil::date(2026, 12, 3))
+            .await
+            .expect("the screen")
+            .dishes
+            .len(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -1729,7 +1751,6 @@ async fn a_kept_recipe_has_its_whole_basket_with_the_product_bought_last_and_the
             "product": "Beefsteak Tomatoes, Large", "last": "2026-03-03", "price": "$3.17",
         })
     );
-    // A thing that is in the orders has its button too: the recipe needs it bought again.
     assert_eq!(tomatoes.add.as_deref(), Some("2 large beefsteak tomatoes"));
     // The thing with the long name is shown, and has nothing that a button can add.
     let long = &kept.to_buy[2];
@@ -1765,6 +1786,31 @@ async fn a_kept_recipe_has_its_whole_basket_with_the_product_bought_last_and_the
         .expect("added");
     assert_eq!(order.additions.len(), 1);
     assert_eq!(order.additions[0].item, "1 teaspoon minced fresh ginger");
+    app.read_recipe("Tomato Salad", "https://kitchen.example.com/groceries")
+        .await
+        .expect("the page");
+    let again = app.keep_recipe("Tomato Salad", day).await.expect("kept");
+    // The ginger is in the next order now, as the addition; the rest is as it was.
+    let in_order = |kept: &qrtrmastr::adapters::app::KeptView| -> Vec<Option<String>> {
+        kept.to_buy
+            .iter()
+            .map(|thing| thing.in_next_order.clone())
+            .collect()
+    };
+    assert_eq!(
+        in_order(&again),
+        [
+            Some("Beefsteak Tomatoes, Large".to_owned()),
+            Some("1 teaspoon minced fresh ginger".to_owned()),
+            None
+        ]
+    );
+    // Before the addition the next order had the tomatoes only: they are an essential of
+    // the one stored order.
+    assert_eq!(
+        in_order(&kept),
+        [Some("Beefsteak Tomatoes, Large".to_owned()), None, None]
+    );
     assert_eq!(order.additions[0].reason, "making a recipe");
 }
 
@@ -1820,7 +1866,10 @@ async fn a_kept_recipe_is_found_for_its_dish_in_other_capitals_and_a_failed_keep
         .expect("kept at the second try");
     assert_eq!(kept.title, "Weeknight Fried Rice");
 
-    let screen = app.recipes(25).await.expect("the screen");
+    let screen = app
+        .recipes(25, jiff::civil::date(2026, 12, 3))
+        .await
+        .expect("the screen");
     assert_eq!(screen.dishes.len(), 1);
     assert_eq!(screen.dishes[0].name, "FRIED RICE");
     assert_eq!(

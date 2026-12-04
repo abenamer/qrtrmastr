@@ -252,70 +252,98 @@ async function copyWords(words, said) {
   }
 }
 
-/** What a kept recipe shows: its title, each line of the page behind one click, and its
- *  basket: each thing to buy with the line that says how much and the product that was
- *  bought last, the pantry, and what the things cost at home and the meal ordered. */
-function renderKept(box, kept) {
+/** What a kept recipe shows. One line is there always: the title and how many things the
+ *  next order does not have. The rest is behind that line, closed until the person opens
+ *  it: each thing to buy, the pantry, the two costs, and each line of the page behind a
+ *  click of its own. `open` shows the rest at once, as after "Keep it". */
+function renderKept(box, kept, open) {
+  // Drawn again after an addition: the recipe stays as open as the person left it.
+  const before = box.querySelector("details.keptbox");
+  const linesBefore = box.querySelector("details.all");
   box.replaceChildren();
-  const line = el("div", "kept");
-  line.append(el("span", "tag", "recipe kept"), el("span", "", " " + kept.title
-    + (kept.makes ? ", makes " + kept.makes : "") + ". Paste another address to replace it."));
-  box.append(line);
+  const whole = el("details", "keptbox");
+  whole.open = open === undefined ? Boolean(before && before.open) : open;
+  const missing = kept.to_buy.filter((thing) => !thing.in_next_order).length;
+  const summary = el("summary", "kept");
+  summary.append(el("span", "tag", "recipe kept"), el("span", "", " " + kept.title
+    + (kept.makes ? ", makes " + kept.makes : "") + "."
+    + (kept.to_buy.length > 0
+      ? " To buy for it: " + count(kept.to_buy.length, "thing", "things") + ", "
+        + (missing ? missing + " not in your next order." : "all in your next order.")
+      : "")));
+  whole.append(summary);
+  box.append(whole);
+
+  if (kept.to_buy.length > 0) {
+    const list = el("div", "buy");
+    // An addition changes the count and the row: the recipe is drawn again.
+    // When the person read another page in the meantime, its answer stays in the box.
+    for (const thing of kept.to_buy) {
+      list.append(thingRow(thing, () => {
+        if (whole.isConnected) renderKept(box, kept);
+      }));
+    }
+    whole.append(list);
+  }
+  if (kept.pantry.length > 0) {
+    whole.append(el("div", "m", "From the pantry, if you have none: " + kept.pantry.join(", ") + "."));
+  }
+  // A recipe of the pantry alone has nothing to buy and no cost at home; the price of
+  // the meal ordered is said for it too.
+  if (kept.to_buy.length > 0 || kept.ordered) {
+    const cost = el("div", "cost");
+    if (kept.to_buy.length > 0) {
+      cost.append(el("div", "", kept.at_home
+        ? "At home: " + kept.at_home.sum + " for " + kept.at_home.priced + " of the " + count(kept.at_home.things, "thing", "things")
+          + ", each at the price that you last paid for it." + (kept.makes ? " The recipe makes " + kept.makes + "." : "")
+        : "At home: no thing has a price yet."));
+    }
+    if (kept.ordered) {
+      cost.append(el("div", "", "Ordered: about " + kept.ordered.price + " for one " + kept.ordered.dish
+        + ", on " + count(kept.ordered.orders, "order", "orders") + "."));
+    }
+    whole.append(cost);
+  }
 
   const all = el("details", "all");
+  all.open = Boolean(linesBefore && linesBefore.open);
   all.append(el("summary", "", "The recipe: " + count(kept.lines.length, "ingredient line", "ingredient lines")));
   const lines = el("ul", "lines");
   for (const text of kept.lines) lines.append(el("li", "", text));
   all.append(lines);
-  box.append(all);
-
-  if (kept.to_buy.length > 0) {
-    const fresh = kept.to_buy.filter((thing) => !thing.bought).length;
-    box.append(el("div", "m", "To buy for it: " + count(kept.to_buy.length, "thing", "things")
-      + (fresh ? ", " + fresh + " not in your orders" : "") + "."));
-    const list = el("div", "buy");
-    for (const thing of kept.to_buy) list.append(thingRow(thing));
-    box.append(list);
-  }
-  if (kept.pantry.length > 0) {
-    box.append(el("div", "m", "From the pantry, if you have none: " + kept.pantry.join(", ") + "."));
-  }
-  // A recipe of the pantry alone has nothing to buy and no cost at home; the price of
-  // the meal ordered is said for it too.
-  if (kept.to_buy.length === 0 && !kept.ordered) return;
-  const cost = el("div", "cost");
-  if (kept.to_buy.length > 0) {
-    cost.append(el("div", "", kept.at_home
-      ? "At home: " + kept.at_home.sum + " for " + kept.at_home.priced + " of the " + count(kept.at_home.things, "thing", "things")
-        + ", each at the price that you last paid for it." + (kept.makes ? " The recipe makes " + kept.makes + "." : "")
-      : "At home: no thing has a price yet."));
-  }
-  if (kept.ordered) {
-    cost.append(el("div", "", "Ordered: about " + kept.ordered.price + " for one " + kept.ordered.dish
-      + ", on " + count(kept.ordered.orders, "order", "orders") + "."));
-  }
-  box.append(cost);
+  whole.append(all);
+  whole.append(el("div", "m", "Paste another address to replace it."));
 }
 
-/** One thing to buy: its name, below it the line of the recipe and the product that was
- *  bought last, and a button that adds it to the next order. */
-function thingRow(thing) {
+/** One thing to buy: its name and the line of the recipe, then the line of the next order
+ *  that has it, or that the next order does not have it yet, with the product that was
+ *  bought last and a button that adds the thing. `added` is called after an addition. */
+function thingRow(thing, added) {
   const row = el("div", "line");
   const cell = nameCell(thing.thing, thing.line);
   if (thing.recipe_says) cell.append(el("div", "m", "Your swap; the recipe says " + thing.recipe_says + "."));
-  cell.append(thing.bought
-    ? el("div", "m", "You buy: " + thing.bought.product + ", " + thing.bought.price + ", last " + thing.bought.last + ".")
-    : el("div", "m new", "Not in your orders."));
   row.append(cell);
+  if (thing.in_next_order) {
+    cell.append(el("div", "m have", "In your next order: " + thing.in_next_order + "."));
+    return row;
+  }
+  cell.append(el("div", "m new", "Not in your next order."));
+  if (thing.bought) {
+    cell.append(el("div", "m", "You bought: " + thing.bought.product + ", " + thing.bought.price + ", last " + thing.bought.last + "."));
+  }
   if (thing.add) {
     const add = el("button", "btn small quiet", "Add to next order");
     add.type = "button";
     add.addEventListener("click", async () => {
       clearProblem();
+      // One press, one addition: the button waits for the answer.
+      add.disabled = true;
       try {
         await ask("add_to_next_order", { item: thing.add, reason: "recipe" });
-        add.replaceWith(el("span", "tag new", "added, making a recipe"));
+        thing.in_next_order = thing.add;
+        added();
       } catch (error) {
+        add.disabled = false;
         showProblem(error);
       }
     });
@@ -349,7 +377,7 @@ function renderRead(box, dish, read, input) {
       // The meal has this recipe now: "Not this one" on a later page comes back to it.
       dish.kept = kept;
       input.value = kept.address;
-      renderKept(box, kept);
+      renderKept(box, kept, true);
     } catch (error) {
       keep.disabled = false;
       showProblem(error);

@@ -172,6 +172,14 @@ fn product_for<'a>(want: &[String], bought: &'a [Bought]) -> Option<&'a Bought> 
         .max_by(|a, b| (a.last, a.orders).cmp(&(b.last, b.orders)))
 }
 
+/// Whether a line of the next order is the thing to buy: the name of a product, or what a
+/// person added, is of the kind of the thing. It is the test that finds the product of a
+/// thing, so `egg` is `Organic Large Brown Eggs (12 Count)` and `2 eggs, beaten`, and
+/// `rice` is not `Rice Vinegar`.
+pub fn is_the_thing(thing: &str, line_of_the_order: &str) -> bool {
+    is_of_the_kind(&kind_words(thing), &kind_words(line_of_the_order))
+}
+
 /// The ingredients of a recipe and of the recipes that it needs, its own first.
 fn all_ingredients<'a>(recipe: &'a Recipe, book: &'a RecipeBook) -> Vec<&'a Ingredient> {
     let mut seen = BTreeSet::from([recipe.name.to_lowercase()]);
@@ -341,6 +349,28 @@ mod tests {
 
     fn wants(basket: &DishBasket) -> Vec<&str> {
         basket.to_buy.iter().map(|l| l.want.as_str()).collect()
+    }
+
+    #[test]
+    fn a_line_of_the_next_order_is_a_thing_when_it_is_of_the_kind_of_the_thing() {
+        // The name of a product, with its size or its form.
+        assert!(is_the_thing("egg", "Organic Large Brown Eggs (12 Count)"));
+        assert!(is_the_thing(
+            "beefsteak tomatoes",
+            "Beefsteak Tomatoes, Large"
+        ));
+        assert!(is_the_thing("salmon", "Salmon Fillet"));
+        // What a person added: the line of a recipe, or a plain name.
+        assert!(is_the_thing("egg", "2 eggs, beaten"));
+        assert!(is_the_thing("ginger", "1 teaspoon minced fresh ginger"));
+        assert!(is_the_thing("brown rice", "brown rice"));
+        // Another kind with a word of the thing is not the thing, and a kind is not its
+        // narrower thing: brown rice is not covered by a white rice.
+        assert!(!is_the_thing("rice", "Rice Vinegar"));
+        assert!(!is_the_thing("brown rice", "White Rice"));
+        assert!(!is_the_thing("egg", "Eggplant"));
+        assert!(!is_the_thing("egg", ""));
+        assert!(!is_the_thing("", "Eggs"));
     }
 
     #[test]

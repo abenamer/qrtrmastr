@@ -73,7 +73,10 @@ h2 { font-size:14px; margin:24px 0 6px; text-transform:uppercase; letter-spacing
 .buy { display:grid; gap:0; margin-top:6px; }
 .buy .line { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:10px; align-items:center; padding:6px 0; border-top:1px solid var(--line); }
 .tag.new { background:var(--warn-tint); color:var(--warn); }
+.keptbox > summary { cursor:pointer; }
+.keptbox > .m { margin-top:6px; }
 .buy .m.new { color:var(--warn); }
+.buy .m.have { color:var(--accent); }
 .all { margin:6px 0; font-size:12.5px; color:var(--soft); }
 .all summary { cursor:pointer; }
 .all .lines { margin:6px 0 0; padding-left:18px; overflow-wrap:anywhere; }

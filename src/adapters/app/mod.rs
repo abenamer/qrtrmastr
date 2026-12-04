@@ -39,12 +39,15 @@ use crate::application::ports::{
 };
 use crate::application::recipe_kept::{RecipeError, Recipes};
 use crate::application::recommend::{Due, HabitOptions, HabitReport, HabitRow, ReminderRow};
+use crate::domain::basket::is_the_thing;
 use crate::domain::eaten::{Eaten, OptionCount};
 use crate::domain::ids::AdditionId;
 use crate::domain::list::{Addition, ItemText, ItemTextError};
 use crate::domain::meal::MealName;
 use crate::domain::recipe::RecipeBook;
-use crate::domain::recipe_page::{DishName, Doubt, KeptRecipe, PageAddress, PageRecipe, doubts};
+use crate::domain::recipe_page::{
+    DishName, Doubt, KeptRecipe, PageAddress, PageRecipe, doubts, item_of,
+};
 use crate::domain::recommend::{Thresholds, days_between};
 use crate::domain::states::{AddReason, Platform, SoldBy};
 
@@ -251,6 +254,9 @@ pub struct ThingView {
     /// or when the line is none that the next order takes: too long, or not found. `null`
     /// when the name is none that the next order takes either: the thing has no button.
     pub add: Option<String>,
+    /// The line of the next order that is this thing: an essential, or an addition of the
+    /// person. `null` when the next order does not have the thing yet.
+    pub in_next_order: Option<String>,
     /// The product of that kind that the household bought last; `null` when the thing is
     /// new to the orders.
     pub bought: Option<BoughtView>,
@@ -289,6 +295,40 @@ pub struct OrderedView {
     pub price: String,
     /// On how many orders the dish is.
     pub orders: usize,
+}
+
+/// The lines of the next order that a thing of a recipe is compared with.
+struct NextOrderLines {
+    /// What the person added, as the list shows it.
+    additions: Vec<String>,
+    /// The essentials, each with its size.
+    essentials: Vec<String>,
+}
+
+impl NextOrderLines {
+    /// The line of the next order that is the thing `want`, whose button adds `add`. An
+    /// addition comes before an essential: the person chose it. An addition is the thing
+    /// when it is the text of the button, when the item rule of a recipe line (ADR 0036)
+    /// reads the thing in it, or when it is of the kind of the thing; an essential, when
+    /// it is of the kind.
+    fn line_for(&self, want: &str, add: Option<&str>) -> Option<String> {
+        // The store keeps an addition with one space between its words.
+        let add = add.and_then(|add| ItemText::parse(add).ok());
+        self.additions
+            .iter()
+            .find(|addition| {
+                add.as_ref()
+                    .is_some_and(|add| add.as_str() == addition.as_str())
+                    || item_of(addition).as_deref() == Some(want)
+                    || is_the_thing(want, addition)
+            })
+            .or_else(|| {
+                self.essentials
+                    .iter()
+                    .find(|essential| is_the_thing(want, essential))
+            })
+            .cloned()
+    }
 }
 
 fn doubt_text(doubt: &Doubt, dish: &str, title: &str) -> String {
@@ -1019,7 +1059,11 @@ impl App {
     /// A kept recipe as the screen shows it, with its basket (ADR 0030, ADR 0031): the
     /// things to buy after the home swaps, each with the product that the household bought
     /// last, the pantry, and what the things cost at home and the dish ordered.
-    async fn kept_view(&self, kept: &KeptRecipe) -> Result<KeptView, AppError> {
+    async fn kept_view(
+        &self,
+        kept: &KeptRecipe,
+        next_order: &NextOrderLines,
+    ) -> Result<KeptView, AppError> {
         let recipe = kept.as_recipe();
         let baskets = FillBasket::new(self.store.clone())
             // A kept recipe needs no other recipe: the book has nothing to give.
@@ -1048,6 +1092,7 @@ impl App {
                 thing: line.want.clone(),
                 line: of_the_recipe,
                 recipe_says: line.recipe_says.clone(),
+                in_next_order: next_order.line_for(&line.want, add.as_deref()),
                 add,
                 bought: line.bought.as_ref().map(|bought| BoughtView {
                     product: bought.shown.clone(),
@@ -1088,13 +1133,44 @@ impl App {
         })
     }
 
+    /// The lines of the next order that a thing of a recipe is compared with: the
+    /// essentials, each with its size, and what the person added. The extras and the
+    /// reminders are proposals, and are not in the order until the person adds them.
+    async fn lines_of_the_next_order(
+        &self,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderLines, AppError> {
+        let order = self.next_order(today).await?;
+        Ok(NextOrderLines {
+            additions: order
+                .additions
+                .into_iter()
+                .map(|addition| addition.item)
+                .collect(),
+            essentials: order
+                .essentials
+                .into_iter()
+                .map(|row| match row.size {
+                    Some(size) => format!("{} ({size})", row.name),
+                    None => row.name,
+                })
+                .collect(),
+        })
+    }
+
     /// The screen "Recipes": the `top` dishes that are ordered most, without the drinks,
-    /// each with words to search with and its kept recipe.
+    /// each with words to search with and its kept recipe. `today` is the day of the next
+    /// order that the things of a recipe are compared with.
     ///
     /// # Errors
     ///
     /// [`AppError::Store`] when the store fails or holds a row that the domain refuses.
-    pub async fn recipes(&self, top: usize) -> Result<RecipesView, AppError> {
+    pub async fn recipes(
+        &self,
+        top: usize,
+        today: jiff::civil::Date,
+    ) -> Result<RecipesView, AppError> {
+        let next_order = self.lines_of_the_next_order(today).await?;
         let report = WhatWeEat::new(self.store.clone())
             .report(EatenOptions { top, drinks: false })
             .await?;
@@ -1112,7 +1188,7 @@ impl App {
                 .iter()
                 .find(|kept| kept.dish.as_str().to_lowercase() == name)
             {
-                Some(kept) => Some(self.kept_view(kept).await?),
+                Some(kept) => Some(self.kept_view(kept, &next_order).await?),
                 None => None,
             };
             dishes.push(RecipeDishView {
@@ -1196,7 +1272,10 @@ impl App {
             .keep(dish, read.0.clone(), read.1.clone(), today)
             .await;
         match kept {
-            Ok((kept, _first)) => self.kept_view(&kept).await,
+            Ok((kept, _first)) => {
+                let next_order = self.lines_of_the_next_order(today).await?;
+                self.kept_view(&kept, &next_order).await
+            }
             Err(error) => {
                 // Nothing was kept: the recipe waits for another try, unless a page was
                 // read in between.
@@ -1278,6 +1357,47 @@ mod tests {
             },
             product,
         }
+    }
+
+    #[test]
+    fn a_thing_is_in_the_next_order_by_the_text_of_its_button_or_by_its_kind() {
+        let order = NextOrderLines {
+            additions: vec![
+                "4 garlic cloves, minced".to_owned(),
+                "1 (14-ounce) can coconut milk".to_owned(),
+                "oat milk".to_owned(),
+            ],
+            essentials: vec![
+                "Organic Large Brown Eggs (12 Count)".to_owned(),
+                "Whole Milk (1 gal)".to_owned(),
+            ],
+        };
+        // The line that the button added is the thing, also where the kind test reads
+        // another kind in it: the last word of the first is `clove`, and the second has a
+        // parenthesis before the thing. The words of the button can have more spaces.
+        assert_eq!(
+            order.line_for("garlic", Some("4  garlic cloves,  minced")),
+            Some("4 garlic cloves, minced".to_owned())
+        );
+        assert_eq!(
+            order.line_for("coconut milk", Some("1 (14-ounce) can coconut milk")),
+            Some("1 (14-ounce) can coconut milk".to_owned())
+        );
+        // Without the text of the button, the item rule reads the thing in the line.
+        assert_eq!(
+            order.line_for("coconut milk", None),
+            Some("1 (14-ounce) can coconut milk".to_owned())
+        );
+        // An essential is the thing by its kind.
+        assert_eq!(
+            order.line_for("egg", Some("2 eggs, beaten")),
+            Some("Organic Large Brown Eggs (12 Count)".to_owned())
+        );
+        // An addition comes before an essential of the same kind.
+        assert_eq!(order.line_for("milk", None), Some("oat milk".to_owned()));
+        // A thing that no line is.
+        assert_eq!(order.line_for("ginger", Some("1 teaspoon ginger")), None);
+        assert_eq!(order.line_for("ginger", None), None);
     }
 
     #[test]
