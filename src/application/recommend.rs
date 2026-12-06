@@ -3,6 +3,7 @@
 use jiff::civil::Date;
 
 use super::ports::{Catalog, GroceryStore, ProductLabel, ShoppingList, StoreError};
+use crate::domain::bakeoff::{Bakeoff, bake_off};
 use crate::domain::list::Addition;
 use crate::domain::pack::pack_amount;
 use crate::domain::recommend::{
@@ -210,18 +211,7 @@ impl<S: GroceryStore + Catalog + ShoppingList> Due<S> {
         let dates = self.store.delivery_dates().await?;
         let muted = self.store.muted_products().await?;
         let labels = self.store.product_labels().await?;
-        let variants: Vec<Variant<'_>> = labels
-            .iter()
-            .map(|label| Variant {
-                product: label.id,
-                name: &label.display_name,
-                pack: match label.sold_by {
-                    SoldBy::Each => label.size_text.as_deref().and_then(pack_amount),
-                    SoldBy::Weight => None,
-                },
-            })
-            .collect();
-        let merged = merge_variants(&purchases, &variants);
+        let merged = merge_variants(&purchases, &variants_of(&labels));
         let label_of = |product| labels.iter().find(|label| label.id == product).cloned();
         let (stocked, listed): (Vec<HabitRow>, Vec<HabitRow>) = habit(&merged, as_of)
             .into_iter()
@@ -257,6 +247,24 @@ impl<S: GroceryStore + Catalog + ShoppingList> Due<S> {
         })
     }
 
+    /// The bake-off of `qm bakeoff` (ADR 0038): four rules, each tested on the latest
+    /// `test_orders` orders with only the orders before the tested one. The sizes of one
+    /// product count as one, as for the habit rule. A muted product is not left out: the
+    /// history is measured as it is. `seed` fixes the samples of the sampled rule.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection fails, or the statement that reads the
+    ///   purchases or the product labels fails.
+    /// - [`StoreError::InvalidRow`] when a stored purchase or product label is not a value
+    ///   that the domain accepts.
+    pub async fn bake_off(&self, test_orders: usize, seed: u64) -> Result<Bakeoff, StoreError> {
+        let purchases = self.store.purchases().await?;
+        let labels = self.store.product_labels().await?;
+        let merged = merge_variants(&purchases, &variants_of(&labels));
+        Ok(bake_off(&merged, test_orders, seed))
+    }
+
     /// The simple rule: in at least half of all orders and missing from the last one.
     ///
     /// # Errors
@@ -289,6 +297,22 @@ impl<S: GroceryStore + Catalog + ShoppingList> Due<S> {
             rows,
         })
     }
+}
+
+/// Each product as [`merge_variants`] reads it: its name, and what one pack of it holds when
+/// it is sold by the piece and its size text is understood.
+fn variants_of(labels: &[ProductLabel]) -> Vec<Variant<'_>> {
+    labels
+        .iter()
+        .map(|label| Variant {
+            product: label.id,
+            name: &label.display_name,
+            pack: match label.sold_by {
+                SoldBy::Each => label.size_text.as_deref().and_then(pack_amount),
+                SoldBy::Weight => None,
+            },
+        })
+        .collect()
 }
 
 fn distinct_orders(dates: &[Date]) -> usize {

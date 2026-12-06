@@ -15,10 +15,10 @@ use qrtrmastr::adapters::cli::page::{render_eaten_page, render_habit_page};
 use qrtrmastr::adapters::cli::wire::{DueReportJson, HabitReportJson, SimpleReportJson};
 use qrtrmastr::adapters::cli::{
     Cli, Command, GmailAction, MergeAction, NOTHING_NEW, ShopAnswer, SwapAction, ask_reason,
-    ask_shop, json_text, log_line_is_safe, render_added, render_basket, render_due, render_eaten,
-    render_habit, render_import, render_meals, render_outline, render_recipe, render_recipes,
-    render_shop_changed, render_shops, render_simple, render_swaps, render_unread_rows,
-    terminal_lines, terminal_text,
+    ask_shop, json_text, log_line_is_safe, render_added, render_bakeoff, render_basket, render_due,
+    render_eaten, render_habit, render_import, render_meals, render_outline, render_recipe,
+    render_recipes, render_shop_changed, render_shops, render_simple, render_swaps,
+    render_unread_rows, terminal_lines, terminal_text,
 };
 use qrtrmastr::adapters::config::{ConfigError, Settings};
 use qrtrmastr::adapters::mail::PlatformMail;
@@ -308,6 +308,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                 max,
             );
             import_from(source, &settings, show_unread_rows).await
+        }
+        Command::Bakeoff { orders, seed } => {
+            let store = connect(&settings).await?;
+            let due = Due::new(store, settings.file.recommend.thresholds());
+            print!("{}", render_bakeoff(&due.bake_off(orders, seed).await?));
+            Ok(())
         }
         Command::Due {
             as_of,

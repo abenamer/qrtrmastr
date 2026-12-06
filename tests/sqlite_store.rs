@@ -789,6 +789,50 @@ async fn importing_the_same_export_twice_stores_everything_once() {
 }
 
 #[tokio::test]
+async fn the_bake_off_tests_each_rule_on_the_stored_orders() {
+    use qrtrmastr::domain::bakeoff::Rule;
+
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let mails = Mails(vec![
+        receipt_mail("12345678901", "Tuesday, March 3, 2026", "r1"),
+        receipt_mail("12345678902", "Tuesday, March 10, 2026", "r2"),
+        receipt_mail("12345678903", "Tuesday, March 17, 2026", "r3"),
+    ]);
+    let imported = ImportMail::new(mails, reader(), store.clone())
+        .run()
+        .await
+        .expect("import");
+    ParsePending::new(store.clone(), Registry::default())
+        .run(Platform::Freshdirect, &imported.pages)
+        .await
+        .expect("parse");
+
+    // Three orders with the same six products. The first order has no order before it, so
+    // two are tested, and each rule lists five products that the tested order holds.
+    let result = Due::new(store, Thresholds::default())
+        .bake_off(60, 1)
+        .await
+        .expect("bake-off");
+    assert_eq!(
+        (result.orders, result.orders_tested, result.held),
+        (3, 2, 12)
+    );
+    let rules: Vec<Rule> = result.scores.iter().map(|score| score.rule).collect();
+    assert_eq!(rules, Rule::ALL);
+    for score in &result.scores {
+        let top_five = score.at_lengths.first().expect("the first length");
+        assert_eq!(
+            (top_five.listed, top_five.right),
+            (10, 10),
+            "{:?}",
+            score.rule
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_gap_rule_reads_the_stored_purchases() {
     let pool = fresh().await;
     let store = SqliteStore::from_pool(pool.clone());

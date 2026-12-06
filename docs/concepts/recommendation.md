@@ -4,7 +4,7 @@ title: Recommendation
 description: The two rules behind qm due, what each number means, the thresholds, and what the rules cannot know.
 tags: [recommendation, rules]
 generated: { by: "process:claude-code", at: "2026-11-13T21:00:00Z" }
-updated: 2026-11-20
+updated: 2026-12-05
 sources:
   - id: recommend
     resource: ../../src/domain/recommend.rs
@@ -12,6 +12,9 @@ sources:
   - id: usecase
     resource: ../../src/application/recommend.rs
     title: The Due use case
+  - id: bakeoff
+    resource: ../../src/domain/bakeoff.rs
+    title: The bake-off
 ---
 
 # Recommendation
@@ -63,6 +66,12 @@ The list is ranked: overdue by days overdue, then due soon by how soon, then the
 ## The simple rule (`--simple`)
 
 Products present in at least half of all orders and absent from the most recent order, ranked by the share of orders they appear in. No dates are involved. It exists for the day the gap rule feels like too much.
+
+## The bake-off (`qm bakeoff`)
+
+`qm bakeoff` compares rules; it recommends nothing ([ADR 0038](/decisions/0038-a-bake-off-of-four-rules-for-the-next-order.md)). It tests four rules on each of the latest 60 orders, with only the orders before the tested one: the habit rule, and three rules that read the days since the last purchase of a product. The three are recency and frequency, a chance in closed form, and a chance from samples. For each rule it prints how much of its list the order held, and how much of the order its list held. The decision record has the rules and the runs. On the maintainer's history no rule is better than the habit rule.
+
+The first sentence of this page is true of `qm due`. The bake-off computes chances, and one of its rules draws samples.
 
 ## Thresholds
 

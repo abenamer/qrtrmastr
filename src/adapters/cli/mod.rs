@@ -18,6 +18,7 @@ use crate::application::outline::OutlineReport;
 use crate::application::parse::ParseReport;
 use crate::application::ports::{KnownShops, ShopChanged};
 use crate::application::recommend::{DueReport, HabitReport, SimpleReport};
+use crate::domain::bakeoff::{Bakeoff, LIST_LENGTHS, Rule};
 use crate::domain::basket::DishBasket;
 use crate::domain::eaten::{Eaten, OptionCount};
 use crate::domain::meal::MealName;
@@ -92,6 +93,17 @@ pub enum Command {
         /// What to do with the Gmail sign-in.
         #[command(subcommand)]
         action: GmailAction,
+    },
+    /// Compare four rules for the next order on your latest orders: the habit rule of
+    /// `qm due`, recency and frequency, a chance in closed form, and a chance from samples.
+    /// Each rule sees only the orders before the one it is tested on. It changes nothing.
+    Bakeoff {
+        /// How many of the latest orders to test the rules on.
+        #[arg(long, default_value_t = 60, value_name = "N")]
+        orders: usize,
+        /// The seed of the samples of the sampled rule. One seed gives one result.
+        #[arg(long, default_value_t = 1, value_name = "NUMBER")]
+        seed: u64,
     },
     /// What your next order most likely holds: the essentials (in a quarter of your latest
     /// orders), some extras, and a few things you used to buy. `--gap` and `--simple` are the
@@ -1121,6 +1133,75 @@ pub fn render_simple(report: &SimpleReport) -> String {
     out
 }
 
+/// A share as a number with two decimals, `0.43`; `-` when the whole is 0.
+fn share(part: usize, whole: usize) -> String {
+    let hundredths = part
+        .checked_mul(100)
+        .and_then(|n| n.checked_add(whole / 2))
+        .and_then(|n| n.checked_div(whole));
+    match hundredths {
+        Some(n) => format!("{}.{:02}", n / 100, n % 100),
+        None => "-".to_owned(),
+    }
+}
+
+/// The report of `qm bakeoff` as a table for the terminal: what was tested, what the two
+/// numbers mean, then one row for each rule. For each length of list and for the essentials
+/// of the rule: `right`, the share of the listed products that the order held, and `caught`,
+/// the share of the order that the list held. For the essentials also how many products the
+/// rule listed for one order, as a mean with one decimal.
+pub fn render_bakeoff(report: &Bakeoff) -> String {
+    let mut out = format!(
+        "Bake-off on the latest {} of {} orders. Each rule sees only the orders before the one it is tested on.\n\
+         right: the share of the listed products that the order held. caught: the share of the order that the list held.\n\
+         essentials: the products that the rule gives a chance of one in four or more; listed is their number for one order.\n\n",
+        report.orders_tested, report.orders
+    );
+    if report.orders_tested == 0 {
+        out.push_str("No order has an order before it: nothing to test.\n");
+        return out;
+    }
+    out.push_str(&format!("{:<34}", "rule"));
+    for length in LIST_LENGTHS {
+        out.push_str(&format!(" {:<13}", format!("top {length}")));
+    }
+    out.push_str(" essentials\n");
+    out.push_str(&format!("{:<34}", ""));
+    for _ in LIST_LENGTHS {
+        out.push_str(&format!(" {:<13}", "right caught"));
+    }
+    out.push_str(" listed right caught\n");
+    for score in &report.scores {
+        let name = match score.rule {
+            Rule::Habit => "habit (qm due today)",
+            Rule::Traditional => "recency and frequency",
+            Rule::Bayes => "chance in closed form (Bayes)",
+            Rule::Sampled => "chance from samples (MCMC)",
+        };
+        out.push_str(&format!("{name:<34}"));
+        for tally in &score.at_lengths {
+            out.push_str(&format!(
+                " {:<5} {:<7}",
+                share(tally.right, tally.listed),
+                share(tally.right, report.held)
+            ));
+        }
+        let tenths = score
+            .essentials
+            .listed
+            .checked_mul(10)
+            .and_then(|n| n.checked_div(report.orders_tested))
+            .unwrap_or(0);
+        out.push_str(&format!(
+            " {:<6} {:<5} {}\n",
+            format!("{}.{}", tenths / 10, tenths % 10),
+            share(score.essentials.right, score.essentials.listed),
+            share(score.essentials.right, report.held)
+        ));
+    }
+    out
+}
+
 fn truncate(text: &str, width: usize) -> String {
     if text.chars().count() <= width {
         text.to_owned()
@@ -1959,5 +2040,89 @@ mod tests {
     #[test]
     fn a_width_of_zero_gives_the_mark_alone_and_does_not_stop_the_table() {
         assert_eq!(truncate("milk", 0), "\u{2026}");
+    }
+
+    #[test]
+    fn the_table_of_the_bake_off_has_a_row_for_each_rule_with_its_shares() {
+        use crate::domain::bakeoff::Tally;
+
+        let tally = |listed, right| Tally { listed, right };
+        let report = Bakeoff {
+            orders: 510,
+            orders_tested: 60,
+            held: 700,
+            scores: Rule::ALL
+                .iter()
+                .map(|rule| crate::domain::bakeoff::RuleScore {
+                    rule: *rule,
+                    at_lengths: vec![tally(300, 129), tally(600, 180), tally(900, 225)],
+                    essentials: tally(1230, 301),
+                })
+                .collect(),
+        };
+        let text = render_bakeoff(&report);
+        assert!(text.starts_with("Bake-off on the latest 60 of 510 orders."));
+        for name in [
+            "habit (qm due today)",
+            "recency and frequency",
+            "chance in closed form (Bayes)",
+            "chance from samples (MCMC)",
+        ] {
+            let row = text
+                .lines()
+                .find(|line| line.starts_with(name))
+                .expect("a row for each rule");
+            let numbers: Vec<&str> = row.trim_start_matches(name).split_whitespace().collect();
+            // 129 of 300 and of 700; 180 of 600; 225 of 900; 20.5 essentials for an order,
+            // 301 of 1230 and of 700.
+            assert_eq!(
+                numbers,
+                [
+                    "0.43", "0.18", "0.30", "0.26", "0.25", "0.32", "20.5", "0.24", "0.43"
+                ]
+            );
+        }
+
+        let empty = Bakeoff {
+            orders: 1,
+            orders_tested: 0,
+            held: 0,
+            scores: Vec::new(),
+        };
+        assert!(render_bakeoff(&empty).ends_with("nothing to test.\n"));
+    }
+
+    #[test]
+    fn a_share_rounds_to_two_decimals_and_has_no_number_for_an_empty_whole() {
+        assert_eq!(share(0, 0), "-");
+        assert_eq!(share(5, 0), "-");
+        assert_eq!(share(0, 7), "0.00");
+        assert_eq!(share(7, 7), "1.00");
+        assert_eq!(share(1, 8), "0.13");
+        assert_eq!(share(1, 3), "0.33");
+        assert_eq!(share(2, 3), "0.67");
+        assert_eq!(share(usize::MAX, 3), "-");
+    }
+
+    #[test]
+    fn the_bake_off_takes_a_number_of_orders_and_a_seed() {
+        let cli = Cli::try_parse_from(["qm", "bakeoff"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Bakeoff {
+                orders: 60,
+                seed: 1
+            }
+        ));
+        let cli =
+            Cli::try_parse_from(["qm", "bakeoff", "--orders", "30", "--seed", "9"]).expect("parse");
+        assert!(matches!(
+            cli.command,
+            Command::Bakeoff {
+                orders: 30,
+                seed: 9
+            }
+        ));
+        assert!(Cli::try_parse_from(["qm", "bakeoff", "--orders", "many"]).is_err());
     }
 }
