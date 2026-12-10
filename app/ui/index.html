@@ -22,6 +22,11 @@
       <h1 id="order-title">Next order</h1>
       <p class="sub" id="order-sub">Reading your orders.</p>
       <div id="order-lists" hidden>
+        <p class="awaybar" id="order-away" hidden>
+          <span id="order-away-text"></span>
+          <button type="button" class="link" id="order-away-change">change</button>
+          <button type="button" class="link" id="order-away-back">I'm back</button>
+        </p>
         <h2>Essentials</h2>
         <div class="card due" id="order-essentials"></div>
         <h2>Extras</h2>
@@ -119,6 +124,22 @@
     </section>
   </main>
 </div>
+<dialog id="away" aria-labelledby="away-title">
+  <form method="dialog">
+    <h3 id="away-title">Which days are you away?</h3>
+    <p>Those days are left out when the program works out how long things last. It asks this once for the trip.</p>
+    <div class="fields">
+      <label for="away-from">From</label><input type="date" id="away-from">
+      <label for="away-to">To</label><input type="date" id="away-to">
+      <label class="check wide" for="away-open"><input type="checkbox" id="away-open"> I'll say when I'm back</label>
+    </div>
+    <p class="status" id="away-said" role="status"></p>
+    <div class="actions">
+      <button type="submit" class="btn" value="ok">OK</button>
+      <button type="submit" class="btn quiet" value="cancel">Cancel</button>
+    </div>
+  </form>
+</dialog>
 <script src="app.js"></script>
 </body>
 </html>

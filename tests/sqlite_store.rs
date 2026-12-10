@@ -3070,3 +3070,35 @@ async fn days_away_with_no_last_day_hold_until_the_person_is_back() {
         Some(second)
     );
 }
+
+#[tokio::test]
+async fn the_next_days_away_are_the_ones_that_hold_the_day_or_start_first_after_it() {
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let day = |d| jiff::civil::date(2026, 12, d);
+    assert_eq!(store.next_days_away(day(1)).await.expect("read"), None);
+
+    let later = DaysAway::new(day(20), Some(day(27))).expect("days");
+    let sooner = DaysAway::new(day(10), Some(day(12))).expect("days");
+    let second = store.record_days_away(&later).await.expect("stored");
+    let first = store.record_days_away(&sooner).await.expect("stored");
+
+    let next = |d| {
+        let store = store.clone();
+        async move {
+            store
+                .next_days_away(day(d))
+                .await
+                .expect("read")
+                .map(|s| s.id)
+        }
+    };
+    // Before both: the one that starts first. On a day of one: that one. Between: the next.
+    assert_eq!(next(1).await, Some(first));
+    assert_eq!(next(11).await, Some(first));
+    assert_eq!(next(13).await, Some(second));
+    assert_eq!(next(27).await, Some(second));
+    // After both, each trip is over.
+    assert_eq!(next(28).await, None);
+}

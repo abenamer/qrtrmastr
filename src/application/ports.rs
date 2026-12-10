@@ -568,6 +568,13 @@ pub trait LeaveOuts {
     ///
     /// - [`StoreError::Database`] when the connection or the statement fails.
     async fn change_days_away(&self, id: DaysAwayId, days: &DaysAway) -> Result<bool, StoreError>;
+    /// Removes the row `id`: the person said that they are back on the first day, so the
+    /// household was away on no day. `false` when no row has this id.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    async fn drop_days_away(&self, id: DaysAwayId) -> Result<bool, StoreError>;
     /// The days away that hold `day`: the row that was stored last. `None` when the household
     /// is at home on that day.
     ///
@@ -577,6 +584,15 @@ pub trait LeaveOuts {
     /// - [`StoreError::InvalidRow`] when a stored identity or day is not a value that the
     ///   domain accepts.
     async fn days_away_on(&self, day: Date) -> Result<Option<StoredDaysAway>, StoreError>;
+    /// The days away that are not over on `day`: the ones that hold it, else the ones that
+    /// start first after it. `None` when each trip is over.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored identity or day is not a value that the
+    ///   domain accepts.
+    async fn next_days_away(&self, day: Date) -> Result<Option<StoredDaysAway>, StoreError>;
 }
 
 /// The products and the aliases that point at them.

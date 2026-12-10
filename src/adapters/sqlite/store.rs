@@ -519,6 +519,15 @@ impl LeaveOuts for SqliteStore {
         Ok(done.rows_affected() == 1)
     }
 
+    async fn drop_days_away(&self, id: DaysAwayId) -> Result<bool, StoreError> {
+        let done = sqlx::query("delete from days_away where id = ?1")
+            .bind(id.get())
+            .execute(&self.pool)
+            .await
+            .map_err(|e| database_error("drop the days away", e))?;
+        Ok(done.rows_affected() == 1)
+    }
+
     async fn days_away_on(&self, day: Date) -> Result<Option<StoredDaysAway>, StoreError> {
         let row: Option<(i64, String, Option<String>)> = sqlx::query_as(
             "select id, first_day, last_day from days_away \
@@ -529,16 +538,35 @@ impl LeaveOuts for SqliteStore {
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| database_error("read the days away", e))?;
-        row.map(|(id, first, last)| {
-            let first = date("days_away", id, &first)?;
-            let last = last.map(|text| date("days_away", id, &text)).transpose()?;
-            Ok(StoredDaysAway {
-                id: DaysAwayId::new(id).map_err(|e| invalid_row("days_away", id, &e))?,
-                days: DaysAway::new(first, last).map_err(|e| invalid_row("days_away", id, &e))?,
-            })
-        })
-        .transpose()
+        row.map(stored_days_away).transpose()
     }
+
+    async fn next_days_away(&self, day: Date) -> Result<Option<StoredDaysAway>, StoreError> {
+        // The days that hold the day are before the ones that start after it; of two rows
+        // with one first day, the one that was stored last.
+        let row: Option<(i64, String, Option<String>)> = sqlx::query_as(
+            "select id, first_day, last_day from days_away \
+              where last_day is null or last_day >= ?1 \
+              order by first_day, id desc limit 1",
+        )
+        .bind(date_text(day))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| database_error("read the next days away", e))?;
+        row.map(stored_days_away).transpose()
+    }
+}
+
+/// The days away of a stored row.
+fn stored_days_away(
+    (id, first, last): (i64, String, Option<String>),
+) -> Result<StoredDaysAway, StoreError> {
+    let first = date("days_away", id, &first)?;
+    let last = last.map(|text| date("days_away", id, &text)).transpose()?;
+    Ok(StoredDaysAway {
+        id: DaysAwayId::new(id).map_err(|e| invalid_row("days_away", id, &e))?,
+        days: DaysAway::new(first, last).map_err(|e| invalid_row("days_away", id, &e))?,
+    })
 }
 
 impl HomeSwaps for SqliteStore {

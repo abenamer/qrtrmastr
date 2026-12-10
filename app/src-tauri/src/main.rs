@@ -66,6 +66,71 @@ async fn drop_from_next_order(
         .map_err(|error| error.to_string())
 }
 
+/// The person took the tick off a suggested product of the next order.
+#[tauri::command]
+async fn leave_out_of_next_order(
+    opened: tauri::State<'_, Opened>,
+    product: i64,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .leave_out_of_next_order(product, App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The person chose a reason for a product that they left out.
+#[tauri::command]
+async fn say_why_left_out(
+    opened: tauri::State<'_, Opened>,
+    product: i64,
+    reason: String,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .say_why_left_out(product, &reason, App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The person put the tick back on a product.
+#[tauri::command]
+async fn put_back_on_next_order(
+    opened: tauri::State<'_, Opened>,
+    product: i64,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .put_back_on_next_order(product, App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The person gave the days on which the household is away; no `last` means "until I say
+/// that I am back".
+#[tauri::command]
+async fn set_days_away(
+    opened: tauri::State<'_, Opened>,
+    first: String,
+    last: Option<String>,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .set_days_away(&first, last.as_deref(), App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The person said that they are back.
+#[tauri::command]
+async fn back_from_away(opened: tauri::State<'_, Opened>) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .back_from_away(App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// The screen "Recipes": the dishes that are ordered most, each with its kept recipe.
 #[tauri::command]
 async fn recipes(opened: tauri::State<'_, Opened>, top: usize) -> Result<RecipesView, String> {
@@ -268,6 +333,11 @@ fn main() {
             next_order,
             add_to_next_order,
             drop_from_next_order,
+            leave_out_of_next_order,
+            say_why_left_out,
+            put_back_on_next_order,
+            set_days_away,
+            back_from_away,
             recipes,
             read_recipe,
             keep_recipe,

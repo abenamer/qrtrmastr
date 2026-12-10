@@ -99,6 +99,49 @@ function fullName(row) {
   return row.size ? row.name + " (" + row.size + ")" : row.name;
 }
 
+/** The question below a row whose tick is off and that has no reason yet: "Why?" and the
+ *  reasons of the program. It never stops another control. "We're away" asks for the days
+ *  first. */
+function whyLine(row, view) {
+  const why = el("div", "why");
+  why.append(el("span", "", "Why?"));
+  for (const reason of view.leave_out_reasons) {
+    const pick = el("button", "", reason.phrase);
+    pick.type = "button";
+    pick.addEventListener("click", () => {
+      // The days are asked one time for a trip: not again while the program has days
+      // that are not over.
+      if (reason.value === "away" && view.away === null) {
+        askDaysAway(view, row.product);
+        return;
+      }
+      changeOrder("say_why_left_out", { product: row.product, reason: reason.value });
+    });
+    why.append(pick);
+  }
+  return why;
+}
+
+/** The tick of a row that the program ticked. The program keeps what the person did: a tick
+ *  that is taken off is stored at once, with its reason when the person gives one. */
+function suggestedTick(row, label) {
+  const box = el("input");
+  box.type = "checkbox";
+  box.checked = row.left_out === null;
+  box.setAttribute("aria-label", label);
+  box.dataset.line = label;
+  box.addEventListener("change", async () => {
+    box.disabled = true;
+    const command = box.checked ? "put_back_on_next_order" : "leave_out_of_next_order";
+    // When the program refuses, the row is as it was.
+    if (!(await changeOrder(command, { product: row.product }))) {
+      box.checked = !box.checked;
+      box.disabled = false;
+    }
+  });
+  return box;
+}
+
 function renderOrderRows(id, rows, ticked, view, none) {
   const list = byId(id);
   list.replaceChildren();
@@ -113,9 +156,15 @@ function renderOrderRows(id, rows, ticked, view, none) {
   for (const row of rows) {
     const line = el("div", "row");
     const label = row.quantity + " x " + fullName(row);
-    line.append(tickBox(id + "\n" + fullName(row), ticked, label), nameCell(row.name, row.size),
+    // A row that the program ticks asks why when the person takes the tick off. A row
+    // that the person ticks themselves does not.
+    const box = ticked ? suggestedTick(row, label) : tickBox(id + "\n" + fullName(row), ticked, label);
+    line.append(box, nameCell(row.name, row.size),
       el("span", "num recent", row.in_recent), el("span", "num last", shortDay(row.last_bought, view.as_of)),
       el("span", "num", row.quantity));
+    if (ticked && row.left_out !== null) {
+      line.append(row.left_out.value === null ? whyLine(row, view) : el("div", "said", row.left_out.phrase));
+    }
     list.append(line);
   }
 }
@@ -167,6 +216,7 @@ function renderOrder(view) {
     return;
   }
   sub.textContent = "What your next grocery order most likely holds, from your " + count(view.orders, "order", "orders") + ".";
+  renderAway(view);
   renderOrderRows("order-essentials", view.essentials, true, view, "No product is in a quarter of your latest orders yet.");
   renderOrderRows("order-extras", view.extras, false, view, "No extras yet.");
   renderRemember(view);
@@ -185,6 +235,82 @@ function renderOrder(view) {
     + view.stocked.map((row) => fullName(row) + " until " + shortDay(row.until, view.as_of)).join("; ");
   lists.hidden = false;
 }
+
+// ---- The days away.
+
+/** The view that the line of the days away and the dialog were drawn from. */
+let awayView = null;
+/** The product whose row asked for the days, when "We're away" was chosen there. */
+let awayFor = null;
+
+/** "Dec 20" for a day of the year of `asOf`, "Jan 2, 2027" for a day of another year: a
+ *  trip can go over the end of a year, and its last day is a day and not only a month. */
+function awayDay(day, asOf) {
+  const parts = String(day).split("-");
+  const month = MONTHS[Number(parts[1]) - 1];
+  if (parts.length !== 3 || !month) return String(day);
+  const short = month + " " + Number(parts[2]);
+  return parts[0] === String(asOf).slice(0, 4) ? short : short + ", " + parts[0];
+}
+
+/** "Away Dec 20 – Jan 2, 2027", with the controls to change the days and to say "I'm back". */
+function renderAway(view) {
+  awayView = view;
+  const bar = byId("order-away");
+  bar.hidden = view.away === null;
+  if (view.away === null) return;
+  byId("order-away-text").textContent = "Away " + awayDay(view.away.first, view.as_of)
+    + (view.away.last === null ? " until you say you're back" : " \u2013 " + awayDay(view.away.last, view.as_of));
+  byId("order-away-back").hidden = !view.away.today;
+}
+
+/** Opens the dialog for the days away, with the days that the program has, else today. */
+function askDaysAway(view, product) {
+  awayFor = product;
+  const away = view.away;
+  byId("away-from").value = away ? away.first : view.as_of;
+  byId("away-to").value = away && away.last ? away.last : "";
+  byId("away-open").checked = Boolean(away) && away.last === null;
+  byId("away-to").disabled = byId("away-open").checked;
+  byId("away-said").textContent = "";
+  // The dialog keeps the value of its last close; the Escape key sets none.
+  byId("away").returnValue = "";
+  byId("away").showModal();
+}
+
+byId("away-open").addEventListener("change", () => {
+  byId("away-to").disabled = byId("away-open").checked;
+});
+
+// Days that the program would refuse are said in the dialog, which stays open with what
+// the person typed.
+byId("away").querySelector("form").addEventListener("submit", (event) => {
+  if (!event.submitter || event.submitter.value !== "ok") return;
+  const from = byId("away-from").value;
+  const to = byId("away-open").checked ? "" : byId("away-to").value;
+  let problem = "";
+  if (from === "") problem = "Give the first day.";
+  else if (to !== "" && to < from) problem = "The last day is before the first day.";
+  byId("away-said").textContent = problem;
+  if (problem !== "") event.preventDefault();
+});
+
+byId("away").addEventListener("close", async () => {
+  const product = awayFor;
+  awayFor = null;
+  // Cancel, or the Escape key: nothing is stored, and the question stays below the row.
+  if (byId("away").returnValue !== "ok") return;
+  const open = byId("away-open").checked;
+  const days = { first: byId("away-from").value, last: open || byId("away-to").value === "" ? null : byId("away-to").value };
+  if (!(await changeOrder("set_days_away", days))) return;
+  if (product !== null) await changeOrder("say_why_left_out", { product, reason: "away" });
+});
+
+byId("order-away-change").addEventListener("click", () => {
+  if (awayView) askDaysAway(awayView, null);
+});
+
+byId("order-away-back").addEventListener("click", () => changeOrder("back_from_away"));
 
 async function loadOrder() {
   try {
