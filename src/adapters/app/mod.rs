@@ -548,8 +548,9 @@ pub struct NextOrderView {
     /// The days away that hold the day of the screen, or the next ones; `null` when the
     /// person gave none that are not over.
     pub away: Option<AwayView>,
-    /// The reason that the program gives each tick that is taken off, with no question:
-    /// the household is away today, or has plenty to eat. `null` when the screen asks.
+    /// The reason that the program gives a tick that is taken off, with no question: the
+    /// household is away today. The person can change it on the row. `null` when the
+    /// screen asks.
     pub covering: Option<ReasonView>,
 }
 

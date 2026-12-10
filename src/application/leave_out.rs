@@ -7,7 +7,7 @@ use jiff::civil::Date;
 use super::ports::{LeaveOuts, NewLeaveOutEvent, StoreError};
 use crate::domain::ids::ProductId;
 use crate::domain::leave_out::{
-    Answer, DaysAway, Happened, LeaveOutEvent, StoredDaysAway, covering_reason, standing_answer,
+    Answer, DaysAway, Happened, LeaveOutEvent, StoredDaysAway, standing_answer,
 };
 use crate::domain::states::LeaveOutReason;
 
@@ -38,14 +38,13 @@ impl WhyState {
         standing_answer(&self.events, product)
     }
 
-    /// The reason that the program gives each tick that is taken off, with no question:
-    /// "away" while the days away hold the day, else "plenty to eat" when the person gave
-    /// that reason for the next order.
+    /// The reason that the program gives a tick that is taken off, with no question: "away"
+    /// while the days away hold the day. The person can choose another reason for the
+    /// product. No other reason is given by the program: each product has its own answer.
     pub fn covering(&self) -> Option<LeaveOutReason> {
-        let away = self
-            .away
-            .is_some_and(|stored| stored.days.holds(self.as_of));
-        covering_reason(&self.events, away)
+        self.away
+            .is_some_and(|stored| stored.days.holds(self.as_of))
+            .then_some(LeaveOutReason::Away)
     }
 }
 
@@ -90,8 +89,8 @@ impl<S: LeaveOuts> AskWhy<S> {
             .map(|_| ())
     }
 
-    /// The person took the tick off `product`. When a reason covers the next order, the
-    /// program gives that reason at once and asks nothing.
+    /// The person took the tick off `product`. While the household is away, the program
+    /// gives the reason "away" at once; the person can choose another one.
     ///
     /// # Errors
     ///

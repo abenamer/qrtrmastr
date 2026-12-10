@@ -115,11 +115,32 @@ function whyLine(row, view) {
         askDaysAway(view, row.product);
         return;
       }
+      changing.delete(row.product);
       changeOrder("say_why_left_out", { product: row.product, reason: reason.value });
     });
     why.append(pick);
   }
   return why;
+}
+
+/** The rows whose reason the person asked to change: each shows the question again until
+ *  a reason is chosen. Each row has its own answer. */
+const changing = new Set();
+/** The view that the screen was drawn from last, to draw it again for a row that changes. */
+let orderView = null;
+
+/** The reason of a row below its name, with "change" to choose another one. */
+function saidLine(row) {
+  const said = el("div", "said", row.left_out.phrase + " \u00b7 ");
+  const change = el("button", "link", "change");
+  change.type = "button";
+  change.setAttribute("aria-label", "Change the reason: " + row.name);
+  change.addEventListener("click", () => {
+    changing.add(row.product);
+    if (orderView) renderOrder(orderView);
+  });
+  said.append(change);
+  return said;
 }
 
 /** The tick of a row that the program ticked. The program keeps what the person did: a tick
@@ -133,6 +154,7 @@ function suggestedTick(row, label) {
   box.addEventListener("change", async () => {
     box.disabled = true;
     const command = box.checked ? "put_back_on_next_order" : "leave_out_of_next_order";
+    changing.delete(row.product);
     // When the program refuses, the row is as it was.
     if (!(await changeOrder(command, { product: row.product }))) {
       box.checked = !box.checked;
@@ -163,7 +185,8 @@ function renderOrderRows(id, rows, ticked, view, none) {
       el("span", "num recent", row.in_recent), el("span", "num last", shortDay(row.last_bought, view.as_of)),
       el("span", "num", row.quantity));
     if (ticked && row.left_out !== null) {
-      line.append(row.left_out.value === null ? whyLine(row, view) : el("div", "said", row.left_out.phrase));
+      const asks = row.left_out.value === null || changing.has(row.product);
+      line.append(asks ? whyLine(row, view) : saidLine(row));
     }
     list.append(line);
   }
@@ -204,6 +227,7 @@ function renderAdditions(view) {
 }
 
 function renderOrder(view) {
+  orderView = view;
   const sub = byId("order-sub");
   const lists = byId("order-lists");
   if (view.orders === 0 && view.additions.length === 0) {
@@ -303,7 +327,10 @@ byId("away").addEventListener("close", async () => {
   const open = byId("away-open").checked;
   const days = { first: byId("away-from").value, last: open || byId("away-to").value === "" ? null : byId("away-to").value };
   if (!(await changeOrder("set_days_away", days))) return;
-  if (product !== null) await changeOrder("say_why_left_out", { product, reason: "away" });
+  if (product !== null) {
+    changing.delete(product);
+    await changeOrder("say_why_left_out", { product, reason: "away" });
+  }
 });
 
 byId("order-away-change").addEventListener("click", () => {

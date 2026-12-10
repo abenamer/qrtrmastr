@@ -122,25 +122,6 @@ pub fn standing_answer(events: &[LeaveOutEvent], product: ProductId) -> Option<A
     answer
 }
 
-/// The reason that covers each tick of the next order, from its events, oldest first: "away"
-/// while the household is away on the day, else "plenty to eat" when that reason stands for
-/// a product. Both are about the household and not about one product, so the program gives
-/// the reason to a tick that is taken off and asks nothing.
-pub fn covering_reason(events: &[LeaveOutEvent], away_today: bool) -> Option<LeaveOutReason> {
-    if away_today {
-        return Some(LeaveOutReason::Away);
-    }
-    let mut products: Vec<ProductId> = events.iter().map(|event| event.product).collect();
-    products.sort_unstable();
-    products.dedup();
-    products
-        .into_iter()
-        .any(|product| {
-            standing_answer(events, product) == Some(Answer::Reason(LeaveOutReason::PlentyToEat))
-        })
-        .then_some(LeaveOutReason::PlentyToEat)
-}
-
 /// Why two days are not the days away of a household.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum DaysAwayError {
@@ -267,40 +248,6 @@ mod tests {
         events.push(event(4, 1, Happened::TickOff, Standing::Stands));
         assert_eq!(standing_answer(&events, milk), Some(Answer::NoReasonGiven));
         assert_eq!(standing_answer(&[], milk), None);
-    }
-
-    #[test]
-    fn a_reason_about_the_household_covers_the_order_while_it_stands() {
-        let plenty = Happened::Reason(LeaveOutReason::PlentyToEat);
-        let mut events = vec![
-            event(1, 1, Happened::TickOff, Standing::Stands),
-            event(2, 1, plenty, Standing::Stands),
-            event(
-                3,
-                2,
-                Happened::Reason(LeaveOutReason::StillHaveIt),
-                Standing::Stands,
-            ),
-        ];
-        assert_eq!(
-            covering_reason(&events, false),
-            Some(LeaveOutReason::PlentyToEat)
-        );
-        // The days away come first: the household is not at home.
-        assert_eq!(covering_reason(&events, true), Some(LeaveOutReason::Away));
-        assert_eq!(covering_reason(&[], true), Some(LeaveOutReason::Away));
-        // A later reason for the same product takes the place of "plenty to eat".
-        events.push(event(
-            4,
-            1,
-            Happened::Reason(LeaveOutReason::NotThisTime),
-            Standing::Stands,
-        ));
-        assert_eq!(covering_reason(&events, false), None);
-        // An answer that was taken back covers nothing, and no event covers nothing.
-        let taken_back = [event(1, 1, plenty, Standing::TakenBack)];
-        assert_eq!(covering_reason(&taken_back, false), None);
-        assert_eq!(covering_reason(&[], false), None);
     }
 
     #[test]

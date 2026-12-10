@@ -2153,12 +2153,11 @@ async fn each_event_of_the_question_is_stored_when_it_happens_and_none_is_delete
 }
 
 #[tokio::test]
-async fn plenty_to_eat_is_given_to_each_later_tick_of_the_order_with_no_question() {
+async fn each_product_has_its_own_reason_and_the_reason_of_a_row_can_be_changed() {
     let folder = tempfile::tempdir().expect("a folder");
     let (app, milk) = an_app_with_an_order(folder.path()).await;
     let day = jiff::civil::date(2026, 3, 10);
     let eggs = app.next_order(day).await.expect("the screen").essentials[1].product;
-    let tomatoes = app.next_order(day).await.expect("the screen").essentials[2].product;
     let reason_of = |view: &NextOrderView, at: usize| -> Option<Option<String>> {
         view.essentials[at]
             .left_out
@@ -2173,32 +2172,32 @@ async fn plenty_to_eat_is_given_to_each_later_tick_of_the_order_with_no_question
         .say_why_left_out(milk, "plenty-to-eat", day)
         .await
         .expect("the reason");
-    assert_eq!(
-        said.covering.as_ref().map(|r| r.value.as_str()),
-        Some("plenty-to-eat")
-    );
-
-    // The next tick gets the reason from the program (R10).
+    // A reason is of its product only: the program gives it to no other tick.
+    assert_eq!(said.covering, None);
     let next = app
         .leave_out_of_next_order(eggs, day)
         .await
         .expect("the tick off");
-    assert_eq!(reason_of(&next, 1), Some(Some("plenty-to-eat".to_owned())));
+    assert_eq!(reason_of(&next, 0), Some(Some("plenty-to-eat".to_owned())));
+    assert_eq!(reason_of(&next, 1), Some(None));
 
-    // When the answer is taken back for each product that has it, the screen asks again.
-    app.put_back_on_next_order(milk, day)
+    // The person changes the reason of a row: the new one is the answer, and the reason of
+    // the other row is as it was.
+    app.say_why_left_out(eggs, "still-have-it", day)
         .await
-        .expect("the tick back");
-    let free = app
-        .put_back_on_next_order(eggs, day)
+        .expect("a reason");
+    let changed = app
+        .say_why_left_out(milk, "bought-elsewhere", day)
         .await
-        .expect("the tick back");
-    assert_eq!(free.covering, None);
-    let asked = app
-        .leave_out_of_next_order(tomatoes, day)
-        .await
-        .expect("the tick off");
-    assert_eq!(reason_of(&asked, 2), Some(None));
+        .expect("another reason");
+    assert_eq!(
+        reason_of(&changed, 0),
+        Some(Some("bought-elsewhere".to_owned()))
+    );
+    assert_eq!(
+        reason_of(&changed, 1),
+        Some(Some("still-have-it".to_owned()))
+    );
 }
 
 #[tokio::test]
@@ -2244,6 +2243,18 @@ async fn the_days_away_are_asked_one_time_and_cover_each_tick_while_they_hold_th
             .as_ref()
             .map(|l| l.phrase.as_str()),
         Some("We're away")
+    );
+    // The person can give that row another reason while the household is away.
+    let other = app
+        .say_why_left_out(milk, "stopped-buying", day(10))
+        .await
+        .expect("another reason");
+    assert_eq!(
+        other.essentials[0]
+            .left_out
+            .as_ref()
+            .map(|l| l.phrase.as_str()),
+        Some("We stopped buying it")
     );
 
     // "I'm back" on March 12: the days end on March 11, and the screen asks again.
