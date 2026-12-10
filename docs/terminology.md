@@ -4,7 +4,7 @@ title: Project terminology
 description: Project-specific technical terms used in this bundle and in the code.
 tags: [terminology, ste]
 generated: { by: "process:claude-code", at: "2026-11-13T18:00:00Z" }
-updated: 2026-12-03
+updated: 2026-12-10
 sources:
   - id: reas-terms
     resource: https://github.com/abenamer/reas/blob/main/standard/terminology.md
@@ -23,9 +23,11 @@ These are project-specific technical terms. They are not a reproduction of the A
 | Billed quantity | The quantity the receipt charged for: the weight when the receipt gives the line one, else the second number of the quantity cell. Stored as `billed_qty`. |
 | Composition root | `src/main.rs`. The one place that creates the concrete adapters and wires them to the use cases. |
 | Consequential component | A part of the program in which one defect can expose sensitive data, misuse a credential that can change or spend, lose money, or cause physical, legal or safety harm, through a failure path that the maintainer can name (REAS-FOUND-004). The maintainer records which parts are consequential; [ADR 0020](/decisions/0020-reas-1-9-0-draft-and-what-it-changes-in-the-open-gaps.md) holds a proposal. |
+| Days away | Not built yet; of [ADR 0038](/decisions/0038-the-program-asks-why-a-suggested-product-is-left-out.md): the first and the last day on which the household is not at home, as the person gave them. No day of them counts for an expected lifetime. |
 | DKIM pass | The mail's `Authentication-Results` header says the sender's signature verified. Stored as `dkim_pass`. An order from a receipt without it is tagged `non-verified`. |
 | Dish | One line of a restaurant order: a count, a name, its options and the price of the line. Stored in `restaurant_order_lines` ([ADR 0024](/decisions/0024-the-dishes-of-a-seamless-receipt.md)). |
 | Essential | A product in at least a quarter of the latest 20 orders. The other products of the habit rule are extras. |
+| Expected lifetime | Not built yet; of [ADR 0038](/decisions/0038-the-program-asks-why-a-suggested-product-is-left-out.md): the days that one purchase of a product usually lasts in the household, an estimate from its purchases and from the leave-out reasons. It is not the usual gap, which reads the purchase dates only. |
 | Failure path | One sentence for a consequential component: the defect, what it travels through, and the party that it reaches. |
 | Fuzz target | A small program in `fuzz/fuzz_targets/` that calls one reader of outside bytes with bytes that a fuzzer makes, and that fails on a stop and on a property that does not hold. [ADR 0017](/decisions/0017-fuzz-targets-with-cargo-fuzz-and-a-budget-for-each-stage.md). |
 | Gap rule | `qm due --gap`: an item is overdue when more days than its usual gap have passed since its last purchase, and due soon when the next order would pass the gap. |
@@ -34,6 +36,7 @@ These are project-specific technical terms. They are not a reproduction of the A
 | Basket | The list of what to buy to cook a dish at home: the things of its recipe after the home swaps, each with the product of that kind that the household bought last, and the things of the pantry apart. It has no amounts ([ADR 0030](/decisions/0030-the-basket-of-a-dish.md)). |
 | Home swap | What the household uses at home in place of an ingredient of a recipe, said in plain words: `rice` to `brown rice`. It applies to each recipe and changes none. Stored in `home_swaps` ([ADR 0029](/decisions/0029-home-swaps-in-plain-words.md)). |
 | Kind (message) | Which of a platform's mails a message is: `placed`, `updated`, `receipt`, or `unknown`. Classified from the subject; `unknown` is stored, never skipped. |
+| Leave-out reason | Not built yet; of [ADR 0038](/decisions/0038-the-program-asks-why-a-suggested-product-is-left-out.md): what the person answers when they take the tick off an essential or an extra of the next order. One of nine, such as "We still have it". It is not the reason of an addition. |
 | Local fixture | Until 2026-11-27: a real receipt, redacted and written to `tests/fixtures/local/`, which git ignores. No command writes one now. |
 | Merge | To say that two or more aliases are one item to the user: each then points at one product. Done on the page of `qm merge page` and applied by `qm merge apply`. Two sizes are never merged ([ADR 0023](/decisions/0023-merge-receipt-names-on-a-page.md)). |
 | Message key | What a raw message is stored under and deduplicated on: the `Message-ID` header, or the SHA-256 of the raw bytes when the header is missing, is empty or carries a configured name, mail address, address line or phone number. A key has a kind, `message_id` or `sha256`, and a text; the store keeps them in two columns, and the text is unique whatever its kind. Written with its kind, a key is `message_id:<text>` or `sha256:<text>`. `domain::ids::MessageKey`. |
