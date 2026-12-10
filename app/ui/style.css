@@ -41,6 +41,17 @@ h1 { font-size:21px; margin:0 0 2px; } .sub { color:var(--soft); margin:0 0 18px
 .why > span { margin-right:2px; }
 .why button { font:inherit; line-height:inherit; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:99px; padding:3px 9px; margin:0; cursor:pointer; }
 .why button:hover, .why button:focus-visible { border-color:var(--accent); }
+/* The question below a row of the next order (ADR 0038): its reasons take two or three lines. */
+.due .why { flex-wrap:wrap; white-space:normal; }
+.said { grid-column:2 / -1; font-size:12.5px; color:var(--soft); }
+.awaybar { display:flex; flex-wrap:wrap; gap:8px; align-items:baseline; background:var(--tint); border:1px solid var(--line); border-radius:10px; padding:8px 14px; margin:0 0 14px; }
+.link { all:unset; cursor:pointer; color:var(--accent); font-weight:600; }
+.link:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
+dialog { border:1px solid var(--line); border-radius:12px; background:var(--card); color:var(--ink); padding:18px 20px; width:min(420px, calc(100vw - 32px)); font:inherit; }
+dialog::backdrop { background:rgba(0,0,0,.45); }
+dialog h3 { margin:0 0 4px; font-size:16px; }
+dialog p { margin:0 0 14px; color:var(--soft); }
+.check.wide { grid-column:1 / -1; margin:0; font-weight:400; }
 #home-find { font:inherit; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px 10px; width:min(320px, 100%); }
 .head { font-size:11.5px; text-transform:uppercase; letter-spacing:.05em; color:var(--faint); }
 .head .num { color:var(--faint); }

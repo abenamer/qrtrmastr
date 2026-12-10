@@ -6,6 +6,7 @@
 pub mod basket;
 pub mod eaten;
 pub mod import;
+pub mod leave_out;
 pub mod list;
 pub mod meals;
 pub mod merge;

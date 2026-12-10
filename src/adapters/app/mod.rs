@@ -29,6 +29,7 @@ use crate::adapters::sqlite::SqliteStore;
 use crate::application::basket::{FillBasket, WhatWeBuy};
 use crate::application::eaten::{EatenOptions, WhatWeEat};
 use crate::application::import::{ImportError, ImportMail};
+use crate::application::leave_out::{AskWhy, WhyState};
 use crate::application::list::ManageList;
 use crate::application::meals::ParseMeals;
 use crate::application::migrate::Migrate;
@@ -41,7 +42,8 @@ use crate::application::recipe_kept::{RecipeError, Recipes};
 use crate::application::recommend::{Due, HabitOptions, HabitReport, HabitRow, ReminderRow};
 use crate::domain::basket::is_the_thing;
 use crate::domain::eaten::{Eaten, OptionCount};
-use crate::domain::ids::AdditionId;
+use crate::domain::ids::{AdditionId, ProductId};
+use crate::domain::leave_out::{Answer, DaysAway, DaysAwayError};
 use crate::domain::list::{Addition, ItemText, ItemTextError};
 use crate::domain::meal::MealName;
 use crate::domain::recipe::RecipeBook;
@@ -49,7 +51,7 @@ use crate::domain::recipe_page::{
     DishName, Doubt, KeptRecipe, PageAddress, PageRecipe, doubts, item_of,
 };
 use crate::domain::recommend::{Thresholds, days_between};
-use crate::domain::states::{AddReason, Platform, SoldBy};
+use crate::domain::states::{AddReason, LeaveOutReason, Platform, SoldBy};
 
 /// Why the window cannot open its data or answer a screen. The text of each variant is
 /// what the window shows; it holds no value of a receipt.
@@ -85,6 +87,19 @@ pub enum AppError {
     /// since it was added.
     #[error("that addition is no longer on the list")]
     NoAddition,
+    /// The number that the screen gave back is no number of a product.
+    #[error("that is no product of the list")]
+    NoProduct,
+    /// The text that the screen gave back is none of the reasons for a product that is
+    /// left out.
+    #[error("that is no reason to leave a product out")]
+    NoLeaveOutReason,
+    /// A text is no day, as `2026-12-20` is one.
+    #[error("that is no day")]
+    NoDay,
+    /// The two days are not days away: the last one is before the first.
+    #[error("those are no days away: {0}")]
+    NoDaysAway(#[from] DaysAwayError),
     /// A recipe could not be read from a page, kept, or read back.
     #[error(transparent)]
     Recipe(#[from] RecipeError),
@@ -528,11 +543,43 @@ pub struct NextOrderView {
     pub stocked: Vec<StockedView>,
     /// The reasons that an addition can have, for the form.
     pub reasons: Vec<ReasonView>,
+    /// The reasons to leave a suggested product out, for the question "Why?" (ADR 0038).
+    pub leave_out_reasons: Vec<ReasonView>,
+    /// The days away that hold the day of the screen, or the next ones; `null` when the
+    /// person gave none that are not over.
+    pub away: Option<AwayView>,
+    /// The reason that the program gives a tick that is taken off, with no question: the
+    /// household is away today. The person can change it on the row. `null` when the
+    /// screen asks.
+    pub covering: Option<ReasonView>,
+}
+
+/// The days on which the household is away. The screen shows them; no log has them.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct AwayView {
+    /// The first day away, `2026-12-20`.
+    pub first: String,
+    /// The last day away; `null` until the person says that they are back.
+    pub last: Option<String>,
+    /// Whether the day of the screen is one of the days.
+    pub today: bool,
+}
+
+/// What the person answered for a product whose tick is off.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct LeftOutView {
+    /// The stored text of the reason; `null` when the person gave none.
+    pub value: Option<String>,
+    /// The answer as the screen says it: `We still have it`, or `no reason given`.
+    pub phrase: String,
 }
 
 /// One product of the essentials or the extras.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct OrderRowView {
+    /// The number of the product, which the page gives back when the person takes the
+    /// tick off or puts it back.
+    pub product: i64,
     /// The name of the product, without its size.
     pub name: String,
     /// The size as the receipt printed it; `null` when it printed none.
@@ -543,6 +590,8 @@ pub struct OrderRowView {
     pub last_bought: String,
     /// The usual quantity: `3`, or `2.63 lb` for a product that is sold by weight.
     pub quantity: String,
+    /// The answer of the person who took the tick off; `null` while the tick is on.
+    pub left_out: Option<LeftOutView>,
 }
 
 /// One product of "Remember this?".
@@ -591,9 +640,17 @@ pub struct ReasonView {
     pub phrase: String,
 }
 
+fn reason_view(reason: LeaveOutReason) -> ReasonView {
+    ReasonView {
+        value: reason.as_str().to_owned(),
+        phrase: reason.phrase().to_owned(),
+    }
+}
+
 impl OrderRowView {
-    fn of(row: &HabitRow) -> Self {
+    fn of(row: &HabitRow, why: &WhyState) -> Self {
         let ProductLabel {
+            id,
             display_name,
             size_text,
             sold_by,
@@ -602,6 +659,17 @@ impl OrderRowView {
         // Without zeros at its end: 1.56 and not 1.560.
         let amount = row.recommendation.typical_quantity.as_decimal().normalize();
         Self {
+            product: id.get(),
+            left_out: why.answer(*id).map(|answer| match answer {
+                Answer::NoReasonGiven => LeftOutView {
+                    value: None,
+                    phrase: "no reason given".to_owned(),
+                },
+                Answer::Reason(reason) => LeftOutView {
+                    value: Some(reason.as_str().to_owned()),
+                    phrase: reason.phrase().to_owned(),
+                },
+            }),
             name: display_name.clone(),
             size: size_text.clone(),
             in_recent: row.recommendation.in_recent,
@@ -637,8 +705,8 @@ impl AdditionView {
 }
 
 impl NextOrderView {
-    fn of(report: &HabitReport) -> Self {
-        let rows = |rows: &[HabitRow]| rows.iter().map(OrderRowView::of).collect();
+    fn of(report: &HabitReport, why: &WhyState) -> Self {
+        let rows = |rows: &[HabitRow]| rows.iter().map(|row| OrderRowView::of(row, why)).collect();
         Self {
             as_of: report.as_of.to_string(),
             orders: report.orders,
@@ -671,6 +739,17 @@ impl NextOrderView {
                     phrase: reason.phrase().to_owned(),
                 })
                 .collect(),
+            leave_out_reasons: LeaveOutReason::ALL
+                .iter()
+                .copied()
+                .map(reason_view)
+                .collect(),
+            away: why.away.map(|stored| AwayView {
+                first: stored.days.first().to_string(),
+                last: stored.days.last().map(|day| day.to_string()),
+                today: stored.days.holds(why.as_of),
+            }),
+            covering: why.covering().map(reason_view),
         }
     }
 }
@@ -1080,7 +1159,108 @@ impl App {
         let report = Due::new(self.store.clone(), Thresholds::default())
             .run_habit(options, as_of)
             .await?;
-        Ok(NextOrderView::of(&report))
+        let why = AskWhy::new(self.store.clone()).state(as_of).await?;
+        Ok(NextOrderView::of(&report, &why))
+    }
+
+    /// The person took the tick off a suggested product of the next order (ADR 0038). The
+    /// event is stored at once, and the screen is given again: the row has "no reason
+    /// given" until the person chooses a reason, or the reason that covers the order.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NoProduct`] when `product` is no number of a product.
+    /// - [`AppError::Store`] when the store fails, such as for a product that it does not
+    ///   hold.
+    pub async fn leave_out_of_next_order(
+        &self,
+        product: i64,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        let product = ProductId::new(product).map_err(|_| AppError::NoProduct)?;
+        AskWhy::new(self.store.clone())
+            .tick_off(product, today)
+            .await?;
+        self.next_order(today).await
+    }
+
+    /// The person chose a reason for a product that they left out. `reason` is the stored
+    /// text of a reason, which the screen got from the program.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NoProduct`] when `product` is no number of a product.
+    /// - [`AppError::NoLeaveOutReason`] when `reason` is no reason. Nothing is stored.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn say_why_left_out(
+        &self,
+        product: i64,
+        reason: &str,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        let product = ProductId::new(product).map_err(|_| AppError::NoProduct)?;
+        let reason: LeaveOutReason = reason.parse().map_err(|_| AppError::NoLeaveOutReason)?;
+        AskWhy::new(self.store.clone())
+            .say_why(product, reason, today)
+            .await?;
+        self.next_order(today).await
+    }
+
+    /// The person put the tick back on a product: its answers for the next order no longer
+    /// count, and each stays in the store.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NoProduct`] when `product` is no number of a product.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn put_back_on_next_order(
+        &self,
+        product: i64,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        let product = ProductId::new(product).map_err(|_| AppError::NoProduct)?;
+        AskWhy::new(self.store.clone())
+            .tick_back(product, today)
+            .await?;
+        self.next_order(today).await
+    }
+
+    /// The person gave the days on which the household is away: `first` and `last` as
+    /// `2026-12-20`, and no `last` for "until I say that I am back". Days away that are
+    /// not over yet are changed.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NoDay`] when a text is no day. Nothing is stored.
+    /// - [`AppError::NoDaysAway`] when the last day is before the first. Nothing is stored.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn set_days_away(
+        &self,
+        first: &str,
+        last: Option<&str>,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        let day = |text: &str| {
+            text.parse::<jiff::civil::Date>()
+                .map_err(|_| AppError::NoDay)
+        };
+        let days = DaysAway::new(day(first)?, last.map(day).transpose()?)?;
+        AskWhy::new(self.store.clone()).go_away(days, today).await?;
+        self.next_order(today).await
+    }
+
+    /// The person said that they are back: the days away end on the day before `today`.
+    /// With no days away that hold `today`, nothing changes.
+    ///
+    /// # Errors
+    ///
+    /// [`AppError::Store`] when the store fails.
+    pub async fn back_from_away(
+        &self,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        AskWhy::new(self.store.clone()).come_back(today).await?;
+        self.next_order(today).await
     }
 
     /// Adds an item to the next order by hand, with its reason (ADR 0011), and gives the
@@ -1552,17 +1732,18 @@ mod tests {
             ],
         };
         assert_eq!(
-            serde_json::to_value(NextOrderView::of(&report)).expect("json"),
+            serde_json::to_value(NextOrderView::of(&report, &WhyState::empty(report.as_of)))
+                .expect("json"),
             serde_json::json!({
                 "as_of": "2026-12-02",
                 "orders": 512,
                 "recent_orders": 20,
                 "essentials": [],
                 "extras": [
-                    { "name": "Whole Milk", "size": "1/2 gallon", "in_recent": 16,
-                      "last_bought": "2026-11-23", "quantity": "3" },
-                    { "name": "Pork Chop", "size": null, "in_recent": 7,
-                      "last_bought": "2026-11-23", "quantity": "2.63 lb" },
+                    { "product": 1, "name": "Whole Milk", "size": "1/2 gallon", "in_recent": 16,
+                      "last_bought": "2026-11-23", "quantity": "3", "left_out": null },
+                    { "product": 2, "name": "Pork Chop", "size": null, "in_recent": 7,
+                      "last_bought": "2026-11-23", "quantity": "2.63 lb", "left_out": null },
                 ],
                 "remember": [
                     { "name": "Chunky Salsa", "size": "15.5 oz", "orders": 22, "last_bought": "2023-10-14" },
@@ -1578,6 +1759,19 @@ mod tests {
                     { "value": "new-food", "phrase": "new food to try" },
                     { "value": "repeat-favorite", "phrase": "repeat favorite" },
                 ],
+                "leave_out_reasons": [
+                    { "value": "still-have-it", "phrase": "We still have it" },
+                    { "value": "bought-elsewhere", "phrase": "Bought it somewhere else" },
+                    { "value": "plenty-to-eat", "phrase": "We have plenty to eat right now" },
+                    { "value": "away", "phrase": "We're away" },
+                    { "value": "out-of-season", "phrase": "Out of season" },
+                    { "value": "stopped-buying", "phrase": "We stopped buying it" },
+                    { "value": "make-it-ourselves", "phrase": "We make it ourselves" },
+                    { "value": "wrong-product", "phrase": "It's the wrong product" },
+                    { "value": "not-this-time", "phrase": "Not this time" },
+                ],
+                "away": null,
+                "covering": null,
             })
         );
         // With essentials, their number of the latest orders is the one of the screen.
@@ -1585,7 +1779,11 @@ mod tests {
             essentials: vec![row(label(6, "Eggs", None, SoldBy::Each), 6, 12, "2", None)],
             ..report
         };
-        assert_eq!(NextOrderView::of(&with_essentials).recent_orders, 12);
+        assert_eq!(
+            NextOrderView::of(&with_essentials, &WhyState::empty(with_essentials.as_of))
+                .recent_orders,
+            12
+        );
     }
 
     #[tokio::test]

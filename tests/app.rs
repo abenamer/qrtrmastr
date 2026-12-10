@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use qrtrmastr::adapters::app::{App, AppError, GMAIL_RISK, GMAIL_WARNING};
+use qrtrmastr::adapters::app::{App, AppError, GMAIL_RISK, GMAIL_WARNING, NextOrderView};
 use qrtrmastr::adapters::mail::gmail::{Endpoints, GmailError};
 use qrtrmastr::adapters::sqlite::SqliteStore;
 
@@ -1160,18 +1160,18 @@ async fn the_next_order_is_empty_at_first_and_has_the_products_of_an_order_after
     assert_eq!(
         view["essentials"],
         serde_json::json!([
-            { "name": "Lactaid 100% Lactose-Free Whole Milk, Carton", "size": "1/2 gallon",
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "3" },
-            { "name": "Organic Large Brown Eggs", "size": "12 Count",
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1" },
-            { "name": "Beefsteak Tomatoes, Large", "size": null,
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1.06 lb" },
-            { "name": "Ark Foods Green Shishito Peppers", "size": "approx. 8oz",
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "2" },
-            { "name": "Lime Seltzer", "size": "6 pk, 12 fl oz",
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1" },
-            { "name": "Oven Roasted Turkey Breast, Sliced", "size": null,
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "0.52 lb" },
+            { "product": 1, "name": "Lactaid 100% Lactose-Free Whole Milk, Carton", "size": "1/2 gallon",
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "3", "left_out": null },
+            { "product": 2, "name": "Organic Large Brown Eggs", "size": "12 Count",
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1", "left_out": null },
+            { "product": 3, "name": "Beefsteak Tomatoes, Large", "size": null,
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1.06 lb", "left_out": null },
+            { "product": 4, "name": "Ark Foods Green Shishito Peppers", "size": "approx. 8oz",
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "2", "left_out": null },
+            { "product": 5, "name": "Lime Seltzer", "size": "6 pk, 12 fl oz",
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1", "left_out": null },
+            { "product": 6, "name": "Oven Roasted Turkey Breast, Sliced", "size": null,
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "0.52 lb", "left_out": null },
         ])
     );
 }
@@ -2025,4 +2025,362 @@ async fn the_screen_of_groceries_has_each_product_with_its_orders_its_day_and_it
             .iter()
             .all(|product| product.addition.is_none())
     );
+}
+
+// ---- The question "Why?" for a product that is left out of the next order (ADR 0038).
+
+/// An `App` with the order of the synthetic export, and the number of its first essential.
+async fn an_app_with_an_order(folder: &std::path::Path) -> (App, i64) {
+    let app = App::open(&folder.join("qm.sqlite")).await.expect("open");
+    let export = folder.join("All mail");
+    write_export(&export);
+    app.import_takeout(&export).await.expect("the import");
+    let view = app
+        .next_order(jiff::civil::date(2026, 3, 10))
+        .await
+        .expect("the screen");
+    let milk = view.essentials[0].product;
+    (app, milk)
+}
+
+#[tokio::test]
+async fn a_tick_that_is_taken_off_asks_why_and_the_reason_is_on_the_row_until_the_tick_is_back() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let day = jiff::civil::date(2026, 3, 10);
+
+    let off = app
+        .leave_out_of_next_order(milk, day)
+        .await
+        .expect("the tick off");
+    let row = serde_json::to_value(&off.essentials[0]).expect("json");
+    assert_eq!(
+        row["left_out"],
+        serde_json::json!({ "value": null, "phrase": "no reason given" })
+    );
+    // The other rows have their tick.
+    assert!(off.essentials[1..].iter().all(|row| row.left_out.is_none()));
+
+    let why = app
+        .say_why_left_out(milk, "still-have-it", day)
+        .await
+        .expect("the reason");
+    let row = serde_json::to_value(&why.essentials[0]).expect("json");
+    assert_eq!(
+        row["left_out"],
+        serde_json::json!({ "value": "still-have-it", "phrase": "We still have it" })
+    );
+
+    let back = app
+        .put_back_on_next_order(milk, day)
+        .await
+        .expect("the tick back");
+    assert!(back.essentials.iter().all(|row| row.left_out.is_none()));
+}
+
+/// The events of the question as the store holds them: the kind, the reason and whether the
+/// event was taken back, oldest first.
+async fn stored_events(folder: &std::path::Path) -> Vec<(String, Option<String>, bool)> {
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    let store = SqliteStore::open(&folder.join("qm.sqlite"))
+        .await
+        .expect("open");
+    sqlx::query_as(
+        "select kind, reason, taken_back_at is not null from leave_out_events order by id",
+    )
+    .fetch_all(store.pool())
+    .await
+    .expect("the events")
+}
+
+#[tokio::test]
+async fn each_event_of_the_question_is_stored_when_it_happens_and_none_is_deleted() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let day = jiff::civil::date(2026, 3, 10);
+    let before = app.next_order(day).await.expect("the screen");
+
+    app.leave_out_of_next_order(milk, day)
+        .await
+        .expect("the tick off");
+    app.say_why_left_out(milk, "still-have-it", day)
+        .await
+        .expect("a reason");
+    app.say_why_left_out(milk, "not-this-time", day)
+        .await
+        .expect("a second reason");
+
+    // The answer is in the file at once, with no copy of the ticked items (R25): another
+    // `App` on the same file reads it.
+    let other = App::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    let seen = other.next_order(day).await.expect("the screen");
+    assert_eq!(
+        seen.essentials[0]
+            .left_out
+            .as_ref()
+            .and_then(|l| l.value.as_deref()),
+        Some("not-this-time")
+    );
+    // "Not this time" changes no list (R17): the rows are the ones of before, with the answer.
+    let names = |view: &NextOrderView| -> Vec<String> {
+        view.essentials
+            .iter()
+            .chain(&view.extras)
+            .map(|row| row.name.clone())
+            .collect()
+    };
+    assert_eq!(names(&seen), names(&before));
+    assert_eq!(seen.remember, before.remember);
+
+    let back = app
+        .put_back_on_next_order(milk, day)
+        .await
+        .expect("the tick back");
+    // The view is the one of before the first event (R7), and each event is kept (R6).
+    assert_eq!(back, before);
+    let some = |text: &str| Some(text.to_owned());
+    assert_eq!(
+        stored_events(folder.path()).await,
+        [
+            ("tick-off".to_owned(), None, true),
+            ("reason".to_owned(), some("still-have-it"), true),
+            ("reason".to_owned(), some("not-this-time"), true),
+            ("tick-back".to_owned(), None, false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn each_product_has_its_own_reason_and_the_reason_of_a_row_can_be_changed() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let day = jiff::civil::date(2026, 3, 10);
+    let eggs = app.next_order(day).await.expect("the screen").essentials[1].product;
+    let reason_of = |view: &NextOrderView, at: usize| -> Option<Option<String>> {
+        view.essentials[at]
+            .left_out
+            .as_ref()
+            .map(|l| l.value.clone())
+    };
+
+    app.leave_out_of_next_order(milk, day)
+        .await
+        .expect("the tick off");
+    let said = app
+        .say_why_left_out(milk, "plenty-to-eat", day)
+        .await
+        .expect("the reason");
+    // A reason is of its product only: the program gives it to no other tick.
+    assert_eq!(said.covering, None);
+    let next = app
+        .leave_out_of_next_order(eggs, day)
+        .await
+        .expect("the tick off");
+    assert_eq!(reason_of(&next, 0), Some(Some("plenty-to-eat".to_owned())));
+    assert_eq!(reason_of(&next, 1), Some(None));
+
+    // The person changes the reason of a row: the new one is the answer, and the reason of
+    // the other row is as it was.
+    app.say_why_left_out(eggs, "still-have-it", day)
+        .await
+        .expect("a reason");
+    let changed = app
+        .say_why_left_out(milk, "bought-elsewhere", day)
+        .await
+        .expect("another reason");
+    assert_eq!(
+        reason_of(&changed, 0),
+        Some(Some("bought-elsewhere".to_owned()))
+    );
+    assert_eq!(
+        reason_of(&changed, 1),
+        Some(Some("still-have-it".to_owned()))
+    );
+}
+
+#[tokio::test]
+async fn the_days_away_are_asked_one_time_and_cover_each_tick_while_they_hold_the_day() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let day = |d| jiff::civil::date(2026, 3, d);
+    let away = |view: &NextOrderView| serde_json::to_value(&view.away).expect("json");
+
+    // A trip that starts later: the screen shows it, and it covers no tick yet.
+    let planned = app
+        .set_days_away("2026-03-15", Some("2026-03-20"), day(10))
+        .await
+        .expect("the days");
+    assert_eq!(
+        away(&planned),
+        serde_json::json!({ "first": "2026-03-15", "last": "2026-03-20", "today": false })
+    );
+    assert_eq!(planned.covering, None);
+
+    // The person changes the days: the same row, with no last day.
+    let open = app
+        .set_days_away("2026-03-08", None, day(10))
+        .await
+        .expect("the days");
+    assert_eq!(
+        away(&open),
+        serde_json::json!({ "first": "2026-03-08", "last": null, "today": true })
+    );
+    assert_eq!(
+        open.covering.as_ref().map(|r| r.value.as_str()),
+        Some("away")
+    );
+
+    // A tick that is taken off gets "We're away" with no question (R12).
+    let off = app
+        .leave_out_of_next_order(milk, day(10))
+        .await
+        .expect("the tick off");
+    assert_eq!(
+        off.essentials[0]
+            .left_out
+            .as_ref()
+            .map(|l| l.phrase.as_str()),
+        Some("We're away")
+    );
+    // The person can give that row another reason while the household is away.
+    let other = app
+        .say_why_left_out(milk, "stopped-buying", day(10))
+        .await
+        .expect("another reason");
+    assert_eq!(
+        other.essentials[0]
+            .left_out
+            .as_ref()
+            .map(|l| l.phrase.as_str()),
+        Some("We stopped buying it")
+    );
+
+    // "I'm back" on March 12: the days end on March 11, and the screen asks again.
+    let back = app.back_from_away(day(12)).await.expect("back");
+    assert_eq!(back.away, None);
+    assert_eq!(back.covering, None);
+    // With no days that hold the day, "I'm back" changes nothing.
+    assert_eq!(app.back_from_away(day(12)).await.expect("back"), back);
+    // "I'm back" on the first day of a trip: the household was away on no day.
+    let today = app
+        .set_days_away("2026-03-14", None, day(14))
+        .await
+        .expect("the days");
+    assert_eq!(
+        today.covering.as_ref().map(|r| r.value.as_str()),
+        Some("away")
+    );
+    let home = app.back_from_away(day(14)).await.expect("back");
+    assert_eq!((home.away, home.covering), (None, None));
+
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    let store = SqliteStore::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    let rows: Vec<(String, Option<String>)> =
+        sqlx::query_as("select first_day, last_day from days_away order by id")
+            .fetch_all(store.pool())
+            .await
+            .expect("the days");
+    assert_eq!(
+        rows,
+        [("2026-03-08".to_owned(), Some("2026-03-11".to_owned()))]
+    );
+}
+
+#[tokio::test]
+async fn what_is_no_product_no_reason_and_no_day_is_refused_and_nothing_is_stored() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let day = jiff::civil::date(2026, 3, 10);
+
+    for product in [0, -4] {
+        let error = app
+            .leave_out_of_next_order(product, day)
+            .await
+            .expect_err("no product");
+        assert!(matches!(error, AppError::NoProduct), "{error:?}");
+        let error = app
+            .put_back_on_next_order(product, day)
+            .await
+            .expect_err("no product");
+        assert!(matches!(error, AppError::NoProduct), "{error:?}");
+    }
+    // A number of no stored product is refused by the store.
+    let error = app
+        .leave_out_of_next_order(9_999, day)
+        .await
+        .expect_err("no row");
+    assert!(matches!(error, AppError::Store(_)), "{error:?}");
+
+    for reason in ["", "whim", "recipe", "STILL-HAVE-IT"] {
+        let error = app
+            .say_why_left_out(milk, reason, day)
+            .await
+            .expect_err("no reason");
+        assert!(
+            matches!(error, AppError::NoLeaveOutReason),
+            "{reason:?}: {error:?}"
+        );
+    }
+    for (first, last) in [
+        ("soon", None),
+        ("2026-03-10", Some("later")),
+        ("2026-02-30", None),
+    ] {
+        let error = app
+            .set_days_away(first, last, day)
+            .await
+            .expect_err("no day");
+        assert!(
+            matches!(error, AppError::NoDay),
+            "{first:?} {last:?}: {error:?}"
+        );
+    }
+    let error = app
+        .set_days_away("2026-03-10", Some("2026-03-09"), day)
+        .await
+        .expect_err("the last day is before the first");
+    assert!(matches!(error, AppError::NoDaysAway(_)), "{error:?}");
+
+    assert!(stored_events(folder.path()).await.is_empty());
+    let view = app.next_order(day).await.expect("the screen");
+    assert_eq!(view.away, None);
+    assert!(view.essentials.iter().all(|row| row.left_out.is_none()));
+}
+
+#[tokio::test]
+async fn only_a_row_of_the_essentials_and_the_extras_has_a_product_and_an_answer() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let day = jiff::civil::date(2026, 3, 10);
+    app.add_to_next_order("miso", "recipe", day)
+        .await
+        .expect("an addition");
+    let view = app
+        .leave_out_of_next_order(milk, day)
+        .await
+        .expect("the tick off");
+    let json = serde_json::to_value(&view).expect("json");
+
+    assert_eq!(
+        json["leave_out_reasons"].as_array().expect("reasons").len(),
+        9
+    );
+    for list in ["essentials", "extras"] {
+        for row in json[list].as_array().expect("rows") {
+            assert!(
+                row.get("product").is_some() && row.get("left_out").is_some(),
+                "{row}"
+            );
+        }
+    }
+    // A reminder and an addition are not asked (R2): their rows have no answer.
+    for list in ["remember", "additions", "stocked"] {
+        for row in json[list].as_array().expect("rows") {
+            assert!(row.get("left_out").is_none(), "{list}: {row}");
+        }
+    }
 }
