@@ -2,6 +2,7 @@
 
 ## 0.1.0 — unreleased
 
+- Process: a session has the skill `/grill-me`. It asks about an idea, one question at a time, and then writes the requirements as a proposed decision record in `docs/decisions/`. Nothing changes in `qm` or in the window.
 - Dependencies: `serde_json` moves to 1.0.157, which corrects three advisories of 2026-12-06 (RUSTSEC-2026-0649, 0650 and 0659), and `serde` 1.0.230 and `pin-project-lite` 0.2.19 replace versions that their authors withdrew. The commands, the window and the stored data are as they were.
 - The desktop window has the screen "What we eat at home": each product of your grocery orders, with on how many orders it is, the price that you last paid and the day of the latest order. The product that you buy most often is first, and a field finds a product by words of its name. Tick a product and say why, and it is in your next order; take the tick off to remove it. The list of the dishes that you order from restaurants is "What we eat out" now.
 - The screen "Recipes" is a list of your meals, each on one line. Open a meal to see the recipe that you kept for it: each ingredient line of its page, with a tick box. A tick adds that ingredient to your next order at once, and taking the tick off removes it. A line says when you usually order that thing anyway. Below are the things of the pantry and what the things cost at home beside what the meal costs ordered. A meal with a recipe says beside its name how many things are still to buy.

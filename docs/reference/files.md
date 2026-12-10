@@ -67,7 +67,7 @@ A new file at the top of the repository, and a file in a new directory at the to
 | `examples/` | Authored | The planted lint violations. |
 | `migrations-sqlite/` | Authored | The schema of the store in SQLite ([ADR 0032](/decisions/0032-the-store-is-one-sqlite-file.md)). A migration that is merged is not edited; a new migration adds to it. |
 | `scripts/` | Authored | The checks, the privacy canary, the page script, the two scripts for the unsafe count and its paths, and the backup with its restore drill. |
-| `.claude/` | Authored | The hooks, the rules for a session and the permission settings. |
+| `.claude/` | Authored | The hooks, the rules for a session, the permission settings, and the skill `grill-me` that a person starts in a session. |
 | `.github/` | Authored | The two workflows and the Dependabot settings. |
 | `.cargo/audit.toml` | Authored | The one advisory that the audit ignores, with its reason. |
 | `backups/.gitkeep` | Authored | It keeps the directory, whose other content git ignores. |
