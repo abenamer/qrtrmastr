@@ -4,7 +4,7 @@ title: Unsafe and native code in the dependencies
 description: The count of unsafe items for each package of the build, the dependencies that outside data reaches and that hold unsafe code, and what Miri cannot run in each.
 tags: [security, dependencies, native-code, unsafe]
 generated: { by: "process:claude-code", at: "2026-11-22T02:40:00Z" }
-updated: 2026-12-03
+updated: 2026-12-09
 sources:
   - id: baseline
     resource: ../../unsafe-baseline.tsv
@@ -57,7 +57,7 @@ How a package gets into the table:
 
 This is the dependency graph, not a trace of the data. It names a package when a reader can call it, also when no byte of a mail gets there. It is the larger of the two sets, on purpose.
 
-On 2026-11-30, after the PostgreSQL driver left the build and the SQLite driver came in ([ADR 0032](/decisions/0032-the-store-is-one-sqlite-file.md)): 190 packages are on a path of outside data in the graph. The counter names 159 of them; the other 31 belong to a feature that is off and are in no build. 104 hold unsafe code in a file of the build, with 31,648 unsafe items together. On 2026-12-02, after 13 packages moved to newer versions, the same 104 hold 31,823 unsafe items: `zip` 9.9.0 has 303, was 131 in 9.7.0, and `anyhow` 1.0.105 has 383, was 380. The two Unicode data packages above are not among the 107.
+On 2026-11-30, after the PostgreSQL driver left the build and the SQLite driver came in ([ADR 0032](/decisions/0032-the-store-is-one-sqlite-file.md)): 190 packages are on a path of outside data in the graph. The counter names 159 of them; the other 31 belong to a feature that is off and are in no build. 104 hold unsafe code in a file of the build, with 31,648 unsafe items together. On 2026-12-02, after 13 packages moved to newer versions, the same 104 hold 31,823 unsafe items: `zip` 9.9.0 has 303, was 131 in 9.7.0, and `anyhow` 1.0.105 has 383, was 380. On 2026-12-09, after `serde_json` moved to 1.0.157 for three advisories and four yanked versions were replaced, the same 104 hold 31,825 unsafe items: `pin-project-lite` 0.2.19 has 15, was 13 in 0.2.17. The two Unicode data packages above are not among the 107.
 
 The last column is what Miri cannot run (REAS-NATIVE-004). Miri runs Rust code. It does not run a call into a foreign function, an intrinsic of one processor, or assembly. The script looks for the text of each in the Rust files of the package, outside its tests, and counts the C and assembly files that the package carries. A mark says that the text is there. It does not say that the build uses it or that a mail reaches it. The text `extern "C"` is also in a Rust function that another language can call, and the script does not find `naked_asm!` or a name that a `use` with braces brings in. 32 packages have a mark.
 
@@ -123,15 +123,15 @@ The last column is what Miri cannot run (REAS-NATIVE-004). Miri runs Rust code. 
 | `parking_lot` | 0.12.5 | 322 | `scraper`, `sqlx` | processor intrinsic (1 files); assembly (1 files) |
 | `parking_lot_core` | 0.9.12 | 936 | `scraper`, `sqlx` | foreign function (2 files) |
 | `percent-encoding` | 2.3.2 | 8 | `sqlx`, `ureq`, `url` | — |
-| `pin-project-lite` | 0.2.17 | 13 | `sqlx`, `tokio`, `tracing`, `tracing-subscriber` | — |
+| `pin-project-lite` | 0.2.19 | 15 | `sqlx`, `tokio`, `tracing`, `tracing-subscriber` | — |
 | `potential_utf` | 0.1.6 | 20 | `sqlx`, `ureq`, `url` | — |
 | `regex-automata` | 0.4.19 | 657 | `regex`, `tracing-subscriber` | — |
 | `ring` | 0.17.14 | 448 | `ureq` | foreign function (12 files); processor intrinsic (1 files); C or assembly sources (107 files) |
 | `rustls-pki-types` | 1.16.0 | 2 | `ureq` | — |
 | `scopeguard` | 1.2.0 | 17 | `scraper`, `sqlx` | — |
 | `selectors` | 0.41.0 | 19 | `scraper` | — |
-| `serde_core` | 1.0.229 | 5 | `jiff`, `rust_decimal`, `scraper`, `serde`, `serde_json`, `sqlx`, `tracing-subscriber`, `ureq`, `url` | — |
-| `serde_json` | 1.0.154 | 75 | `rust_decimal`, `serde_json`, `sqlx`, `ureq` | — |
+| `serde_core` | 1.0.230 | 5 | `jiff`, `rust_decimal`, `scraper`, `serde`, `serde_json`, `sqlx`, `tracing-subscriber`, `ureq`, `url` | — |
+| `serde_json` | 1.0.157 | 75 | `rust_decimal`, `serde_json`, `sqlx`, `ureq` | — |
 | `servo_arc` | 0.5.0 | 238 | `scraper` | foreign function (1 files) |
 | `sha2` | 0.11.1 | 27 | `sha2`, `sqlx` | processor intrinsic (12 files); assembly (4 files) |
 | `sharded-slab` | 0.1.7 | 165 | `tracing-subscriber` | — |
