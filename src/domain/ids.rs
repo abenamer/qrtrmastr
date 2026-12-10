@@ -278,6 +278,11 @@ row_id!(
     DaysAwayId,
     "days away"
 );
+row_id!(
+    /// An `order_lists.id`.
+    OrderListId,
+    "order list"
+);
 
 #[cfg(test)]
 mod tests {
