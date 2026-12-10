@@ -3102,3 +3102,182 @@ async fn the_next_days_away_are_the_ones_that_hold_the_day_or_start_first_after_
     // After both, each trip is over.
     assert_eq!(next(28).await, None);
 }
+
+// ---------------------------------------------------------------------------------------------
+// The order list and the use of the window (ADR 0039).
+// ---------------------------------------------------------------------------------------------
+
+use qrtrmastr::application::ports::{OrderLists, Usage};
+use qrtrmastr::domain::order_list::{NewOrderList, OrderLine};
+use qrtrmastr::domain::states::{ListOrigin, OrderListState, SyncKind};
+
+fn a_list(day: i8, lines: Vec<OrderLine>) -> NewOrderList {
+    NewOrderList::new(jiff::civil::date(2026, 12, day), lines).expect("a list with a line")
+}
+
+#[tokio::test]
+async fn an_order_list_is_stored_with_its_lines_and_waits_for_its_receipt() {
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let milk = a_product(&pool, "Milk, Carton").await;
+    let lines = vec![
+        OrderLine::new(
+            "Milk, Carton (1/2 gallon)",
+            "3",
+            Some(milk),
+            ListOrigin::Essentials,
+        )
+        .expect("a line"),
+        OrderLine::new("miso", "1", None, ListOrigin::Additions).expect("a line"),
+    ];
+
+    let id = store
+        .add_order_list(&a_list(10, lines.clone()))
+        .await
+        .expect("stored");
+
+    let stored = store.order_list(id).await.expect("read").expect("the list");
+    assert_eq!(stored.id, id);
+    assert_eq!(stored.saved_on, jiff::civil::date(2026, 12, 10));
+    assert_eq!(stored.state, OrderListState::Waiting);
+    assert_eq!(stored.lines, lines);
+    assert_eq!(
+        store.waiting_order_lists().await.expect("the lists"),
+        [stored]
+    );
+}
+
+#[tokio::test]
+async fn an_order_list_leaves_the_state_waiting_one_time_and_no_list_is_deleted() {
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let line = || vec![OrderLine::new("miso", "1", None, ListOrigin::Additions).expect("a line")];
+    // Stored in another order than their days: the list of the earlier day is first.
+    let later = store
+        .add_order_list(&a_list(12, line()))
+        .await
+        .expect("stored");
+    let sooner = store
+        .add_order_list(&a_list(10, line()))
+        .await
+        .expect("stored");
+    let waiting = |store: SqliteStore| async move {
+        let lists = store.waiting_order_lists().await.expect("the lists");
+        lists.iter().map(|list| list.id).collect::<Vec<_>>()
+    };
+    assert_eq!(waiting(store.clone()).await, [sooner, later]);
+
+    let received = OrderListState::Waiting
+        .receive()
+        .expect("a list that waits");
+    assert!(
+        store
+            .move_order_list(sooner, received)
+            .await
+            .expect("moved")
+    );
+    // The list does not wait now: a second change is refused and changes nothing.
+    let not_ordered = OrderListState::Waiting
+        .not_ordered()
+        .expect("a list that waits");
+    assert!(
+        !store
+            .move_order_list(sooner, not_ordered)
+            .await
+            .expect("refused")
+    );
+    let state = store
+        .order_list(sooner)
+        .await
+        .expect("read")
+        .expect("the list")
+        .state;
+    assert_eq!(state, OrderListState::Received);
+    assert_eq!(waiting(store.clone()).await, [later]);
+
+    // No list has the next number.
+    let missing = qrtrmastr::domain::ids::OrderListId::new(later.get() + 50).expect("an id");
+    assert!(
+        !store
+            .move_order_list(missing, received)
+            .await
+            .expect("no row")
+    );
+    assert_eq!(store.order_list(missing).await.expect("read"), None);
+    assert_eq!(count(&pool, "select count(*) from order_lists").await, 2);
+    assert_eq!(
+        count(&pool, "select count(*) from order_list_lines").await,
+        2
+    );
+}
+
+#[tokio::test]
+async fn a_list_with_a_line_that_cannot_be_stored_leaves_nothing_of_the_list() {
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let nothing = ProductId::new(77).expect("a positive id");
+    let lines = vec![
+        OrderLine::new("miso", "1", None, ListOrigin::Additions).expect("a line"),
+        OrderLine::new("Milk", "1", Some(nothing), ListOrigin::Essentials).expect("a line"),
+    ];
+
+    let refused = store.add_order_list(&a_list(10, lines)).await;
+
+    assert!(
+        matches!(refused, Err(StoreError::Database { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(count(&pool, "select count(*) from order_lists").await, 0);
+    assert_eq!(
+        count(&pool, "select count(*) from order_list_lines").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn the_store_knows_the_opening_before_this_one_and_the_end_of_the_last_sync() {
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let at = |text: &str| text.parse::<jiff::Timestamp>().expect("a time");
+    let now = at("2026-12-10T09:00:00Z");
+    assert_eq!(store.last_opening_before(now).await.expect("read"), None);
+    assert_eq!(store.last_sync().await.expect("read"), None);
+
+    // Stored in another order than their times.
+    store
+        .record_opening(at("2026-12-05T08:30:00Z"))
+        .await
+        .expect("stored");
+    store
+        .record_opening(at("2026-12-01T20:00:00Z"))
+        .await
+        .expect("stored");
+    store.record_opening(now).await.expect("stored");
+    // The opening of now is not the one before now.
+    assert_eq!(
+        store.last_opening_before(now).await.expect("read"),
+        Some(at("2026-12-05T08:30:00Z"))
+    );
+
+    store
+        .record_sync(SyncKind::Gmail, at("2026-12-05T08:31:00Z"))
+        .await
+        .expect("stored");
+    store
+        .record_sync(SyncKind::Takeout, at("2026-11-20T10:00:00Z"))
+        .await
+        .expect("stored");
+    assert_eq!(
+        store.last_sync().await.expect("read"),
+        Some(at("2026-12-05T08:31:00Z"))
+    );
+    assert_eq!(
+        count(&pool, "select count(*) from window_openings").await,
+        3
+    );
+    assert_eq!(count(&pool, "select count(*) from syncs").await, 2);
+}

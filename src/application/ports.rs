@@ -16,17 +16,19 @@ use crate::domain::eaten::DishLine;
 use crate::domain::identity::Normalized;
 pub use crate::domain::ids::AliasId;
 use crate::domain::ids::{
-    AdditionId, DaysAwayId, LeaveOutEventId, MessageKey, ProductId, RawMessageId,
+    AdditionId, DaysAwayId, LeaveOutEventId, MessageKey, OrderListId, ProductId, RawMessageId,
 };
 use crate::domain::leave_out::{DaysAway, Happened, LeaveOutEvent, StoredDaysAway};
 use crate::domain::list::{Addition, ItemText};
 use crate::domain::meal::{MealName, MealReceipt};
 use crate::domain::merge::{AliasFacts, Move};
+use crate::domain::order_list::{NewOrderList, StoredOrderList};
 use crate::domain::receipt::Receipt;
 use crate::domain::recipe_page::{DishName, ItemName, KeptRecipe, PageAddress, PageRecipe};
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
-    AddReason, MessageKind, ParseOutcome, ParseState, Platform, SenderCheck, SoldBy,
+    AddReason, MessageKind, OrderListState, ParseOutcome, ParseState, Platform, SenderCheck,
+    SoldBy, SyncKind,
 };
 use crate::domain::swap::Swap;
 
@@ -973,4 +975,83 @@ pub trait KeptRecipes {
         line_no: usize,
         item: Option<&ItemName>,
     ) -> Result<bool, StoreError>;
+}
+
+/// The order lists of a person (ADR 0039). No list and no line is deleted.
+#[expect(
+    async_fn_in_trait,
+    reason = "a native async fn in a port (REAS-ARCH-006); each use case runs on the task of the composition root, so no caller needs the future to be Send"
+)]
+pub trait OrderLists {
+    /// Stores a list in the state `waiting`, with its lines and the time of the call, and
+    /// returns its number.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or a statement fails, such as for a
+    ///   line with a product that the store does not hold. Nothing of the list is stored.
+    /// - [`StoreError::InvalidRow`] when the identity of the new row is not positive.
+    async fn add_order_list(&self, list: &NewOrderList) -> Result<OrderListId, StoreError>;
+    /// The list `id` with its lines; `None` when no list has this id.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or a statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored value is not one that the domain accepts.
+    async fn order_list(&self, id: OrderListId) -> Result<Option<StoredOrderList>, StoreError>;
+    /// The lists that wait for a receipt, the oldest first, each with its lines.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or a statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored value is not one that the domain accepts.
+    async fn waiting_order_lists(&self) -> Result<Vec<StoredOrderList>, StoreError>;
+    /// Puts the list `id` in the state `to` when it waits. `false` when the list does not
+    /// wait or is not there: nothing changes then. A list leaves the state `waiting` one
+    /// time; the caller takes `to` from a transition of [`OrderListState`].
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    async fn move_order_list(
+        &self,
+        id: OrderListId,
+        to: OrderListState,
+    ) -> Result<bool, StoreError>;
+}
+
+/// When the window was opened and when the receipts were last read (ADR 0039). The times
+/// are in the store and in no log.
+#[expect(
+    async_fn_in_trait,
+    reason = "a native async fn in a port (REAS-ARCH-006); each use case runs on the task of the composition root, so no caller needs the future to be Send"
+)]
+pub trait Usage {
+    /// Stores that the window was opened at `at`. The caller supplies the time.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    async fn record_opening(&self, at: Timestamp) -> Result<(), StoreError>;
+    /// Stores that a sync of `kind` ended at `at`. The caller supplies the time.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    async fn record_sync(&self, kind: SyncKind, at: Timestamp) -> Result<(), StoreError>;
+    /// The latest opening that is before `at`; `None` when the window was not opened
+    /// before.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored time is no time.
+    async fn last_opening_before(&self, at: Timestamp) -> Result<Option<Timestamp>, StoreError>;
+    /// The time at which the latest sync ended; `None` when no sync ended yet.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored time is no time.
+    async fn last_sync(&self) -> Result<Option<Timestamp>, StoreError>;
 }

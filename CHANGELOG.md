@@ -2,6 +2,7 @@
 
 ## 0.1.0 — unreleased
 
+- Development: the program can store an order list, when the window was opened and when your receipts were last read ([ADR 0039](docs/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md), step 2 of 5). The database gets seven tables at the next start of a command. No command and no screen uses them yet.
 - The screen "Next order" asks why ([ADR 0038](docs/decisions/0038-the-program-asks-why-a-suggested-product-is-left-out.md), step 3 of 5). Take the tick off an essential, and a line "Why?" opens below it with nine reasons. You can pass it by: nothing waits for an answer. Each item has its own reason, and "change" beside a reason lets you choose another one. "We're away" asks one time for the days; while you are away, a tick that you take off gets that reason, and you can change it. Put the tick back to take an answer back. The answers are stored for later use; the lists do not change yet.
 - Development: the program can store why a suggested product is left out of the next order, and the days on which you are away ([ADR 0038](docs/decisions/0038-the-program-asks-why-a-suggested-product-is-left-out.md), step 2 of 5). The database gets two tables at the next start of a command. No command and no screen uses them yet.
 - Process: a session has the skill `/grill-me`. It asks about an idea, one question at a time, and then writes the requirements as a proposed decision record in `docs/decisions/`. Nothing changes in `qm` or in the window.

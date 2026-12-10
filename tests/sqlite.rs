@@ -3,8 +3,8 @@
 use qrtrmastr::adapters::sqlite::SqliteStore;
 use qrtrmastr::application::migrate::Migrate;
 use qrtrmastr::domain::states::{
-    AddReason, KeyKind, LeaveOutEventKind, LeaveOutReason, MessageKind, ParseState, Platform,
-    SoldBy,
+    AddReason, BoughtBy, KeyKind, LeaveOutEventKind, LeaveOutReason, ListOrigin, MessageKind,
+    NotBoughtAnswer, OrderListState, ParseState, Platform, SoldBy, SyncKind,
 };
 
 async fn migrated() -> SqliteStore {
@@ -19,14 +19,19 @@ async fn migrating_twice_applies_everything_once() {
     let first = Migrate::new(store.clone()).run().await.expect("first run");
     assert_eq!(
         first.applied,
-        ["1 schema", "2 kept recipes", "3 leave out events"],
+        [
+            "1 schema",
+            "2 kept recipes",
+            "3 leave out events",
+            "4 order lists"
+        ],
         "{:?}",
         first.applied
     );
     assert_eq!(first.already_applied, 0);
     let second = Migrate::new(store).run().await.expect("second run");
     assert!(second.applied.is_empty());
-    assert_eq!(second.already_applied, 3);
+    assert_eq!(second.already_applied, 4);
 }
 
 #[tokio::test]
@@ -54,14 +59,21 @@ async fn the_schema_has_the_tables_and_the_view_of_the_postgresql_store() {
             "leave_out_events",
             "list_additions",
             "order_line_anomalies",
+            "order_list_answers",
+            "order_list_lines",
+            "order_lists",
             "parse_attempts",
             "product_aliases",
             "product_preferences",
             "products",
             "raw_messages",
+            "receipt_pairings",
             "restaurant_order_lines",
             "restaurant_orders",
             "shop_choices",
+            "syncs",
+            "unlisted_purchases",
+            "window_openings",
         ]
     );
     let views: Vec<(String,)> =
@@ -232,7 +244,7 @@ async fn a_file_is_made_and_keeps_its_rows_when_it_is_opened_again() {
     }
     let again = SqliteStore::open(&path).await.expect("open again");
     let report = Migrate::new(again.clone()).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 3));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 4));
     let (swaps,): (i64,) = sqlx::query_as("select count(*) from home_swaps")
         .fetch_one(again.pool())
         .await
@@ -368,7 +380,7 @@ async fn a_copy_of_the_file_is_a_backup_that_opens_with_each_row() {
     assert_eq!(store.swaps().await.expect("swaps"), [rice, oil]);
     // The backup has its schema: a migration run on it applies nothing.
     let report = Migrate::new(restored).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 3));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 4));
 }
 
 #[tokio::test]
@@ -428,4 +440,87 @@ async fn the_lists_of_the_question_why_are_the_values_of_the_domain() {
     .execute(store.pool())
     .await;
     assert!(backwards.is_err());
+}
+
+#[tokio::test]
+async fn the_lists_of_an_order_list_are_the_values_of_the_domain() {
+    let store = migrated().await;
+    let pool = store.pool();
+    sqlx::query(
+        "insert into products (id, display_name, sold_by, created_at) values (1, 'Milk', 'each', 't')",
+    )
+    .execute(pool)
+    .await
+    .expect("a product");
+    for (id, state) in (1_i64..).zip(OrderListState::ALL) {
+        sqlx::query("insert into order_lists (id, saved_on, saved_at, state) values (?, '2026-12-10', 't', ?)")
+            .bind(id)
+            .bind(state.as_str())
+            .execute(pool)
+            .await
+            .expect("a state of the domain");
+    }
+    let line = "insert into order_list_lines (list_id, line_no, line_text, quantity_text, product_id, origin, bought_by) \
+                values (1, ?1, 'Milk', '1', 1, ?2, ?3)";
+    let mut line_no = 0_i64;
+    for origin in ListOrigin::ALL {
+        line_no += 1;
+        sqlx::query(line)
+            .bind(line_no)
+            .bind(origin.as_str())
+            .bind(None::<&str>)
+            .execute(pool)
+            .await
+            .expect("an origin of the domain");
+    }
+    for bought in BoughtBy::ALL {
+        line_no += 1;
+        sqlx::query(line)
+            .bind(line_no)
+            .bind("essentials")
+            .bind(bought.as_str())
+            .execute(pool)
+            .await
+            .expect("a way to be bought of the domain");
+    }
+    for answer in NotBoughtAnswer::ALL {
+        sqlx::query("insert into order_list_answers (list_id, line_no, answer, answered_at) values (1, 1, ?, 't')")
+            .bind(answer.as_str())
+            .execute(pool)
+            .await
+            .expect("an answer of the domain");
+    }
+    for kind in SyncKind::ALL {
+        sqlx::query("insert into syncs (kind, ended_at) values (?, 't')")
+            .bind(kind.as_str())
+            .execute(pool)
+            .await
+            .expect("a kind of sync of the domain");
+    }
+    // A text of no list is refused, and so are a line without its list, an answer without
+    // its line, and a text that its column does not hold.
+    let refused = [
+        "insert into order_lists (saved_on, saved_at, state) values ('2026-12-10', 't', 'lost')",
+        "insert into order_list_lines (list_id, line_no, line_text, quantity_text, origin) values (1, 90, 'Milk', '1', 'pantry')",
+        "insert into order_list_lines (list_id, line_no, line_text, quantity_text, origin, bought_by) values (1, 91, 'Milk', '1', 'extras', 'gift')",
+        "insert into order_list_lines (list_id, line_no, line_text, quantity_text, origin) values (99, 1, 'Milk', '1', 'extras')",
+        "insert into order_list_lines (list_id, line_no, line_text, quantity_text, origin) values (1, 92, '', '1', 'extras')",
+        "insert into order_list_answers (list_id, line_no, answer, answered_at) values (1, 1, 'changed my mind', 't')",
+        "insert into order_list_answers (list_id, line_no, answer, answered_at) values (1, 77, 'forgot', 't')",
+        "insert into syncs (kind, ended_at) values ('imap', 't')",
+        "insert into receipt_pairings (order_number, list_id, paired_at) values ('12345678901', 1, 't')",
+    ];
+    for statement in refused {
+        let result = sqlx::query(statement).execute(pool).await;
+        assert!(result.is_err(), "{statement}");
+    }
+    let long = "x".repeat(401);
+    let too_long = sqlx::query(
+        "insert into order_list_lines (list_id, line_no, line_text, quantity_text, origin) \
+         values (1, 93, ?, '1', 'extras')",
+    )
+    .bind(long)
+    .execute(pool)
+    .await;
+    assert!(too_long.is_err());
 }

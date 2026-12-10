@@ -271,6 +271,113 @@ text_enum!(
     }
 );
 
+text_enum!(
+    /// The lifecycle of an order list (ADR 0039). `Waiting` is the only start state, and each
+    /// other state is an end: a list is compared with one receipt at most.
+    OrderListState {
+        /// The person said "I'm ready to order", and no receipt was compared with the list yet.
+        Waiting => "waiting",
+        /// A receipt was compared with the list.
+        Received => "received",
+        /// The person said that the order was not placed. No receipt gets the list.
+        NotOrdered => "not-ordered",
+        /// The person changed the list before the order was placed; a later list has its place.
+        Replaced => "replaced",
+    }
+);
+
+/// An order list that does not wait was asked to leave the state `Waiting` (REAS-STATE-001).
+/// Holds the state that the list is in.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("only an order list that waits can change; this one is {0}")]
+pub struct NotWaiting(pub OrderListState);
+
+impl OrderListState {
+    fn leave_waiting(self, to: OrderListState) -> Result<OrderListState, NotWaiting> {
+        match self {
+            OrderListState::Waiting => Ok(to),
+            OrderListState::Received | OrderListState::NotOrdered | OrderListState::Replaced => {
+                Err(NotWaiting(self))
+            }
+        }
+    }
+
+    /// A receipt was compared with the list.
+    ///
+    /// # Errors
+    ///
+    /// [`NotWaiting`] when the list does not wait.
+    pub fn receive(self) -> Result<OrderListState, NotWaiting> {
+        self.leave_waiting(OrderListState::Received)
+    }
+
+    /// The person said that the order was not placed.
+    ///
+    /// # Errors
+    ///
+    /// [`NotWaiting`] when the list does not wait.
+    pub fn not_ordered(self) -> Result<OrderListState, NotWaiting> {
+        self.leave_waiting(OrderListState::NotOrdered)
+    }
+
+    /// The person stored a later list in the place of this one.
+    ///
+    /// # Errors
+    ///
+    /// [`NotWaiting`] when the list does not wait.
+    pub fn replace(self) -> Result<OrderListState, NotWaiting> {
+        self.leave_waiting(OrderListState::Replaced)
+    }
+}
+
+text_enum!(
+    /// The list of the screen "Next order" that a line of an order list was ticked in.
+    ListOrigin {
+        /// A product in at least a quarter of the latest orders.
+        Essentials => "essentials",
+        /// One of the next most habitual products.
+        Extras => "extras",
+        /// A product of "Remember this?".
+        Remember => "remember",
+        /// An item that the person added by hand.
+        Additions => "additions",
+    }
+);
+
+text_enum!(
+    /// How a receipt has a line of an order list (ADR 0039). A line that the receipt does not
+    /// have has none of these.
+    BoughtBy {
+        /// The receipt has a purchase of the product of the line.
+        Product => "product",
+        /// The receipt has a product with the same name and another size.
+        AnotherSize => "another-size",
+        /// The line has no product, and its words name a line of the receipt.
+        Words => "words",
+    }
+);
+
+text_enum!(
+    /// What the person answers for a line that the receipt does not have. The program takes
+    /// it that the person wanted the item.
+    NotBoughtAnswer {
+        /// The person forgot the item when they placed the order.
+        Forgot => "forgot",
+        /// The shop did not have the item.
+        ShopDidNotHaveIt => "shop-did-not-have-it",
+    }
+);
+
+text_enum!(
+    /// How the program read new receipts: a sync ended.
+    SyncKind {
+        /// An import of a Takeout export.
+        Takeout => "takeout",
+        /// A fetch from Gmail.
+        Gmail => "gmail",
+    }
+);
+
 /// A transition the current state does not permit (REAS-STATE-001).
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TransitionError {

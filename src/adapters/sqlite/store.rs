@@ -7,6 +7,7 @@
 use std::collections::HashSet;
 use std::str::FromStr;
 
+use jiff::Timestamp;
 use jiff::civil::Date;
 use sqlx::{Sqlite, Transaction};
 
@@ -18,24 +19,25 @@ use super::{SqliteStore, database_error};
 use crate::application::ports::{
     AliasOverview, AliasRequest, AttemptRecord, Catalog, GroceryStore, HomeSwaps, InsertOutcome,
     KeptRecipes, KnownShops, LeaveOuts, MealFinish, MealStore, MealWritten, NewAddition,
-    NewLeaveOutEvent, NewRawMessage, ParseFinish, PendingMessage, ProductLabel, RawMessageStore,
-    ShopChanged, ShopChoice, ShopChoices, ShoppingList, StoreError,
+    NewLeaveOutEvent, NewRawMessage, OrderLists, ParseFinish, PendingMessage, ProductLabel,
+    RawMessageStore, ShopChanged, ShopChoice, ShopChoices, ShoppingList, StoreError, Usage,
 };
 use crate::domain::eaten::DishLine;
 use crate::domain::ids::{
-    AdditionId, AliasId, DaysAwayId, LeaveOutEventId, MessageKey, OrderNumber, ProductId,
-    RawMessageId,
+    AdditionId, AliasId, DaysAwayId, LeaveOutEventId, MessageKey, OrderListId, OrderNumber,
+    ProductId, RawMessageId,
 };
 use crate::domain::leave_out::{DaysAway, Happened, LeaveOutEvent, Standing, StoredDaysAway};
 use crate::domain::list::{Addition, ItemText};
 use crate::domain::meal::MealName;
 use crate::domain::merge::{AliasFacts, Move};
 use crate::domain::money::Money;
+use crate::domain::order_list::{NewOrderList, OrderLine, StoredOrderList};
 use crate::domain::recipe_page::{DishName, ITEM_RULE_VERSION, ItemName, KeptRecipe, PageAddress};
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
-    AddReason, KeyKind, LeaveOutEventKind, LeaveOutReason, MessageKind, ParseState, Platform,
-    SoldBy,
+    AddReason, KeyKind, LeaveOutEventKind, LeaveOutReason, ListOrigin, MessageKind, OrderListState,
+    ParseState, Platform, SoldBy, SyncKind,
 };
 use crate::domain::swap::Swap;
 
@@ -567,6 +569,170 @@ fn stored_days_away(
         id: DaysAwayId::new(id).map_err(|e| invalid_row("days_away", id, &e))?,
         days: DaysAway::new(first, last).map_err(|e| invalid_row("days_away", id, &e))?,
     })
+}
+
+impl SqliteStore {
+    /// The lines of the list `id`, in their order.
+    async fn order_lines(&self, id: i64) -> Result<Vec<OrderLine>, StoreError> {
+        let rows: Vec<(String, String, Option<i64>, String)> = sqlx::query_as(
+            "select line_text, quantity_text, product_id, origin from order_list_lines \
+              where list_id = ?1 order by line_no",
+        )
+        .bind(id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("read the lines of an order list", e))?;
+        rows.into_iter()
+            .map(|(text, quantity, product, origin)| {
+                let invalid = |e: &dyn std::fmt::Display| invalid_row("order_list_lines", id, e);
+                let product = product
+                    .map(ProductId::new)
+                    .transpose()
+                    .map_err(|e| invalid(&e))?;
+                let origin = origin.parse::<ListOrigin>().map_err(|e| invalid(&e))?;
+                OrderLine::new(&text, &quantity, product, origin).map_err(|e| invalid(&e))
+            })
+            .collect()
+    }
+
+    /// The stored list of one row of `order_lists`, with its lines.
+    async fn stored_order_list(
+        &self,
+        (id, saved_on, state): (i64, String, String),
+    ) -> Result<StoredOrderList, StoreError> {
+        let invalid = |e: &dyn std::fmt::Display| invalid_row("order_lists", id, e);
+        Ok(StoredOrderList {
+            id: OrderListId::new(id).map_err(|e| invalid(&e))?,
+            saved_on: date("order_lists", id, &saved_on)?,
+            state: state.parse::<OrderListState>().map_err(|e| invalid(&e))?,
+            lines: self.order_lines(id).await?,
+        })
+    }
+}
+
+impl OrderLists for SqliteStore {
+    async fn add_order_list(&self, list: &NewOrderList) -> Result<OrderListId, StoreError> {
+        let mut tx = self.begin().await?;
+        let (id,): (i64,) = sqlx::query_as(
+            "insert into order_lists (saved_on, saved_at, state) values (?1, ?2, ?3) returning id",
+        )
+        .bind(date_text(list.saved_on()))
+        .bind(now_text())
+        .bind(OrderListState::Waiting.as_str())
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| database_error("store an order list", e))?;
+        for (line_no, line) in (1_i64..).zip(list.lines()) {
+            sqlx::query(
+                "insert into order_list_lines \
+                 (list_id, line_no, line_text, quantity_text, product_id, origin) \
+                 values (?1, ?2, ?3, ?4, ?5, ?6)",
+            )
+            .bind(id)
+            .bind(line_no)
+            .bind(line.text())
+            .bind(line.quantity())
+            .bind(line.product().map(ProductId::get))
+            .bind(line.origin().as_str())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database_error("store a line of an order list", e))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| database_error("commit an order list", e))?;
+        OrderListId::new(id).map_err(|e| invalid_row("order_lists", id, &e))
+    }
+
+    async fn order_list(&self, id: OrderListId) -> Result<Option<StoredOrderList>, StoreError> {
+        let row: Option<(i64, String, String)> =
+            sqlx::query_as("select id, saved_on, state from order_lists where id = ?1")
+                .bind(id.get())
+                .fetch_optional(&self.pool)
+                .await
+                .map_err(|e| database_error("read an order list", e))?;
+        match row {
+            Some(row) => Ok(Some(self.stored_order_list(row).await?)),
+            None => Ok(None),
+        }
+    }
+
+    async fn waiting_order_lists(&self) -> Result<Vec<StoredOrderList>, StoreError> {
+        let rows: Vec<(i64, String, String)> = sqlx::query_as(
+            "select id, saved_on, state from order_lists where state = ?1 order by saved_on, id",
+        )
+        .bind(OrderListState::Waiting.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list the order lists that wait", e))?;
+        let mut lists = Vec::with_capacity(rows.len());
+        for row in rows {
+            lists.push(self.stored_order_list(row).await?);
+        }
+        Ok(lists)
+    }
+
+    async fn move_order_list(
+        &self,
+        id: OrderListId,
+        to: OrderListState,
+    ) -> Result<bool, StoreError> {
+        // Only a list that waits changes: each other state is an end.
+        let done = sqlx::query("update order_lists set state = ?1 where id = ?2 and state = ?3")
+            .bind(to.as_str())
+            .bind(id.get())
+            .bind(OrderListState::Waiting.as_str())
+            .execute(&self.pool)
+            .await
+            .map_err(|e| database_error("change the state of an order list", e))?;
+        Ok(done.rows_affected() == 1)
+    }
+}
+
+impl Usage for SqliteStore {
+    async fn record_opening(&self, at: Timestamp) -> Result<(), StoreError> {
+        sqlx::query("insert into window_openings (opened_at) values (?1)")
+            .bind(time_text(at))
+            .execute(&self.pool)
+            .await
+            .map_err(|e| database_error("store an opening of the window", e))?;
+        Ok(())
+    }
+
+    async fn record_sync(&self, kind: SyncKind, at: Timestamp) -> Result<(), StoreError> {
+        sqlx::query("insert into syncs (kind, ended_at) values (?1, ?2)")
+            .bind(kind.as_str())
+            .bind(time_text(at))
+            .execute(&self.pool)
+            .await
+            .map_err(|e| database_error("store the end of a sync", e))?;
+        Ok(())
+    }
+
+    async fn last_opening_before(&self, at: Timestamp) -> Result<Option<Timestamp>, StoreError> {
+        // The texts of two times are in the order of the times: `time_text` writes each
+        // with the same number of places.
+        let row: Option<(i64, String)> = sqlx::query_as(
+            "select id, opened_at from window_openings where opened_at < ?1 \
+              order by opened_at desc, id desc limit 1",
+        )
+        .bind(time_text(at))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| database_error("read the last opening of the window", e))?;
+        row.map(|(id, text)| time("window_openings", id, &text))
+            .transpose()
+    }
+
+    async fn last_sync(&self) -> Result<Option<Timestamp>, StoreError> {
+        let row: Option<(i64, String)> = sqlx::query_as(
+            "select id, ended_at from syncs order by ended_at desc, id desc limit 1",
+        )
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| database_error("read the end of the last sync", e))?;
+        row.map(|(id, text)| time("syncs", id, &text)).transpose()
+    }
 }
 
 impl HomeSwaps for SqliteStore {
