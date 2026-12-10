@@ -2,7 +2,10 @@
 //! database in memory or in a file of a temporary folder.
 use qrtrmastr::adapters::sqlite::SqliteStore;
 use qrtrmastr::application::migrate::Migrate;
-use qrtrmastr::domain::states::{AddReason, KeyKind, MessageKind, ParseState, Platform, SoldBy};
+use qrtrmastr::domain::states::{
+    AddReason, KeyKind, LeaveOutEventKind, LeaveOutReason, MessageKind, ParseState, Platform,
+    SoldBy,
+};
 
 async fn migrated() -> SqliteStore {
     let store = SqliteStore::in_memory().await.expect("open");
@@ -16,14 +19,14 @@ async fn migrating_twice_applies_everything_once() {
     let first = Migrate::new(store.clone()).run().await.expect("first run");
     assert_eq!(
         first.applied,
-        ["1 schema", "2 kept recipes"],
+        ["1 schema", "2 kept recipes", "3 leave out events"],
         "{:?}",
         first.applied
     );
     assert_eq!(first.already_applied, 0);
     let second = Migrate::new(store).run().await.expect("second run");
     assert!(second.applied.is_empty());
-    assert_eq!(second.already_applied, 2);
+    assert_eq!(second.already_applied, 3);
 }
 
 #[tokio::test]
@@ -42,11 +45,13 @@ async fn the_schema_has_the_tables_and_the_view_of_the_postgresql_store() {
         names,
         [
             "_sqlx_migrations",
+            "days_away",
             "grocery_order_lines",
             "grocery_orders",
             "home_swaps",
             "kept_recipe_lines",
             "kept_recipes",
+            "leave_out_events",
             "list_additions",
             "order_line_anomalies",
             "parse_attempts",
@@ -227,7 +232,7 @@ async fn a_file_is_made_and_keeps_its_rows_when_it_is_opened_again() {
     }
     let again = SqliteStore::open(&path).await.expect("open again");
     let report = Migrate::new(again.clone()).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 2));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 3));
     let (swaps,): (i64,) = sqlx::query_as("select count(*) from home_swaps")
         .fetch_one(again.pool())
         .await
@@ -363,5 +368,64 @@ async fn a_copy_of_the_file_is_a_backup_that_opens_with_each_row() {
     assert_eq!(store.swaps().await.expect("swaps"), [rice, oil]);
     // The backup has its schema: a migration run on it applies nothing.
     let report = Migrate::new(restored).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 2));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 3));
+}
+
+#[tokio::test]
+async fn the_lists_of_the_question_why_are_the_values_of_the_domain() {
+    let store = migrated().await;
+    sqlx::query(
+        "insert into products (id, display_name, sold_by, created_at) values (1, 'Milk', 'each', 't')",
+    )
+    .execute(store.pool())
+    .await
+    .expect("a product");
+    let insert = "insert into leave_out_events (product_id, kind, reason, happened_on, happened_at) \
+                  values (1, ?1, ?2, '2026-12-10', 't')";
+    for reason in LeaveOutReason::ALL {
+        sqlx::query(insert)
+            .bind(LeaveOutEventKind::Reason.as_str())
+            .bind(reason.as_str())
+            .execute(store.pool())
+            .await
+            .expect("a reason of the domain");
+    }
+    for kind in [LeaveOutEventKind::TickOff, LeaveOutEventKind::TickBack] {
+        sqlx::query(insert)
+            .bind(kind.as_str())
+            .bind(None::<&str>)
+            .execute(store.pool())
+            .await
+            .expect("a kind of the domain");
+    }
+    assert_eq!(LeaveOutEventKind::ALL.len(), 3);
+    // A text of no list, a reason with a kind that has none, and a kind `reason` with none.
+    for (kind, reason) in [
+        ("reason", Some("whim")),
+        ("shrug", None),
+        ("tick-off", Some("away")),
+        ("reason", None),
+    ] {
+        let refused = sqlx::query(insert)
+            .bind(kind)
+            .bind(reason)
+            .execute(store.pool())
+            .await;
+        assert!(refused.is_err(), "{kind} with {reason:?}");
+    }
+    // An event needs its product.
+    let no_product = sqlx::query(
+        "insert into leave_out_events (product_id, kind, happened_on, happened_at) \
+         values (2, 'tick-off', '2026-12-10', 't')",
+    )
+    .execute(store.pool())
+    .await;
+    assert!(no_product.is_err());
+    // The last day away is not before the first.
+    let backwards = sqlx::query(
+        "insert into days_away (first_day, last_day, recorded_at) values ('2026-12-20', '2026-12-19', 't')",
+    )
+    .execute(store.pool())
+    .await;
+    assert!(backwards.is_err());
 }

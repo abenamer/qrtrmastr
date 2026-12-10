@@ -214,6 +214,63 @@ impl AddReason {
     }
 }
 
+text_enum!(
+    /// Why a person takes the tick off a product that the program suggested for the next
+    /// order (ADR 0038). Each reason says a different thing about the habit of the product.
+    LeaveOutReason {
+        /// Some is left at home: the last purchase lasted at least until this day.
+        StillHaveIt => "still-have-it",
+        /// The household ran out and bought the product in a shop whose receipts the program
+        /// does not read: the last purchase lasted at most until this day.
+        BoughtElsewhere => "bought-elsewhere",
+        /// The household has food for some days, such as a cooked dish. About the household,
+        /// not about the product.
+        PlentyToEat => "plenty-to-eat",
+        /// The household is not at home. About the household, not about the product.
+        Away => "away",
+        /// The time of the year ended the purchases of the product; they come back.
+        OutOfSeason => "out-of-season",
+        /// The habit ended. Also the answer when another product took its place.
+        StoppedBuying => "stopped-buying",
+        /// The habit of the shop product ended: the household makes the food from ingredients.
+        MakeItOurselves => "make-it-ourselves",
+        /// The program has the product wrong: its name, its size or a merge.
+        WrongProduct => "wrong-product",
+        /// Each case that no other reason names. It says nothing about the habit.
+        NotThisTime => "not-this-time",
+    }
+);
+
+impl LeaveOutReason {
+    /// The reason as the screen offers it.
+    pub fn phrase(self) -> &'static str {
+        match self {
+            LeaveOutReason::StillHaveIt => "We still have it",
+            LeaveOutReason::BoughtElsewhere => "Bought it somewhere else",
+            LeaveOutReason::PlentyToEat => "We have plenty to eat right now",
+            LeaveOutReason::Away => "We're away",
+            LeaveOutReason::OutOfSeason => "Out of season",
+            LeaveOutReason::StoppedBuying => "We stopped buying it",
+            LeaveOutReason::MakeItOurselves => "We make it ourselves",
+            LeaveOutReason::WrongProduct => "It's the wrong product",
+            LeaveOutReason::NotThisTime => "Not this time",
+        }
+    }
+}
+
+text_enum!(
+    /// One event of the question "Why?" (ADR 0038). Each event is stored, and none is deleted.
+    LeaveOutEventKind {
+        /// The person took the tick off the product.
+        TickOff => "tick-off",
+        /// The person chose a reason.
+        Reason => "reason",
+        /// The person put the tick back: the earlier events of the product for this order
+        /// do not count.
+        TickBack => "tick-back",
+    }
+);
+
 /// A transition the current state does not permit (REAS-STATE-001).
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum TransitionError {

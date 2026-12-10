@@ -15,7 +15,10 @@ use thiserror::Error;
 use crate::domain::eaten::DishLine;
 use crate::domain::identity::Normalized;
 pub use crate::domain::ids::AliasId;
-use crate::domain::ids::{AdditionId, MessageKey, ProductId, RawMessageId};
+use crate::domain::ids::{
+    AdditionId, DaysAwayId, LeaveOutEventId, MessageKey, ProductId, RawMessageId,
+};
+use crate::domain::leave_out::{DaysAway, Happened, LeaveOutEvent, StoredDaysAway};
 use crate::domain::list::{Addition, ItemText};
 use crate::domain::meal::{MealName, MealReceipt};
 use crate::domain::merge::{AliasFacts, Move};
@@ -508,6 +511,72 @@ pub trait ShoppingList {
     ///
     /// - [`StoreError::Database`] when the connection or the statement fails.
     async fn drop_addition(&self, id: AdditionId) -> Result<bool, StoreError>;
+}
+
+/// One event of the question "Why?" to store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewLeaveOutEvent {
+    /// The product whose tick the event is about.
+    pub product: ProductId,
+    /// What the person did.
+    pub happened: Happened,
+    /// The day of the event; the caller supplies it. The event belongs to the next order
+    /// until an order is delivered after this day.
+    pub on: Date,
+}
+
+/// Why a person left a suggested product out of the next order, and the days on which the
+/// household is not at home (ADR 0038). Each event is kept; none is deleted.
+#[expect(
+    async_fn_in_trait,
+    reason = "a native async fn in a port (REAS-ARCH-006); each use case runs on the task of the composition root, so no caller needs the future to be Send"
+)]
+pub trait LeaveOuts {
+    /// Stores one event with the time of the call, and returns its number. An event
+    /// [`Happened::TickBack`] also marks each earlier event of the product for the next
+    /// order as taken back, in the same transaction.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or a statement fails, such as for a
+    ///   product that the store does not hold.
+    /// - [`StoreError::InvalidRow`] when the identity of the new row is not positive.
+    async fn record_leave_out(
+        &self,
+        event: &NewLeaveOutEvent,
+    ) -> Result<LeaveOutEventId, StoreError>;
+    /// The events no order has been delivered after: on or after the latest delivery date,
+    /// oldest first, also the ones that were taken back.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored identity, kind, reason or day is not a
+    ///   value that the domain accepts.
+    async fn open_leave_outs(&self) -> Result<Vec<LeaveOutEvent>, StoreError>;
+    /// Stores the days away and returns the number of the row.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when the identity of the new row is not positive.
+    async fn record_days_away(&self, days: &DaysAway) -> Result<DaysAwayId, StoreError>;
+    /// Puts other days in the row `id`: the person changed them, or said that they are back.
+    /// `false` when no row has this id.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    async fn change_days_away(&self, id: DaysAwayId, days: &DaysAway) -> Result<bool, StoreError>;
+    /// The days away that hold `day`: the row that was stored last. `None` when the household
+    /// is at home on that day.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored identity or day is not a value that the
+    ///   domain accepts.
+    async fn days_away_on(&self, day: Date) -> Result<Option<StoredDaysAway>, StoreError>;
 }
 
 /// The products and the aliases that point at them.

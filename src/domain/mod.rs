@@ -8,6 +8,7 @@ pub mod basket;
 pub mod eaten;
 pub mod identity;
 pub mod ids;
+pub mod leave_out;
 pub mod list;
 pub mod meal;
 pub mod merge;

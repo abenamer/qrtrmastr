@@ -268,6 +268,16 @@ row_id!(
     AliasId,
     "alias"
 );
+row_id!(
+    /// A `leave_out_events.id`.
+    LeaveOutEventId,
+    "leave-out event"
+);
+row_id!(
+    /// A `days_away.id`.
+    DaysAwayId,
+    "days away"
+);
 
 #[cfg(test)]
 mod tests {

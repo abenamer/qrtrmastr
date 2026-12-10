@@ -17,19 +17,26 @@ use super::values::{
 use super::{SqliteStore, database_error};
 use crate::application::ports::{
     AliasOverview, AliasRequest, AttemptRecord, Catalog, GroceryStore, HomeSwaps, InsertOutcome,
-    KeptRecipes, KnownShops, MealFinish, MealStore, MealWritten, NewAddition, NewRawMessage,
-    ParseFinish, PendingMessage, ProductLabel, RawMessageStore, ShopChanged, ShopChoice,
-    ShopChoices, ShoppingList, StoreError,
+    KeptRecipes, KnownShops, LeaveOuts, MealFinish, MealStore, MealWritten, NewAddition,
+    NewLeaveOutEvent, NewRawMessage, ParseFinish, PendingMessage, ProductLabel, RawMessageStore,
+    ShopChanged, ShopChoice, ShopChoices, ShoppingList, StoreError,
 };
 use crate::domain::eaten::DishLine;
-use crate::domain::ids::{AdditionId, AliasId, MessageKey, OrderNumber, ProductId, RawMessageId};
+use crate::domain::ids::{
+    AdditionId, AliasId, DaysAwayId, LeaveOutEventId, MessageKey, OrderNumber, ProductId,
+    RawMessageId,
+};
+use crate::domain::leave_out::{DaysAway, Happened, LeaveOutEvent, Standing, StoredDaysAway};
 use crate::domain::list::{Addition, ItemText};
 use crate::domain::meal::MealName;
 use crate::domain::merge::{AliasFacts, Move};
 use crate::domain::money::Money;
 use crate::domain::recipe_page::{DishName, ITEM_RULE_VERSION, ItemName, KeptRecipe, PageAddress};
 use crate::domain::recommend::Purchase;
-use crate::domain::states::{AddReason, KeyKind, MessageKind, ParseState, Platform, SoldBy};
+use crate::domain::states::{
+    AddReason, KeyKind, LeaveOutEventKind, LeaveOutReason, MessageKind, ParseState, Platform,
+    SoldBy,
+};
 use crate::domain::swap::Swap;
 
 /// A message that waits: id, key, kind of key, kind, DKIM, time, parse state, version.
@@ -414,6 +421,123 @@ impl ShoppingList for SqliteStore {
             .await
             .map_err(|e| database_error("drop an addition", e))?;
         Ok(done.rows_affected() == 1)
+    }
+}
+
+impl LeaveOuts for SqliteStore {
+    async fn record_leave_out(
+        &self,
+        event: &NewLeaveOutEvent,
+    ) -> Result<LeaveOutEventId, StoreError> {
+        let now = now_text();
+        let mut tx = self.begin().await?;
+        if event.happened == Happened::TickBack {
+            // The events of the next order: the ones of `open_leave_outs`.
+            sqlx::query(
+                "update leave_out_events set taken_back_at = ?1 \
+                  where product_id = ?2 and taken_back_at is null \
+                    and happened_on >= coalesce((select max(delivery_date) from grocery_orders), happened_on)",
+            )
+            .bind(&now)
+            .bind(event.product.get())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database_error("take back the events of a product", e))?;
+        }
+        let (id,): (i64,) = sqlx::query_as(
+            "insert into leave_out_events (product_id, kind, reason, happened_on, happened_at) \
+             values (?1, ?2, ?3, ?4, ?5) returning id",
+        )
+        .bind(event.product.get())
+        .bind(event.happened.kind().as_str())
+        .bind(event.happened.reason().map(LeaveOutReason::as_str))
+        .bind(date_text(event.on))
+        .bind(&now)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| database_error("store an event of the question", e))?;
+        tx.commit()
+            .await
+            .map_err(|e| database_error("commit an event of the question", e))?;
+        LeaveOutEventId::new(id).map_err(|e| invalid_row("leave_out_events", id, &e))
+    }
+
+    async fn open_leave_outs(&self) -> Result<Vec<LeaveOutEvent>, StoreError> {
+        let rows: Vec<(i64, i64, String, Option<String>, String, bool)> = sqlx::query_as(
+            "select id, product_id, kind, reason, happened_on, taken_back_at is not null \
+               from leave_out_events \
+              where happened_on >= coalesce((select max(delivery_date) from grocery_orders), happened_on) \
+              order by id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list the events of the question", e))?;
+        rows.into_iter()
+            .map(|(id, product, kind, reason, on, taken_back)| {
+                let invalid = |e: &dyn std::fmt::Display| invalid_row("leave_out_events", id, e);
+                let kind = kind.parse::<LeaveOutEventKind>().map_err(|e| invalid(&e))?;
+                let reason = reason
+                    .map(|text| text.parse::<LeaveOutReason>())
+                    .transpose()
+                    .map_err(|e| invalid(&e))?;
+                Ok(LeaveOutEvent {
+                    id: LeaveOutEventId::new(id).map_err(|e| invalid(&e))?,
+                    product: ProductId::new(product).map_err(|e| invalid(&e))?,
+                    happened: Happened::from_parts(kind, reason).map_err(|e| invalid(&e))?,
+                    on: date("leave_out_events", id, &on)?,
+                    standing: if taken_back {
+                        Standing::TakenBack
+                    } else {
+                        Standing::Stands
+                    },
+                })
+            })
+            .collect()
+    }
+
+    async fn record_days_away(&self, days: &DaysAway) -> Result<DaysAwayId, StoreError> {
+        let (id,): (i64,) = sqlx::query_as(
+            "insert into days_away (first_day, last_day, recorded_at) values (?1, ?2, ?3) returning id",
+        )
+        .bind(date_text(days.first()))
+        .bind(days.last().map(date_text))
+        .bind(now_text())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| database_error("store the days away", e))?;
+        DaysAwayId::new(id).map_err(|e| invalid_row("days_away", id, &e))
+    }
+
+    async fn change_days_away(&self, id: DaysAwayId, days: &DaysAway) -> Result<bool, StoreError> {
+        let done = sqlx::query("update days_away set first_day = ?1, last_day = ?2 where id = ?3")
+            .bind(date_text(days.first()))
+            .bind(days.last().map(date_text))
+            .bind(id.get())
+            .execute(&self.pool)
+            .await
+            .map_err(|e| database_error("change the days away", e))?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn days_away_on(&self, day: Date) -> Result<Option<StoredDaysAway>, StoreError> {
+        let row: Option<(i64, String, Option<String>)> = sqlx::query_as(
+            "select id, first_day, last_day from days_away \
+              where first_day <= ?1 and (last_day is null or last_day >= ?1) \
+              order by id desc limit 1",
+        )
+        .bind(date_text(day))
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| database_error("read the days away", e))?;
+        row.map(|(id, first, last)| {
+            let first = date("days_away", id, &first)?;
+            let last = last.map(|text| date("days_away", id, &text)).transpose()?;
+            Ok(StoredDaysAway {
+                id: DaysAwayId::new(id).map_err(|e| invalid_row("days_away", id, &e))?,
+                days: DaysAway::new(first, last).map_err(|e| invalid_row("days_away", id, &e))?,
+            })
+        })
+        .transpose()
     }
 }
 
