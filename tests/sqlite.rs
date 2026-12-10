@@ -4,7 +4,7 @@ use qrtrmastr::adapters::sqlite::SqliteStore;
 use qrtrmastr::application::migrate::Migrate;
 use qrtrmastr::domain::states::{
     AddReason, BoughtBy, KeyKind, LeaveOutEventKind, LeaveOutReason, ListOrigin, MessageKind,
-    NotBoughtAnswer, OrderListState, ParseState, Platform, SoldBy, SyncKind,
+    NotBoughtAnswer, OrderListState, ParseState, Platform, SetAside, SoldBy, SyncKind,
 };
 
 async fn migrated() -> SqliteStore {
@@ -23,7 +23,8 @@ async fn migrating_twice_applies_everything_once() {
             "1 schema",
             "2 kept recipes",
             "3 leave out events",
-            "4 order lists"
+            "4 order lists",
+            "5 order list set aside"
         ],
         "{:?}",
         first.applied
@@ -31,7 +32,7 @@ async fn migrating_twice_applies_everything_once() {
     assert_eq!(first.already_applied, 0);
     let second = Migrate::new(store).run().await.expect("second run");
     assert!(second.applied.is_empty());
-    assert_eq!(second.already_applied, 4);
+    assert_eq!(second.already_applied, 5);
 }
 
 #[tokio::test]
@@ -244,7 +245,7 @@ async fn a_file_is_made_and_keeps_its_rows_when_it_is_opened_again() {
     }
     let again = SqliteStore::open(&path).await.expect("open again");
     let report = Migrate::new(again.clone()).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 4));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 5));
     let (swaps,): (i64,) = sqlx::query_as("select count(*) from home_swaps")
         .fetch_one(again.pool())
         .await
@@ -380,7 +381,7 @@ async fn a_copy_of_the_file_is_a_backup_that_opens_with_each_row() {
     assert_eq!(store.swaps().await.expect("swaps"), [rice, oil]);
     // The backup has its schema: a migration run on it applies nothing.
     let report = Migrate::new(restored).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 4));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 5));
 }
 
 #[tokio::test]
@@ -483,6 +484,17 @@ async fn the_lists_of_an_order_list_are_the_values_of_the_domain() {
             .await
             .expect("a way to be bought of the domain");
     }
+    for why in SetAside::ALL {
+        sqlx::query("update order_lists set set_aside = ? where id = 1")
+            .bind(why.as_str())
+            .execute(pool)
+            .await
+            .expect("a way to set a list aside of the domain");
+    }
+    let lost = sqlx::query("update order_lists set set_aside = 'lost' where id = 1")
+        .execute(pool)
+        .await;
+    assert!(lost.is_err());
     for answer in NotBoughtAnswer::ALL {
         sqlx::query("insert into order_list_answers (list_id, line_no, answer, answered_at) values (1, 1, ?, 't')")
             .bind(answer.as_str())

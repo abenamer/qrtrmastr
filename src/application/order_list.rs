@@ -1,0 +1,69 @@
+//! "I'm ready to order" (ADR 0039): the person stores the ticked rows as an order list, which
+//! then holds the screen "Next order" until its receipt is read, or until the person sets it
+//! aside.
+
+use super::ports::{OrderLists, StoreError};
+use crate::domain::ids::OrderListId;
+use crate::domain::order_list::{NewOrderList, StoredOrderList};
+use crate::domain::states::SetAside;
+
+/// Stores an order list and sets one aside.
+#[derive(Debug, Clone)]
+pub struct ReadyToOrder<S> {
+    store: S,
+}
+
+impl<S: OrderLists> ReadyToOrder<S> {
+    /// Builds the use case over the store that holds the order lists.
+    pub fn new(store: S) -> Self {
+        Self { store }
+    }
+
+    /// The order list that holds the screen: the latest one that waits and that the person
+    /// did not set aside. `None` when the person can change the ticks.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store fails or holds a row that the domain refuses.
+    pub async fn holding(&self) -> Result<Option<StoredOrderList>, StoreError> {
+        let waiting = self.store.waiting_order_lists().await?;
+        Ok(waiting
+            .into_iter()
+            .filter(StoredOrderList::holds_the_screen)
+            .max_by_key(|list| list.id))
+    }
+
+    /// Stores `list`. A list that the person set aside with "Change what I ordered" is
+    /// marked as replaced: the new list has its place. `None` when a list holds the screen
+    /// already: nothing is stored then.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store fails or holds a row that the domain refuses.
+    pub async fn save(&self, list: &NewOrderList) -> Result<Option<OrderListId>, StoreError> {
+        let waiting = self.store.waiting_order_lists().await?;
+        if waiting.iter().any(StoredOrderList::holds_the_screen) {
+            return Ok(None);
+        }
+        for old in &waiting {
+            if old.set_aside == Some(SetAside::Changing)
+                && let Ok(replaced) = old.state.replace()
+            {
+                self.store.move_order_list(old.id, replaced).await?;
+            }
+        }
+        self.store.add_order_list(list).await.map(Some)
+    }
+
+    /// Sets the list that holds the screen aside. `false` when no list holds the screen.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store fails or holds a row that the domain refuses.
+    pub async fn set_aside(&self, why: SetAside) -> Result<bool, StoreError> {
+        match self.holding().await? {
+            Some(list) => self.store.set_order_list_aside(list.id, why).await,
+            None => Ok(false),
+        }
+    }
+}

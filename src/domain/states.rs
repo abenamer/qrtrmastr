@@ -331,6 +331,17 @@ impl OrderListState {
 }
 
 text_enum!(
+    /// Why an order list that waits no longer holds the screen "Next order" (ADR 0039).
+    SetAside {
+        /// The person used "Change what I ordered": the order is not placed yet, and the
+        /// next list that is stored takes the place of this one.
+        Changing => "changing",
+        /// The person used "Start another order": this list keeps waiting for its receipt.
+        Another => "another",
+    }
+);
+
+text_enum!(
     /// The list of the screen "Next order" that a line of an order list was ticked in.
     ListOrigin {
         /// A product in at least a quarter of the latest orders.

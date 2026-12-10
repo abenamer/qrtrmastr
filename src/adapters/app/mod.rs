@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use secrecy::{ExposeSecret, SecretString};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::adapters::config::ImportConfig;
@@ -33,6 +33,7 @@ use crate::application::leave_out::{AskWhy, WhyState};
 use crate::application::list::ManageList;
 use crate::application::meals::ParseMeals;
 use crate::application::migrate::Migrate;
+use crate::application::order_list::ReadyToOrder;
 use crate::application::parse::ParsePending;
 use crate::application::ports::Usage;
 use crate::application::ports::{
@@ -47,12 +48,15 @@ use crate::domain::ids::{AdditionId, ProductId};
 use crate::domain::leave_out::{Answer, DaysAway, DaysAwayError};
 use crate::domain::list::{Addition, ItemText, ItemTextError};
 use crate::domain::meal::MealName;
+use crate::domain::order_list::{NewOrderList, OrderLine, OrderLineError, StoredOrderList};
 use crate::domain::recipe::RecipeBook;
 use crate::domain::recipe_page::{
     DishName, Doubt, KeptRecipe, PageAddress, PageRecipe, doubts, item_of,
 };
 use crate::domain::recommend::{Thresholds, days_between};
-use crate::domain::states::{AddReason, LeaveOutReason, Platform, SoldBy, SyncKind};
+use crate::domain::states::{
+    AddReason, LeaveOutReason, ListOrigin, Platform, SetAside, SoldBy, SyncKind,
+};
 use crate::domain::usage::SyncLine;
 
 /// Why the window cannot open its data or answer a screen. The text of each variant is
@@ -99,6 +103,23 @@ pub enum AppError {
     /// A text is no day, as `2026-12-20` is one.
     #[error("that is no day")]
     NoDay,
+    /// An order list holds the screen "Next order": the person said "I'm ready to order".
+    #[error(
+        "the next order is marked as ordered; use \"Change what I ordered\" or \"Start another order\" first"
+    )]
+    Ordered,
+    /// No order list holds the screen, so there is none to change or to set aside.
+    #[error("no order is marked as ordered")]
+    NothingOrdered,
+    /// The person ticked no row.
+    #[error("no item is ticked")]
+    NothingTicked,
+    /// A row that the page named is not on the screen "Next order" of this day.
+    #[error("a ticked row is no longer on the screen; open the screen again")]
+    NoRow,
+    /// A row of the screen is no line of an order list.
+    #[error("a row cannot be stored: {0}")]
+    NoLine(#[from] OrderLineError),
     /// The two days are not days away: the last one is before the first.
     #[error("those are no days away: {0}")]
     NoDaysAway(#[from] DaysAwayError),
@@ -548,6 +569,9 @@ pub struct NextOrderView {
     pub stocked: Vec<StockedView>,
     /// The reasons that an addition can have, for the form.
     pub reasons: Vec<ReasonView>,
+    /// The order list that holds the screen (ADR 0039); `null` when the person can change
+    /// the ticks. While it is there, the screen shows "Ordered" and changes no tick.
+    pub order_list: Option<OrderListView>,
     /// What the screen says when the receipts were not read today (ADR 0039); `null` when
     /// a sync ended today.
     pub sync: Option<SyncLineView>,
@@ -560,6 +584,38 @@ pub struct NextOrderView {
     /// household is away today. The person can change it on the row. `null` when the
     /// screen asks.
     pub covering: Option<ReasonView>,
+}
+
+/// The order list that holds the screen "Next order".
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct OrderListView {
+    /// The day on which the person said "I'm ready to order", `2026-12-10`.
+    pub saved_on: String,
+    /// The lines for a copy, one for each row that was ticked: `3 x Whole Milk (1/2 gallon)`.
+    pub lines: Vec<String>,
+}
+
+impl OrderListView {
+    fn of(list: &StoredOrderList) -> Self {
+        Self {
+            saved_on: list.saved_on.to_string(),
+            lines: list
+                .lines
+                .iter()
+                .map(|line| format!("{} x {}", line.quantity(), line.text()))
+                .collect(),
+        }
+    }
+}
+
+/// One row that the person ticked, as the page names it for "I'm ready to order". The
+/// program takes the text of the line from its own lists, and none from the page.
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct TickedRow {
+    /// The list of the screen: `essentials`, `extras`, `remember` or `additions`.
+    pub list: String,
+    /// The number of the product of the row; for an addition, the number of the addition.
+    pub key: i64,
 }
 
 /// How long ago the window was opened and the receipts were read. The screen shows the
@@ -618,6 +674,8 @@ pub struct OrderRowView {
 /// One product of "Remember this?".
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct RememberRowView {
+    /// The number of the product, which the page gives back for "I'm ready to order".
+    pub product: i64,
     /// The name of the product, without its size.
     pub name: String,
     /// The size as the receipt printed it; `null` when it printed none.
@@ -659,6 +717,71 @@ pub struct ReasonView {
     pub value: String,
     /// The reason as a person says it: `almost running out`.
     pub phrase: String,
+}
+
+/// The name of a product with its size, as a line of the copied list has it.
+fn full_name(label: &ProductLabel) -> String {
+    match &label.size_text {
+        Some(size) => format!("{} ({size})", label.display_name),
+        None => label.display_name.clone(),
+    }
+}
+
+/// The usual quantity of a row as the screen shows it: `3`, or `2.63 lb`.
+fn quantity_text(row: &HabitRow) -> String {
+    // Without zeros at its end: 1.56 and not 1.560.
+    let amount = row.recommendation.typical_quantity.as_decimal().normalize();
+    match row.product.sold_by {
+        SoldBy::Each => amount.to_string(),
+        SoldBy::Weight => format!("{amount} lb"),
+    }
+}
+
+/// The line of an order list for one ticked row, from the lists of the program.
+fn order_line(report: &HabitReport, ticked: &TickedRow) -> Result<OrderLine, AppError> {
+    let origin: ListOrigin = ticked.list.parse().map_err(|_| AppError::NoRow)?;
+    let of_row = |rows: &[HabitRow]| -> Result<OrderLine, AppError> {
+        let row = rows
+            .iter()
+            .find(|row| row.product.id.get() == ticked.key)
+            .ok_or(AppError::NoRow)?;
+        Ok(OrderLine::new(
+            &full_name(&row.product),
+            &quantity_text(row),
+            Some(row.product.id),
+            origin,
+        )?)
+    };
+    match origin {
+        ListOrigin::Essentials => of_row(&report.essentials),
+        ListOrigin::Extras => of_row(&report.extras),
+        ListOrigin::Remember => {
+            let row = report
+                .remember
+                .iter()
+                .find(|row| row.product.id.get() == ticked.key)
+                .ok_or(AppError::NoRow)?;
+            Ok(OrderLine::new(
+                &full_name(&row.product),
+                "1",
+                Some(row.product.id),
+                origin,
+            )?)
+        }
+        ListOrigin::Additions => {
+            let addition = report
+                .additions
+                .iter()
+                .find(|addition| addition.id.get() == ticked.key)
+                .ok_or(AppError::NoRow)?;
+            Ok(OrderLine::new(
+                addition.item.as_str(),
+                "1",
+                addition.product,
+                origin,
+            )?)
+        }
+    }
 }
 
 fn reason_view(reason: LeaveOutReason) -> ReasonView {
@@ -706,6 +829,7 @@ impl OrderRowView {
 impl RememberRowView {
     fn of(row: &ReminderRow) -> Self {
         Self {
+            product: row.product.id.get(),
             name: row.product.display_name.clone(),
             size: row.product.size_text.clone(),
             orders: row.reminder.orders_with_product,
@@ -726,7 +850,12 @@ impl AdditionView {
 }
 
 impl NextOrderView {
-    fn of(report: &HabitReport, why: &WhyState, sync: Option<SyncLineView>) -> Self {
+    fn of(
+        report: &HabitReport,
+        why: &WhyState,
+        sync: Option<SyncLineView>,
+        order_list: Option<OrderListView>,
+    ) -> Self {
         let rows = |rows: &[HabitRow]| rows.iter().map(|row| OrderRowView::of(row, why)).collect();
         Self {
             as_of: report.as_of.to_string(),
@@ -760,6 +889,7 @@ impl NextOrderView {
                     phrase: reason.phrase().to_owned(),
                 })
                 .collect(),
+            order_list,
             sync,
             leave_out_reasons: LeaveOutReason::ALL
                 .iter()
@@ -1179,6 +1309,20 @@ impl App {
     ///
     /// [`AppError::Store`] when the store fails or holds a row that the domain refuses.
     pub async fn next_order(&self, as_of: jiff::civil::Date) -> Result<NextOrderView, AppError> {
+        let report = self.habit_report(as_of).await?;
+        let why = AskWhy::new(self.store.clone()).state(as_of).await?;
+        let sync = self.sync_line(as_of).await?;
+        let holding = ReadyToOrder::new(self.store.clone()).holding().await?;
+        Ok(NextOrderView::of(
+            &report,
+            &why,
+            sync,
+            holding.as_ref().map(OrderListView::of),
+        ))
+    }
+
+    /// The lists of the next order as of a day, by the habit rule.
+    async fn habit_report(&self, as_of: jiff::civil::Date) -> Result<HabitReport, AppError> {
         let options = HabitOptions {
             extras: EXTRAS,
             remember: REMINDERS,
@@ -1188,12 +1332,94 @@ impl App {
                 .unsigned_abs(),
         };
         // The habit rule does not read the settings of the gap rule.
-        let report = Due::new(self.store.clone(), Thresholds::default())
+        Ok(Due::new(self.store.clone(), Thresholds::default())
             .run_habit(options, as_of)
-            .await?;
-        let why = AskWhy::new(self.store.clone()).state(as_of).await?;
-        let sync = self.sync_line(as_of).await?;
-        Ok(NextOrderView::of(&report, &why, sync))
+            .await?)
+    }
+
+    /// Refuses a change of the next order while an order list holds the screen (R3 of
+    /// ADR 0039).
+    async fn not_ordered(&self) -> Result<(), AppError> {
+        match ReadyToOrder::new(self.store.clone()).holding().await? {
+            Some(_) => Err(AppError::Ordered),
+            None => Ok(()),
+        }
+    }
+
+    /// "I'm ready to order" (ADR 0039): stores the rows that the person ticked as an order
+    /// list of `today`, and gives the screen again, which the list now holds. The page names
+    /// each row by its list and its number; the text of a line is the one of the program.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::Ordered`] when an order list holds the screen already.
+    /// - [`AppError::NothingTicked`] when `ticked` is empty.
+    /// - [`AppError::NoRow`] when a row is not in the lists of `today`. Nothing is stored.
+    /// - [`AppError::NoLine`] when a row is no line of an order list. Nothing is stored.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn ready_to_order(
+        &self,
+        ticked: &[TickedRow],
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        let report = self.habit_report(today).await?;
+        // A row that the page names two times is one line.
+        let mut rows: Vec<&TickedRow> = Vec::with_capacity(ticked.len());
+        for row in ticked {
+            if !rows.contains(&row) {
+                rows.push(row);
+            }
+        }
+        let lines = rows
+            .into_iter()
+            .map(|row| order_line(&report, row))
+            .collect::<Result<Vec<_>, _>>()?;
+        let list = NewOrderList::new(today, lines).map_err(|_| AppError::NothingTicked)?;
+        ReadyToOrder::new(self.store.clone())
+            .save(&list)
+            .await?
+            .ok_or(AppError::Ordered)?;
+        self.next_order(today).await
+    }
+
+    /// "Change what I ordered": the order is not placed yet. The order list no longer holds
+    /// the screen, and the next list that the person stores takes its place. The list is
+    /// kept.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NothingOrdered`] when no order list holds the screen.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn change_what_i_ordered(
+        &self,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        self.set_aside(SetAside::Changing, today).await
+    }
+
+    /// "Start another order": the order list keeps waiting for its receipt and no longer
+    /// holds the screen, which is for a new list.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NothingOrdered`] when no order list holds the screen.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn start_another_order(
+        &self,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        self.set_aside(SetAside::Another, today).await
+    }
+
+    async fn set_aside(
+        &self,
+        why: SetAside,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        if !ReadyToOrder::new(self.store.clone()).set_aside(why).await? {
+            return Err(AppError::NothingOrdered);
+        }
+        self.next_order(today).await
     }
 
     /// The time of the clock of the computer, for [`App::window_opened`].
@@ -1259,6 +1485,7 @@ impl App {
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
         let product = ProductId::new(product).map_err(|_| AppError::NoProduct)?;
+        self.not_ordered().await?;
         AskWhy::new(self.store.clone())
             .tick_off(product, today)
             .await?;
@@ -1300,6 +1527,7 @@ impl App {
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
         let product = ProductId::new(product).map_err(|_| AppError::NoProduct)?;
+        self.not_ordered().await?;
         AskWhy::new(self.store.clone())
             .tick_back(product, today)
             .await?;
@@ -1362,6 +1590,7 @@ impl App {
     ) -> Result<NextOrderView, AppError> {
         let item = ItemText::parse(item)?;
         let reason: AddReason = reason.parse().map_err(|_| AppError::NoReason)?;
+        self.not_ordered().await?;
         ManageList::new(self.store.clone())
             .add(item, reason, today)
             .await?;
@@ -1380,6 +1609,7 @@ impl App {
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
         let id = AdditionId::new(id).map_err(|_| AppError::NoAddition)?;
+        self.not_ordered().await?;
         if !ManageList::new(self.store.clone()).drop(id).await? {
             return Err(AppError::NoAddition);
         }
@@ -1816,6 +2046,7 @@ mod tests {
             serde_json::to_value(NextOrderView::of(
                 &report,
                 &WhyState::empty(report.as_of),
+                None,
                 None
             ))
             .expect("json"),
@@ -1831,7 +2062,8 @@ mod tests {
                       "last_bought": "2026-11-23", "quantity": "2.63 lb", "left_out": null },
                 ],
                 "remember": [
-                    { "name": "Chunky Salsa", "size": "15.5 oz", "orders": 22, "last_bought": "2023-10-14" },
+                    { "product": 4, "name": "Chunky Salsa", "size": "15.5 oz", "orders": 22,
+                      "last_bought": "2023-10-14" },
                 ],
                 "additions": [],
                 "stocked": [
@@ -1844,6 +2076,7 @@ mod tests {
                     { "value": "new-food", "phrase": "new food to try" },
                     { "value": "repeat-favorite", "phrase": "repeat favorite" },
                 ],
+                "order_list": null,
                 "sync": null,
                 "leave_out_reasons": [
                     { "value": "still-have-it", "phrase": "We still have it" },
@@ -1869,6 +2102,7 @@ mod tests {
             NextOrderView::of(
                 &with_essentials,
                 &WhyState::empty(with_essentials.as_of),
+                None,
                 None
             )
             .recent_orders,

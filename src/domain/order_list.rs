@@ -5,7 +5,7 @@ use jiff::civil::Date;
 use thiserror::Error;
 
 use super::ids::{OrderListId, ProductId};
-use super::states::{ListOrigin, OrderListState};
+use super::states::{ListOrigin, OrderListState, SetAside};
 
 /// The longest text of a line; the check constraint `order_list_lines_line_text_check`
 /// states the same.
@@ -144,8 +144,19 @@ pub struct StoredOrderList {
     pub saved_on: Date,
     /// Where the list is in its lifecycle.
     pub state: OrderListState,
+    /// Why the list no longer holds the screen; `None` for a list that holds it while it
+    /// waits.
+    pub set_aside: Option<SetAside>,
     /// The lines, in the order of the screen.
     pub lines: Vec<OrderLine>,
+}
+
+impl StoredOrderList {
+    /// Whether the list holds the screen "Next order": it waits, and the person did not set
+    /// it aside. While a list holds the screen, the person changes no tick.
+    pub fn holds_the_screen(&self) -> bool {
+        self.state == OrderListState::Waiting && self.set_aside.is_none()
+    }
 }
 
 #[cfg(test)]
