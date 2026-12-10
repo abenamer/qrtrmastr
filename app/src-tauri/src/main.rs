@@ -321,8 +321,17 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let opened = match app.path().app_data_dir() {
-                Ok(folder) => tauri::async_runtime::block_on(App::open(&folder.join("qm.sqlite")))
-                    .map_err(|error| error.to_string()),
+                Ok(folder) => tauri::async_runtime::block_on(async {
+                    let app = App::open(&folder.join("qm.sqlite"))
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    // The program stores when the window is opened: the screen "Next
+                    // order" says how long ago the receipts were read (ADR 0039). A time
+                    // that cannot be stored does not stop the window: the screen then
+                    // counts from an older opening.
+                    app.window_opened(App::now()).await.ok();
+                    Ok::<App, String>(app)
+                }),
                 Err(error) => Err(format!("no data folder for the program: {error}")),
             };
             app.manage(Opened(opened));

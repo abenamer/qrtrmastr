@@ -2384,3 +2384,116 @@ async fn only_a_row_of_the_essentials_and_the_extras_has_a_product_and_an_answer
         }
     }
 }
+
+// ---- The line of the sync (ADR 0039).
+
+/// A time at noon of a day, in UTC: the same day in each time zone that a test machine has.
+fn noon(year: i16, month: i8, day: i8) -> jiff::Timestamp {
+    jiff::civil::date(year, month, day)
+        .at(12, 0, 0, 0)
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .expect("a time")
+        .timestamp()
+}
+
+#[tokio::test]
+async fn the_screen_says_how_long_ago_the_window_was_opened_and_the_receipts_were_read() {
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    use qrtrmastr::application::ports::Usage;
+    use qrtrmastr::domain::states::SyncKind;
+    let folder = tempfile::tempdir().expect("a folder");
+    let file = folder.path().join("qm.sqlite");
+    let line = |view: &NextOrderView| serde_json::to_value(&view.sync).expect("json");
+    let today = jiff::civil::date(2026, 12, 10);
+
+    // The first opening, with no sync yet: the line has no days.
+    let first = App::open(&file).await.expect("open");
+    first
+        .window_opened(noon(2026, 12, 5))
+        .await
+        .expect("opened");
+    let view = first
+        .next_order(jiff::civil::date(2026, 12, 5))
+        .await
+        .expect("the screen");
+    assert_eq!(
+        line(&view),
+        serde_json::json!({ "opened_days_ago": null, "read_days_ago": null, "can_fetch": false })
+    );
+    // A sync that ended on December 3.
+    let store = SqliteStore::open(&file).await.expect("open");
+    store
+        .record_sync(SyncKind::Takeout, noon(2026, 12, 3))
+        .await
+        .expect("a sync");
+
+    // The window is opened again five days after the first opening.
+    let second = App::open(&file).await.expect("open");
+    second
+        .window_opened(noon(2026, 12, 10))
+        .await
+        .expect("opened");
+    let view = second.next_order(today).await.expect("the screen");
+    assert_eq!(
+        line(&view),
+        serde_json::json!({ "opened_days_ago": 5, "read_days_ago": 7, "can_fetch": false })
+    );
+    // The line stops nothing: the other parts of the view are there (R12).
+    assert_eq!(view.leave_out_reasons.len(), 9);
+
+    // After a sync of today the screen says nothing.
+    store
+        .record_sync(SyncKind::Gmail, noon(2026, 12, 10))
+        .await
+        .expect("a sync");
+    assert_eq!(
+        second.next_order(today).await.expect("the screen").sync,
+        None
+    );
+    // On the next day the line is there again.
+    let tomorrow = second
+        .next_order(jiff::civil::date(2026, 12, 11))
+        .await
+        .expect("the screen");
+    assert_eq!(
+        tomorrow.sync.as_ref().and_then(|s| s.read_days_ago),
+        Some(1)
+    );
+
+    // Each opening is stored, and none is deleted (R9).
+    let (openings,): (i64,) = sqlx::query_as("select count(*) from window_openings")
+        .fetch_one(store.pool())
+        .await
+        .expect("the openings");
+    assert_eq!(openings, 2);
+}
+
+#[tokio::test]
+async fn an_import_that_ends_is_a_sync_and_the_screen_of_that_day_has_no_line() {
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    let folder = tempfile::tempdir().expect("a folder");
+    let file = folder.path().join("qm.sqlite");
+    let app = App::open(&file).await.expect("open");
+    assert!(
+        app.next_order(App::today())
+            .await
+            .expect("the screen")
+            .sync
+            .is_some()
+    );
+
+    let export = folder.path().join("All mail");
+    write_export(&export);
+    app.import_takeout(&export).await.expect("the import");
+
+    assert_eq!(
+        app.next_order(App::today()).await.expect("the screen").sync,
+        None
+    );
+    let store = SqliteStore::open(&file).await.expect("open");
+    let kinds: Vec<(String,)> = sqlx::query_as("select kind from syncs")
+        .fetch_all(store.pool())
+        .await
+        .expect("the syncs");
+    assert_eq!(kinds, [("takeout".to_owned(),)]);
+}

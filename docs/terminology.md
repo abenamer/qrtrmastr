@@ -57,7 +57,7 @@ These are project-specific technical terms. They are not a reproduction of the A
 | Shop choice | What the user said about a shop of Square: it sells food, it sells none, or no answer yet. Stored in `shop_choices`; asked by `qm shops` ([ADR 0026](/decisions/0026-the-user-says-which-shops-of-square-sell-food.md)). |
 | Simple rule | `qm due --simple`: products present in at least half of all orders and absent from the most recent one. No dates. |
 | Stock | A last purchase of at least 3 usual amounts. The product is left out of the lists until the stock is expected to run out. |
-| Sync | Its end is stored in `syncs`, and no import and no fetch writes it yet; of [ADR 0039](/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md): an import of a Takeout export or a fetch from Gmail that ended. After it the program has the receipts up to that time. |
+| Sync | Its end is stored in `syncs`; of [ADR 0039](/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md): an import of a Takeout export or a fetch from Gmail that ended. After it the program has the receipts up to that time. |
 | Synthetic fixture | A receipt built from the real layout with invented products, prices that reconcile, and fake personal data chosen to trip the privacy canary. Committed under `tests/fixtures/synthetic/`. |
 | Takeout export | What Google Takeout delivers for Gmail: one or more `.zip` archives, each with the mail in mbox form under `Takeout/Mail/`. The MVP's mail source, read in place. It carries personal data and lives outside the repository. |
 | Typical quantity | The median billed quantity of a product over its purchases; what `qm due` suggests. |

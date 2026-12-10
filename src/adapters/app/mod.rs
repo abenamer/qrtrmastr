@@ -34,6 +34,7 @@ use crate::application::list::ManageList;
 use crate::application::meals::ParseMeals;
 use crate::application::migrate::Migrate;
 use crate::application::parse::ParsePending;
+use crate::application::ports::Usage;
 use crate::application::ports::{
     KeptRecipes, MailSource, MailStream, PageError, ProductLabel, RawMessageStore, RecipePages,
     ShopChoices, StoreError,
@@ -51,7 +52,8 @@ use crate::domain::recipe_page::{
     DishName, Doubt, KeptRecipe, PageAddress, PageRecipe, doubts, item_of,
 };
 use crate::domain::recommend::{Thresholds, days_between};
-use crate::domain::states::{AddReason, LeaveOutReason, Platform, SoldBy};
+use crate::domain::states::{AddReason, LeaveOutReason, Platform, SoldBy, SyncKind};
+use crate::domain::usage::SyncLine;
 
 /// Why the window cannot open its data or answer a screen. The text of each variant is
 /// what the window shows; it holds no value of a receipt.
@@ -152,6 +154,9 @@ pub struct App {
     /// `None` before the first fetch, `Some(None)` for a fetch of all the mail. A fetch
     /// after an answer about a shop reads from the same moment (see [`App::gmail_fetch_again`]).
     fetched_from: Mutex<Option<Option<jiff::Timestamp>>>,
+    /// When the window of this run of the program was opened; `None` when no window said
+    /// so. The opening before it is the one that the screen counts the days from.
+    opened_at: Mutex<Option<jiff::Timestamp>>,
     /// The addresses of Google. No method changes them for the page.
     google: Endpoints,
     /// Whether a call to Google must be HTTPS. False in a test only.
@@ -543,6 +548,9 @@ pub struct NextOrderView {
     pub stocked: Vec<StockedView>,
     /// The reasons that an addition can have, for the form.
     pub reasons: Vec<ReasonView>,
+    /// What the screen says when the receipts were not read today (ADR 0039); `null` when
+    /// a sync ended today.
+    pub sync: Option<SyncLineView>,
     /// The reasons to leave a suggested product out, for the question "Why?" (ADR 0038).
     pub leave_out_reasons: Vec<ReasonView>,
     /// The days away that hold the day of the screen, or the next ones; `null` when the
@@ -552,6 +560,19 @@ pub struct NextOrderView {
     /// household is away today. The person can change it on the row. `null` when the
     /// screen asks.
     pub covering: Option<ReasonView>,
+}
+
+/// How long ago the window was opened and the receipts were read. The screen shows the
+/// days; no log has the times.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct SyncLineView {
+    /// How many days ago the window was opened before this time; `null` for the first time.
+    pub opened_days_ago: Option<i64>,
+    /// How many days ago the receipts were last read; `null` when no sync ended yet.
+    pub read_days_ago: Option<i64>,
+    /// Whether "Read new receipts" can start the fetch from Gmail: an OAuth client and a
+    /// sign-in are stored. If not, the screen shows the steps of the Takeout export.
+    pub can_fetch: bool,
 }
 
 /// The days on which the household is away. The screen shows them; no log has them.
@@ -705,7 +726,7 @@ impl AdditionView {
 }
 
 impl NextOrderView {
-    fn of(report: &HabitReport, why: &WhyState) -> Self {
+    fn of(report: &HabitReport, why: &WhyState, sync: Option<SyncLineView>) -> Self {
         let rows = |rows: &[HabitRow]| rows.iter().map(|row| OrderRowView::of(row, why)).collect();
         Self {
             as_of: report.as_of.to_string(),
@@ -739,6 +760,7 @@ impl NextOrderView {
                     phrase: reason.phrase().to_owned(),
                 })
                 .collect(),
+            sync,
             leave_out_reasons: LeaveOutReason::ALL
                 .iter()
                 .copied()
@@ -837,6 +859,7 @@ impl App {
                 .parent()
                 .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
             fetched_from: Mutex::new(None),
+            opened_at: Mutex::new(None),
             google: Endpoints::default(),
             https_only: true,
             pages: PageReader::Site(RecipeSite::new()),
@@ -888,12 +911,17 @@ impl App {
     /// - [`AppError::Store`] when the store fails.
     pub async fn import_takeout(&self, path: &Path) -> Result<ImportView, AppError> {
         let _importing = self.begin()?;
-        self.import_from(TakeoutExport::new(path)).await
+        self.import_from(TakeoutExport::new(path), SyncKind::Takeout)
+            .await
     }
 
     /// Stores the new mail of a source and reads the receipts in it: what an import and a
     /// fetch share. The caller holds the value of [`App::begin`].
-    async fn import_from(&self, source: impl MailSource) -> Result<ImportView, AppError> {
+    async fn import_from(
+        &self,
+        source: impl MailSource,
+        kind: SyncKind,
+    ) -> Result<ImportView, AppError> {
         let source = Counted {
             inner: source,
             read: Arc::clone(&self.read),
@@ -946,6 +974,10 @@ impl App {
                 .waiting_for_a_shop
                 .saturating_add(report.waiting_for_a_choice);
         }
+        // The receipts are read up to now: the screen "Next order" counts the days from
+        // this time (ADR 0039). The receipts are stored already, so a time that cannot be
+        // stored does not make the import fail: the screen then counts from an older sync.
+        self.store.record_sync(kind, Self::now()).await.ok();
         Ok(view)
     }
 
@@ -1087,7 +1119,7 @@ impl App {
             gmail::search_query(&senders, after),
             FETCH_MAX,
         );
-        let mut view = self.import_from(source).await?;
+        let mut view = self.import_from(source, SyncKind::Gmail).await?;
         view.limit_reached = view.read >= FETCH_MAX;
         // Only a fetch that read is one to read again from: a fetch that failed moves
         // nothing.
@@ -1160,7 +1192,56 @@ impl App {
             .run_habit(options, as_of)
             .await?;
         let why = AskWhy::new(self.store.clone()).state(as_of).await?;
-        Ok(NextOrderView::of(&report, &why))
+        let sync = self.sync_line(as_of).await?;
+        Ok(NextOrderView::of(&report, &why, sync))
+    }
+
+    /// The time of the clock of the computer, for [`App::window_opened`].
+    pub fn now() -> jiff::Timestamp {
+        jiff::Timestamp::now()
+    }
+
+    /// The window was opened at `now` (ADR 0039). The time is stored, and the screen "Next
+    /// order" counts the days from the opening before this one. The shell calls it one
+    /// time, when the window opens.
+    ///
+    /// # Errors
+    ///
+    /// [`AppError::Store`] when the store fails.
+    pub async fn window_opened(&self, now: jiff::Timestamp) -> Result<(), AppError> {
+        self.store.record_opening(now).await?;
+        *self
+            .opened_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(now);
+        Ok(())
+    }
+
+    /// What the screen says about the last opening and the last sync as of `today`; `None`
+    /// when a sync ended today. A time is a day in the time zone of the computer.
+    async fn sync_line(&self, today: jiff::civil::Date) -> Result<Option<SyncLineView>, AppError> {
+        let local_day =
+            |time: jiff::Timestamp| time.to_zoned_datetime(jiff::tz::TimeZone::system()).date();
+        let this_opening = *self
+            .opened_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let before = this_opening.unwrap_or_else(Self::now);
+        let opened = self.store.last_opening_before(before).await?;
+        let read = self.store.last_sync().await?;
+        let Some(line) = SyncLine::of(opened.map(local_day), read.map(local_day), today) else {
+            return Ok(None);
+        };
+        // A view of Gmail that cannot be read is no reason to fail the screen: the control
+        // then shows the steps of the export.
+        let can_fetch = self
+            .gmail()
+            .is_ok_and(|gmail| gmail.client_stored && gmail.signed_in);
+        Ok(Some(SyncLineView {
+            opened_days_ago: line.opened_days_ago,
+            read_days_ago: line.read_days_ago,
+            can_fetch,
+        }))
     }
 
     /// The person took the tick off a suggested product of the next order (ADR 0038). The
@@ -1732,8 +1813,12 @@ mod tests {
             ],
         };
         assert_eq!(
-            serde_json::to_value(NextOrderView::of(&report, &WhyState::empty(report.as_of)))
-                .expect("json"),
+            serde_json::to_value(NextOrderView::of(
+                &report,
+                &WhyState::empty(report.as_of),
+                None
+            ))
+            .expect("json"),
             serde_json::json!({
                 "as_of": "2026-12-02",
                 "orders": 512,
@@ -1759,6 +1844,7 @@ mod tests {
                     { "value": "new-food", "phrase": "new food to try" },
                     { "value": "repeat-favorite", "phrase": "repeat favorite" },
                 ],
+                "sync": null,
                 "leave_out_reasons": [
                     { "value": "still-have-it", "phrase": "We still have it" },
                     { "value": "bought-elsewhere", "phrase": "Bought it somewhere else" },
@@ -1780,8 +1866,12 @@ mod tests {
             ..report
         };
         assert_eq!(
-            NextOrderView::of(&with_essentials, &WhyState::empty(with_essentials.as_of))
-                .recent_orders,
+            NextOrderView::of(
+                &with_essentials,
+                &WhyState::empty(with_essentials.as_of),
+                None
+            )
+            .recent_orders,
             12
         );
     }

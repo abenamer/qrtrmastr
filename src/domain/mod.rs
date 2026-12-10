@@ -23,3 +23,4 @@ pub mod recipe_page;
 pub mod recommend;
 pub mod states;
 pub mod swap;
+pub mod usage;
