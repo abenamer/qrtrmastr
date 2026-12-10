@@ -240,6 +240,7 @@ function renderOrder(view) {
     return;
   }
   sub.textContent = "What your next grocery order most likely holds, from your " + count(view.orders, "order", "orders") + ".";
+  renderSync(view);
   renderAway(view);
   renderOrderRows("order-essentials", view.essentials, true, view, "No product is in a quarter of your latest orders yet.");
   renderOrderRows("order-extras", view.extras, false, view, "No extras yet.");
@@ -259,6 +260,39 @@ function renderOrder(view) {
     + view.stocked.map((row) => fullName(row) + " until " + shortDay(row.until, view.as_of)).join("; ");
   lists.hidden = false;
 }
+
+// ---- The line of the sync.
+
+/** "5 days ago", "1 day ago", "today". */
+function daysAgo(days) {
+  return days === 0 ? "today" : count(days, "day", "days") + " ago";
+}
+
+/** Whether "Read new receipts" starts the fetch from Gmail; else it shows the steps of the
+ *  export. The program says which. */
+let syncCanFetch = false;
+
+/** What the program says when the receipts were not read today: how long ago the window
+ *  was opened and the receipts were read. It stops no control. */
+function renderSync(view) {
+  const bar = byId("order-sync");
+  bar.hidden = view.sync === null;
+  if (view.sync === null) return;
+  syncCanFetch = view.sync.can_fetch;
+  const parts = [];
+  if (view.sync.opened_days_ago !== null) parts.push("Last opened " + daysAgo(view.sync.opened_days_ago));
+  parts.push(view.sync.read_days_ago === null
+    ? "your receipts were not read yet"
+    : "receipts last read " + daysAgo(view.sync.read_days_ago));
+  const text = parts.join(" \u00b7 ");
+  byId("order-sync-text").textContent = text.charAt(0).toUpperCase() + text.slice(1) + ". The lists may be out of date.";
+}
+
+byId("order-sync-go").addEventListener("click", () => {
+  const fetch = syncCanFetch;
+  show("import");
+  if (fetch) fetchGmail("gmail_fetch");
+});
 
 // ---- The days away.
 

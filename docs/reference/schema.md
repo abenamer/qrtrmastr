@@ -51,8 +51,8 @@ The store is one SQLite file ([ADR 0032](/decisions/0032-the-store-is-one-sqlite
 | `order_list_answers` | What the person answered for a line that the receipt does not have (`NotBoughtAnswer`), with the time. Each answer is a row, and the latest one of a line counts. | `id` |
 | `receipt_pairings` | Which order list a grocery order was compared with; no list for an order that was placed without one. `done_at` is the time when the person answered or put away the lines that were not bought. | `order_number`; `list_id` unique |
 | `unlisted_purchases` | A product of a compared receipt that was on no line of its order list. Nothing asks about it. | `(order_number, product_id)` |
-| `window_openings` | Each time the window was opened (ADR 0039). No log has the times. | `id` |
-| `syncs` | Each time an import of a Takeout export or a fetch from Gmail ended (`SyncKind`), with the time. | `id` |
+| `window_openings` | Each time the window was opened (ADR 0039); the shell says so when the window opens. No log has the times. | `id` |
+| `syncs` | Each time an import of a Takeout export or a fetch from Gmail of the window ended (`SyncKind`), with the time. The screen "Next order" counts the days from the latest one. An import or a fetch of the command line writes no row. | `id` |
 | `purchases` (view) | Lines joined through alias and product to their order's delivery date. What the recommendation reads. | — |
 
 ## How a value is stored
