@@ -4,11 +4,14 @@ title: Database schema
 description: The tables and the view of the store in SQLite, how each kind of value is stored, and the rules for a change of the schema.
 tags: [database, schema, sqlite]
 generated: { by: "process:claude-code", at: "2026-11-30T23:30:00Z" }
-updated: 2026-12-03
+updated: 2026-12-10
 sources:
   - id: schema
     resource: ../../migrations-sqlite/0001_schema.sql
     title: The schema of the store in SQLite
+  - id: leave-out
+    resource: ../../migrations-sqlite/0003_leave_out_events.sql
+    title: The events of the question "Why?" and the days away
   - id: values
     resource: ../../src/adapters/sqlite/values.rs
     title: How a value of the domain is a value of a column
@@ -38,6 +41,8 @@ The store is one SQLite file ([ADR 0032](/decisions/0032-the-store-is-one-sqlite
 | `kept_recipe_lines` | The ingredient lines of a kept recipe, in the order of the page: the line, its item, the version of the rule that took the item, and whether a person gave the item. They go when their recipe goes. | `(recipe_id, line_no)` |
 | `product_preferences` | Per product: muted, note. | `product_id` |
 | `list_additions` | What the user added to the next order by hand: text, reason (`AddReason`), day, and the product when the text names one. | `id` |
+| `leave_out_events` | One event of the question "Why?" for a suggested product that a person leaves out of the next order ([ADR 0038](/decisions/0038-the-program-asks-why-a-suggested-product-is-left-out.md)): the product, the kind (`LeaveOutEventKind`), the reason for the kind `reason` (`LeaveOutReason`), the day and the time. No row is deleted: a tick that is put back sets `taken_back_at` on the earlier rows of the product for the next order. No screen writes a row yet. | `id` |
+| `days_away` | The days on which the household is not at home, as the person gave them (ADR 0038): the first day, and the last day, which is empty until the person says that they are back. No command writes a log line with them. No screen writes a row yet. | `id` |
 | `purchases` (view) | Lines joined through alias and product to their order's delivery date. What the recommendation reads. | — |
 
 ## How a value is stored

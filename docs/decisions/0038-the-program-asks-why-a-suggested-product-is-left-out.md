@@ -177,7 +177,7 @@ The 80% of R21 is a rule about a suggestion. Step 5 fills this table from a test
 One step is one pull request.
 
 1. **The mock-up and the maintainer's answer to it.** Done on 2026-12-10. One page with the question and its nine reasons, the modal of the days away, a row with the reminder of R21, and the list "No longer suggested": https://claude.ai/artifact/RLrnSRzvyLDzyvj1YQBYUY, in `.scratch/mockup/leave-out-reasons-mockup.html`. His answers: the nine reasons on two or three lines below the row are "acceptable"; the modal "looks good"; "reminder is great!"; and 3 measurements are "fine".
-2. **The store.** The reasons, the events of the question and the days away in the database, with tests. No screen. R4, R5, R6, R7, R23.
+2. **The store.** Done on 2026-12-10. The reasons, the events of the question and the days away in the database, with tests. No screen. R4, R5, R6, R7, R23. The tables are `leave_out_events` and `days_away`, the port is `LeaveOuts`, and the answer of a product is the function `standing_answer` of `domain::leave_out`. The tests of this step are at the seam of the store, in `tests/sqlite_store.rs` and `tests/sqlite.rs`: the methods of `App` come with the screen in step 3, and the tests of the table above at the seam `App` come with them. For R23 this step has only that the adapter writes no log line; the test of the log lines and of the copied text is of step 3.
 3. **The question on the screen.** R1, R2, R3, R10, R11, R12, R17, R25. This step comes after step 2 and is not merged before it: the screen stores each answer from its first version.
 4. **The products that leave the lists.** R13, R14, R15, R16, R18, R19, R24.
 5. **The lifetime and the reminder.** R8, R9, R20, R26, then the Runs table, then R21 and R22.

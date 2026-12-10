@@ -2777,3 +2777,296 @@ async fn a_stored_recipe_that_the_domain_refuses_is_an_invalid_row_with_its_tabl
         0
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The question "Why?" for a product that is left out of the next order (ADR 0038).
+// ---------------------------------------------------------------------------------------------
+
+use qrtrmastr::application::ports::{LeaveOuts, NewLeaveOutEvent};
+use qrtrmastr::domain::ids::ProductId;
+use qrtrmastr::domain::leave_out::{Answer, DaysAway, Happened, Standing, standing_answer};
+use qrtrmastr::domain::states::LeaveOutReason;
+
+/// A product of the synthetic fixtures, put in the store with no order.
+async fn a_product(pool: &SqlitePool, name: &str) -> ProductId {
+    let (id,): (i64,) = sqlx::query_as(
+        "insert into products (display_name, size_text, sold_by, created_at) \
+         values (?1, '1/2 gallon', 'each', 't') returning id",
+    )
+    .bind(name)
+    .fetch_one(pool)
+    .await
+    .expect("a product");
+    ProductId::new(id).expect("a positive id")
+}
+
+fn at_the_tick(product: ProductId, happened: Happened, day: i8) -> NewLeaveOutEvent {
+    NewLeaveOutEvent {
+        product,
+        happened,
+        on: jiff::civil::date(2026, 12, day),
+    }
+}
+
+#[tokio::test]
+async fn a_tick_off_and_its_reason_are_stored_and_read_back_in_their_order() {
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let milk = a_product(&pool, "Milk, Carton").await;
+
+    let off = store
+        .record_leave_out(&at_the_tick(milk, Happened::TickOff, 10))
+        .await
+        .expect("the tick off");
+    let why = store
+        .record_leave_out(&at_the_tick(
+            milk,
+            Happened::Reason(LeaveOutReason::StillHaveIt),
+            10,
+        ))
+        .await
+        .expect("the reason");
+
+    let events = store.open_leave_outs().await.expect("the events");
+    assert_eq!(events.len(), 2);
+    assert_eq!((events[0].id, events[0].happened), (off, Happened::TickOff));
+    assert_eq!(
+        (events[1].id, events[1].happened),
+        (why, Happened::Reason(LeaveOutReason::StillHaveIt))
+    );
+    assert!(events.iter().all(|e| e.standing == Standing::Stands));
+    assert_eq!(
+        standing_answer(&events, milk),
+        Some(Answer::Reason(LeaveOutReason::StillHaveIt))
+    );
+}
+
+#[tokio::test]
+async fn the_days_away_are_stored_and_found_for_a_day_that_they_hold() {
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let days = DaysAway::new(
+        jiff::civil::date(2026, 12, 20),
+        Some(jiff::civil::date(2027, 1, 2)),
+    )
+    .expect("days");
+
+    let id = store.record_days_away(&days).await.expect("stored");
+
+    let found = store
+        .days_away_on(jiff::civil::date(2026, 12, 25))
+        .await
+        .expect("read")
+        .expect("the household is away");
+    assert_eq!((found.id, found.days), (id, days));
+    assert_eq!(
+        store
+            .days_away_on(jiff::civil::date(2027, 1, 3))
+            .await
+            .expect("read"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_tick_that_is_put_back_keeps_each_event_and_marks_the_earlier_ones_of_that_product() {
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let milk = a_product(&pool, "Milk, Carton").await;
+    let eggs = a_product(&pool, "Eggs, Large").await;
+
+    for happened in [
+        Happened::TickOff,
+        Happened::Reason(LeaveOutReason::StillHaveIt),
+        Happened::Reason(LeaveOutReason::NotThisTime),
+    ] {
+        store
+            .record_leave_out(&at_the_tick(milk, happened, 10))
+            .await
+            .expect("an event of milk");
+    }
+    store
+        .record_leave_out(&at_the_tick(
+            eggs,
+            Happened::Reason(LeaveOutReason::Away),
+            10,
+        ))
+        .await
+        .expect("an event of eggs");
+    store
+        .record_leave_out(&at_the_tick(milk, Happened::TickBack, 10))
+        .await
+        .expect("the tick back");
+
+    // No event is deleted (R6): the four of milk and the one of eggs.
+    let events = store.open_leave_outs().await.expect("the events");
+    assert_eq!(events.len(), 5);
+    let of_milk: Vec<_> = events.iter().filter(|e| e.product == milk).collect();
+    assert_eq!(
+        of_milk.iter().map(|e| e.standing).collect::<Vec<_>>(),
+        [
+            Standing::TakenBack,
+            Standing::TakenBack,
+            Standing::TakenBack,
+            Standing::Stands
+        ]
+    );
+    assert_eq!(of_milk[3].happened, Happened::TickBack);
+    // The answer of milk is gone, and the one of eggs stands (R7).
+    assert_eq!(standing_answer(&events, milk), None);
+    assert_eq!(
+        standing_answer(&events, eggs),
+        Some(Answer::Reason(LeaveOutReason::Away))
+    );
+    // Each event has the time of its call.
+    let without_time = count(
+        &pool,
+        "select count(*) from leave_out_events where happened_at = '' or happened_at is null",
+    )
+    .await;
+    assert_eq!(without_time, 0);
+
+    // A tick that is taken off again with no reason is "no reason given" (R5).
+    store
+        .record_leave_out(&at_the_tick(milk, Happened::TickOff, 11))
+        .await
+        .expect("the second tick off");
+    let events = store.open_leave_outs().await.expect("the events");
+    assert_eq!(standing_answer(&events, milk), Some(Answer::NoReasonGiven));
+}
+
+#[tokio::test]
+async fn an_event_of_before_the_latest_order_is_kept_and_is_no_event_of_the_next_order() {
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let mails = Mails(vec![receipt_mail(
+        "12345678901",
+        "Tuesday, March 3, 2026",
+        "r1",
+    )]);
+    let imported = ImportMail::new(mails.clone(), reader(), store.clone())
+        .run()
+        .await
+        .expect("import");
+    ParsePending::new(store.clone(), Registry::default())
+        .run(Platform::Freshdirect, &imported.pages)
+        .await
+        .expect("parse");
+    let milk = a_product(&pool, "Milk, Carton").await;
+    let on = |day| NewLeaveOutEvent {
+        product: milk,
+        happened: Happened::Reason(LeaveOutReason::StillHaveIt),
+        on: jiff::civil::date(2026, 3, day),
+    };
+
+    // Answered before the order of March 3 was delivered: that order closed the answer.
+    store
+        .record_leave_out(&on(1))
+        .await
+        .expect("the old answer");
+    let new = store
+        .record_leave_out(&on(7))
+        .await
+        .expect("the new answer");
+
+    let open = store.open_leave_outs().await.expect("the events");
+    assert_eq!(open.iter().map(|e| e.id).collect::<Vec<_>>(), [new]);
+
+    // A tick that is put back takes back the answer of the next order and not the old one.
+    store
+        .record_leave_out(&NewLeaveOutEvent {
+            happened: Happened::TickBack,
+            ..on(8)
+        })
+        .await
+        .expect("the tick back");
+    let taken_back = count(
+        &pool,
+        "select count(*) from leave_out_events where taken_back_at is not null",
+    )
+    .await;
+    assert_eq!(taken_back, 1);
+    assert_eq!(
+        count(&pool, "select count(*) from leave_out_events").await,
+        3
+    );
+}
+
+#[tokio::test]
+async fn an_event_of_a_product_that_the_store_does_not_hold_is_refused() {
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let nothing = ProductId::new(77).expect("a positive id");
+
+    let refused = store
+        .record_leave_out(&at_the_tick(nothing, Happened::TickOff, 10))
+        .await;
+
+    assert!(
+        matches!(refused, Err(StoreError::Database { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        count(&pool, "select count(*) from leave_out_events").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn days_away_with_no_last_day_hold_until_the_person_is_back() {
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let day = |d| jiff::civil::date(2026, 12, d);
+    let open = DaysAway::new(day(20), None).expect("days");
+    let id = store.record_days_away(&open).await.expect("stored");
+    assert_eq!(
+        store
+            .days_away_on(day(30))
+            .await
+            .expect("read")
+            .map(|d| d.days),
+        Some(open)
+    );
+    assert_eq!(store.days_away_on(day(19)).await.expect("read"), None);
+
+    // "I'm back": the same row gets its last day, and no row is added.
+    let closed = DaysAway::new(day(20), Some(day(27))).expect("days");
+    assert!(store.change_days_away(id, &closed).await.expect("changed"));
+    assert_eq!(
+        store
+            .days_away_on(day(27))
+            .await
+            .expect("read")
+            .map(|d| (d.id, d.days)),
+        Some((id, closed))
+    );
+    assert_eq!(store.days_away_on(day(28)).await.expect("read"), None);
+    assert_eq!(count(&pool, "select count(*) from days_away").await, 1);
+
+    // No row has the next number.
+    let missing = qrtrmastr::domain::ids::DaysAwayId::new(id.get() + 1).expect("an id");
+    assert!(
+        !store
+            .change_days_away(missing, &closed)
+            .await
+            .expect("no row")
+    );
+
+    // Of two trips that hold one day, the one that was stored last is found.
+    let later = DaysAway::new(day(25), Some(day(26))).expect("days");
+    let second = store.record_days_away(&later).await.expect("stored");
+    assert_eq!(
+        store
+            .days_away_on(day(25))
+            .await
+            .expect("read")
+            .map(|d| d.id),
+        Some(second)
+    );
+}
