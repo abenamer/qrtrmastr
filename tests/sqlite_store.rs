@@ -3339,3 +3339,195 @@ async fn a_list_that_waits_is_set_aside_one_time_and_keeps_waiting() {
             .expect("refused")
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The receipt of an order list (ADR 0039): pairing and comparison.
+// ---------------------------------------------------------------------------------------------
+
+use qrtrmastr::application::comparison::{PairReceipts, PairingReport};
+
+/// Imports and parses one receipt of the synthetic fixture with its own order number and day.
+async fn an_order(store: &SqliteStore, number: &str, date: &str, message: &str) {
+    let mails = Mails(vec![receipt_mail(number, date, message)]);
+    let imported = ImportMail::new(mails.clone(), reader(), store.clone())
+        .run()
+        .await
+        .expect("import");
+    ParsePending::new(store.clone(), Registry::default())
+        .run(Platform::Freshdirect, &imported.pages)
+        .await
+        .expect("parse");
+}
+
+async fn product_named(pool: &SqlitePool, start: &str) -> ProductId {
+    let (id,): (i64,) = sqlx::query_as("select id from products where display_name like ?1 || '%'")
+        .bind(start)
+        .fetch_one(pool)
+        .await
+        .expect("a product of the receipt");
+    ProductId::new(id).expect("a positive id")
+}
+
+#[tokio::test]
+async fn a_receipt_gets_the_list_that_waits_and_each_line_is_compared_with_it() {
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    an_order(&store, "12345678901", "Tuesday, March 3, 2026", "r1").await;
+    let milk = product_named(&pool, "Lactaid").await;
+    let oat = a_product(&pool, "Oat Milk").await;
+    let lines = vec![
+        OrderLine::new("Lactaid Milk", "3", Some(milk), ListOrigin::Essentials).expect("a line"),
+        OrderLine::new("Oat Milk", "1", Some(oat), ListOrigin::Remember).expect("a line"),
+        OrderLine::new("seltzer", "1", None, ListOrigin::Additions).expect("a line"),
+        OrderLine::new("miso", "1", None, ListOrigin::Additions).expect("a line"),
+    ];
+    let list = store
+        .add_order_list(&NewOrderList::new(jiff::civil::date(2026, 3, 5), lines).expect("a list"))
+        .await
+        .expect("stored");
+    an_order(&store, "12345678902", "Tuesday, March 10, 2026", "r2").await;
+
+    let report = PairReceipts::new(store.clone())
+        .run()
+        .await
+        .expect("the pairing");
+
+    // The order of March 3 was delivered before the list was stored: it has no list (R14).
+    // The order of March 10 has the list (R13).
+    assert_eq!(
+        report,
+        PairingReport {
+            compared: 1,
+            without_list: 1
+        }
+    );
+    let pairings: Vec<(String, Option<i64>)> =
+        sqlx::query_as("select order_number, list_id from receipt_pairings order by order_number")
+            .fetch_all(&pool)
+            .await
+            .expect("the pairings");
+    assert_eq!(
+        pairings,
+        [
+            ("12345678901".to_owned(), None),
+            ("12345678902".to_owned(), Some(list.get())),
+        ]
+    );
+    // The list has its receipt and waits no more (R15).
+    let stored = store
+        .order_list(list)
+        .await
+        .expect("read")
+        .expect("the list");
+    assert_eq!(stored.state, OrderListState::Received);
+    assert!(
+        store
+            .waiting_order_lists()
+            .await
+            .expect("the lists")
+            .is_empty()
+    );
+    // Each line: bought by its product, not bought, bought by its words, not bought.
+    let bought: Vec<(Option<String>,)> = sqlx::query_as(
+        "select bought_by from order_list_lines where list_id = ?1 order by line_no",
+    )
+    .bind(list.get())
+    .fetch_all(&pool)
+    .await
+    .expect("the lines");
+    let bought: Vec<Option<&str>> = bought.iter().map(|(by,)| by.as_deref()).collect();
+    assert_eq!(bought, [Some("product"), None, Some("words"), None]);
+    // The six products of the receipt less the milk and the seltzer were on no line (R22).
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from unlisted_purchases where order_number = '12345678902'"
+        )
+        .await,
+        4
+    );
+    assert_eq!(
+        count(&pool, "select count(*) from unlisted_purchases").await,
+        4
+    );
+
+    // A second run finds no order without a pairing and changes nothing.
+    let again = PairReceipts::new(store.clone())
+        .run()
+        .await
+        .expect("the pairing");
+    assert_eq!(again, PairingReport::default());
+    assert_eq!(
+        count(&pool, "select count(*) from receipt_pairings").await,
+        2
+    );
+}
+
+#[tokio::test]
+async fn two_receipts_of_one_import_get_the_two_lists_in_the_order_of_their_days() {
+    use qrtrmastr::domain::states::SetAside;
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let line = || vec![OrderLine::new("miso", "1", None, ListOrigin::Additions).expect("a line")];
+    let on = |day| NewOrderList::new(jiff::civil::date(2026, 3, day), line()).expect("a list");
+    let first = store.add_order_list(&on(5)).await.expect("stored");
+    assert!(
+        store
+            .set_order_list_aside(first, SetAside::Another)
+            .await
+            .expect("set aside")
+    );
+    let second = store.add_order_list(&on(6)).await.expect("stored");
+    // A list that the person changes: its order is not placed, and no receipt gets it.
+    let changing = store.add_order_list(&on(4)).await.expect("stored");
+    assert!(
+        store
+            .set_order_list_aside(changing, SetAside::Changing)
+            .await
+            .expect("set aside")
+    );
+    // The later order is stored first: the pairing takes the orders by their delivery.
+    an_order(&store, "12345678903", "Thursday, March 12, 2026", "r3").await;
+    an_order(&store, "12345678902", "Tuesday, March 10, 2026", "r2").await;
+
+    let report = PairReceipts::new(store.clone())
+        .run()
+        .await
+        .expect("the pairing");
+
+    assert_eq!(
+        report,
+        PairingReport {
+            compared: 2,
+            without_list: 0
+        }
+    );
+    let pairings: Vec<(String, Option<i64>)> =
+        sqlx::query_as("select order_number, list_id from receipt_pairings order by order_number")
+            .fetch_all(&pool)
+            .await
+            .expect("the pairings");
+    assert_eq!(
+        pairings,
+        [
+            ("12345678902".to_owned(), Some(first.get())),
+            ("12345678903".to_owned(), Some(second.get())),
+        ]
+    );
+    let state = |id| {
+        let store = store.clone();
+        async move {
+            store
+                .order_list(id)
+                .await
+                .expect("read")
+                .expect("the list")
+                .state
+        }
+    };
+    assert_eq!(state(first).await, OrderListState::Received);
+    assert_eq!(state(second).await, OrderListState::Received);
+    assert_eq!(state(changing).await, OrderListState::Waiting);
+}

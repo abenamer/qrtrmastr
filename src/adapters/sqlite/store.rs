@@ -17,10 +17,11 @@ use super::values::{
 };
 use super::{SqliteStore, database_error};
 use crate::application::ports::{
-    AliasOverview, AliasRequest, AttemptRecord, Catalog, GroceryStore, HomeSwaps, InsertOutcome,
-    KeptRecipes, KnownShops, LeaveOuts, MealFinish, MealStore, MealWritten, NewAddition,
-    NewLeaveOutEvent, NewRawMessage, OrderLists, ParseFinish, PendingMessage, ProductLabel,
-    RawMessageStore, ShopChanged, ShopChoice, ShopChoices, ShoppingList, StoreError, Usage,
+    AliasOverview, AliasRequest, AttemptRecord, Catalog, Comparisons, GroceryStore, HomeSwaps,
+    InsertOutcome, KeptRecipes, KnownShops, LeaveOuts, MealFinish, MealStore, MealWritten,
+    NewAddition, NewLeaveOutEvent, NewPairing, NewRawMessage, OrderLists, ParseFinish,
+    PendingMessage, ProductLabel, RawMessageStore, ShopChanged, ShopChoice, ShopChoices,
+    ShoppingList, StoreError, UnpairedOrder, Usage,
 };
 use crate::domain::eaten::DishLine;
 use crate::domain::ids::{
@@ -32,12 +33,12 @@ use crate::domain::list::{Addition, ItemText};
 use crate::domain::meal::MealName;
 use crate::domain::merge::{AliasFacts, Move};
 use crate::domain::money::Money;
-use crate::domain::order_list::{NewOrderList, OrderLine, StoredOrderList};
+use crate::domain::order_list::{NamedProduct, NewOrderList, OrderLine, StoredOrderList};
 use crate::domain::recipe_page::{DishName, ITEM_RULE_VERSION, ItemName, KeptRecipe, PageAddress};
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
-    AddReason, KeyKind, LeaveOutEventKind, LeaveOutReason, ListOrigin, MessageKind, OrderListState,
-    ParseState, Platform, SetAside, SoldBy, SyncKind,
+    AddReason, BoughtBy, KeyKind, LeaveOutEventKind, LeaveOutReason, ListOrigin, MessageKind,
+    OrderListState, ParseState, Platform, SetAside, SoldBy, SyncKind,
 };
 use crate::domain::swap::Swap;
 
@@ -711,6 +712,143 @@ impl OrderLists for SqliteStore {
         .await
         .map_err(|e| database_error("set an order list aside", e))?;
         Ok(done.rows_affected() == 1)
+    }
+}
+
+/// The product of one row with its name.
+fn named_product(
+    (id, name, size): (i64, String, Option<String>),
+) -> Result<NamedProduct, StoreError> {
+    Ok(NamedProduct {
+        id: ProductId::new(id).map_err(|e| invalid_row("products", id, &e))?,
+        name,
+        size,
+    })
+}
+
+impl Comparisons for SqliteStore {
+    async fn unpaired_orders(&self) -> Result<Vec<UnpairedOrder>, StoreError> {
+        let rows: Vec<(String, String)> = sqlx::query_as(
+            "select o.order_number, o.delivery_date from grocery_orders o \
+              where not exists (select 1 from receipt_pairings p where p.order_number = o.order_number) \
+              order by o.delivery_date, o.order_number",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list the orders with no pairing", e))?;
+        rows.into_iter()
+            .map(|(number, day)| {
+                Ok(UnpairedOrder {
+                    order_number: OrderNumber::parse(&number)
+                        .map_err(|e| invalid_row("grocery_orders", 0, &e))?,
+                    delivered_on: date("grocery_orders", 0, &day)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn products_of_order(
+        &self,
+        order: &OrderNumber,
+    ) -> Result<Vec<NamedProduct>, StoreError> {
+        let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+            "select distinct p.id, p.display_name, p.size_text from purchases u \
+               join products p on p.id = u.product_id \
+              where u.order_number = ?1 order by p.id",
+        )
+        .bind(order.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("read the products of an order", e))?;
+        rows.into_iter().map(named_product).collect()
+    }
+
+    async fn named_products(&self, ids: &[ProductId]) -> Result<Vec<NamedProduct>, StoreError> {
+        let mut products = Vec::with_capacity(ids.len());
+        for id in ids {
+            let row: Option<(i64, String, Option<String>)> =
+                sqlx::query_as("select id, display_name, size_text from products where id = ?1")
+                    .bind(id.get())
+                    .fetch_optional(&self.pool)
+                    .await
+                    .map_err(|e| database_error("read the name of a product", e))?;
+            if let Some(row) = row {
+                products.push(named_product(row)?);
+            }
+        }
+        Ok(products)
+    }
+
+    async fn record_pairing(&self, pairing: &NewPairing<'_>) -> Result<bool, StoreError> {
+        let now = now_text();
+        let mut tx = self.begin().await?;
+        if let Some((list, bought)) = pairing.list {
+            // Only a list that waits gets a receipt; the same statement ends its wait.
+            let moved =
+                sqlx::query("update order_lists set state = ?1 where id = ?2 and state = ?3")
+                    .bind(OrderListState::Received.as_str())
+                    .bind(list.get())
+                    .bind(OrderListState::Waiting.as_str())
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|e| database_error("give an order list its receipt", e))?;
+            if moved.rows_affected() != 1 {
+                return Ok(false);
+            }
+            for (line_no, by) in (1_i64..).zip(bought) {
+                sqlx::query(
+                    "update order_list_lines set bought_by = ?1 where list_id = ?2 and line_no = ?3",
+                )
+                .bind(by.map(BoughtBy::as_str))
+                .bind(list.get())
+                .bind(line_no)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| database_error("store how a line was bought", e))?;
+            }
+        }
+        sqlx::query(
+            "insert into receipt_pairings (order_number, list_id, paired_at) values (?1, ?2, ?3)",
+        )
+        .bind(pairing.order_number.as_str())
+        .bind(pairing.list.map(|(list, _)| list.get()))
+        .bind(&now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| database_error("store the pairing of an order", e))?;
+        for product in pairing.unlisted {
+            sqlx::query(
+                "insert into unlisted_purchases (order_number, product_id) values (?1, ?2)",
+            )
+            .bind(pairing.order_number.as_str())
+            .bind(product.get())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database_error("store a purchase that was on no line", e))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| database_error("commit the pairing of an order", e))?;
+        Ok(true)
+    }
+
+    async fn record_without_list(&self, orders: &[OrderNumber]) -> Result<(), StoreError> {
+        if orders.is_empty() {
+            return Ok(());
+        }
+        let now = now_text();
+        let mut tx = self.begin().await?;
+        for order in orders {
+            sqlx::query("insert into receipt_pairings (order_number, paired_at) values (?1, ?2)")
+                .bind(order.as_str())
+                .bind(&now)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| database_error("mark an order as an order with no list", e))?;
+        }
+        tx.commit()
+            .await
+            .map_err(|e| database_error("commit the orders with no list", e))
     }
 }
 

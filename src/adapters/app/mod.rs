@@ -27,6 +27,7 @@ use crate::adapters::receipts::seamless::MealParsers;
 use crate::adapters::recipe_page::RecipeSite;
 use crate::adapters::sqlite::SqliteStore;
 use crate::application::basket::{FillBasket, WhatWeBuy};
+use crate::application::comparison::PairReceipts;
 use crate::application::eaten::{EatenOptions, WhatWeEat};
 use crate::application::import::{ImportError, ImportMail};
 use crate::application::leave_out::{AskWhy, WhyState};
@@ -1130,6 +1131,10 @@ impl App {
                 .waiting_for_a_shop
                 .saturating_add(report.waiting_for_a_choice);
         }
+        // Each grocery order with no pairing gets the order list that waits for it, and the
+        // two are compared (ADR 0039). The receipts are stored already, so a pairing that
+        // fails does not make the import fail: the next import tries the same orders again.
+        PairReceipts::new(self.store.clone()).run().await.ok();
         // The receipts are read up to now: the screen "Next order" counts the days from
         // this time (ADR 0039). The receipts are stored already, so a time that cannot be
         // stored does not make the import fail: the screen then counts from an older sync.
