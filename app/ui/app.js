@@ -430,6 +430,13 @@ function renderOrdered(view) {
   byId("order-change").hidden = !ordered;
   byId("order-another").hidden = !ordered;
   byId("order-hint").hidden = !ordered;
+  // Why the rows cannot change: the list waits for the receipt of its order.
+  const waiting = byId("order-waiting");
+  waiting.hidden = !ordered;
+  waiting.textContent = ordered
+    ? "Waiting for order receipt. You marked this list as ordered on " + shortDay(view.order_list.saved_on, view.as_of)
+      + ", and it is locked until the receipt is read."
+    : "";
   for (const id of ["order-essentials", "order-extras", "order-remember", "order-additions"]) {
     const list = byId(id);
     list.classList.toggle("ordered", ordered);
