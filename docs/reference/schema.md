@@ -15,6 +15,9 @@ sources:
   - id: order-lists
     resource: ../../migrations-sqlite/0004_order_lists.sql
     title: The order lists, their comparison with a receipt, and the use of the window
+  - id: order-list-set-aside
+    resource: ../../migrations-sqlite/0005_order_list_set_aside.sql
+    title: Why an order list no longer holds the screen
   - id: values
     resource: ../../src/adapters/sqlite/values.rs
     title: How a value of the domain is a value of a column
@@ -46,7 +49,7 @@ The store is one SQLite file ([ADR 0032](/decisions/0032-the-store-is-one-sqlite
 | `list_additions` | What the user added to the next order by hand: text, reason (`AddReason`), day, and the product when the text names one. | `id` |
 | `leave_out_events` | One event of the question "Why?" for a suggested product that a person leaves out of the next order ([ADR 0038](/decisions/0038-the-program-asks-why-a-suggested-product-is-left-out.md)): the product, the kind (`LeaveOutEventKind`), the reason for the kind `reason` (`LeaveOutReason`), the day and the time. No row is deleted: a tick that is put back sets `taken_back_at` on the earlier rows of the product for the next order. The screen "Next order" writes the rows. | `id` |
 | `days_away` | The days on which the household is not at home, as the person gave them (ADR 0038): the first day, and the last day, which is empty until the person says that they are back. No command writes a log line with them. The screen "Next order" writes the rows. | `id` |
-| `order_lists` | One order list ([ADR 0039](/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md)): the day and the time when the person said "I'm ready to order", and its state (`OrderListState`): it waits, it got its receipt, it was not ordered, or a later list has its place. No row is deleted. No screen writes a row yet. | `id` |
+| `order_lists` | One order list ([ADR 0039](/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md)): the day and the time when the person said "I'm ready to order", and its state (`OrderListState`): it waits, it got its receipt, it was not ordered, or a later list has its place. `set_aside` (`SetAside`) says why a list that waits no longer holds the screen "Next order": the person changes it, or started another order. No row is deleted. "I'm ready to order" writes a row. | `id` |
 | `order_list_lines` | The lines of an order list, in the order of the screen: the text, the quantity, the product when the program knows it, the list of the screen that the row was in (`ListOrigin`), and how the receipt has the line (`BoughtBy`), which is empty before the comparison and for a line that was not bought. | `(list_id, line_no)` |
 | `order_list_answers` | What the person answered for a line that the receipt does not have (`NotBoughtAnswer`), with the time. Each answer is a row, and the latest one of a line counts. | `id` |
 | `receipt_pairings` | Which order list a grocery order was compared with; no list for an order that was placed without one. `done_at` is the time when the person answered or put away the lines that were not bought. | `order_number`; `list_id` unique |

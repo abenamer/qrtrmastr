@@ -28,7 +28,7 @@ use crate::domain::recipe_page::{DishName, ItemName, KeptRecipe, PageAddress, Pa
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
     AddReason, MessageKind, OrderListState, ParseOutcome, ParseState, Platform, SenderCheck,
-    SoldBy, SyncKind,
+    SetAside, SoldBy, SyncKind,
 };
 use crate::domain::swap::Swap;
 
@@ -1017,6 +1017,17 @@ pub trait OrderLists {
         &self,
         id: OrderListId,
         to: OrderListState,
+    ) -> Result<bool, StoreError>;
+    /// Sets the list `id` aside when it waits and holds the screen. `false` when it does
+    /// not wait, is set aside already or is not there: nothing changes then.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    async fn set_order_list_aside(
+        &self,
+        id: OrderListId,
+        why: SetAside,
     ) -> Result<bool, StoreError>;
 }
 

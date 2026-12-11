@@ -2497,3 +2497,234 @@ async fn an_import_that_ends_is_a_sync_and_the_screen_of_that_day_has_no_line() 
         .expect("the syncs");
     assert_eq!(kinds, [("takeout".to_owned(),)]);
 }
+
+// ---- "I'm ready to order" (ADR 0039).
+
+fn ticked(list: &str, key: i64) -> qrtrmastr::adapters::app::TickedRow {
+    qrtrmastr::adapters::app::TickedRow {
+        list: list.to_owned(),
+        key,
+    }
+}
+
+/// The order lists as the store holds them: the state and why a list was set aside, oldest
+/// first.
+async fn stored_lists(folder: &std::path::Path) -> Vec<(String, Option<String>)> {
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    let store = SqliteStore::open(&folder.join("qm.sqlite"))
+        .await
+        .expect("open");
+    sqlx::query_as("select state, set_aside from order_lists order by id")
+        .fetch_all(store.pool())
+        .await
+        .expect("the lists")
+}
+
+#[tokio::test]
+async fn ready_to_order_stores_the_ticked_rows_and_the_list_holds_the_screen() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let day = jiff::civil::date(2026, 3, 10);
+    let with_miso = app
+        .add_to_next_order("miso", "recipe", day)
+        .await
+        .expect("an addition");
+    let miso = with_miso.additions[0].id;
+    let tomatoes = with_miso.essentials[2].product;
+
+    let view = app
+        .ready_to_order(
+            &[
+                ticked("essentials", milk),
+                ticked("essentials", tomatoes),
+                ticked("additions", miso),
+                // A row that is named two times is one line.
+                ticked("essentials", milk),
+            ],
+            day,
+        )
+        .await
+        .expect("the list");
+
+    // The lines are the texts of the program: the name with its size, and the quantity.
+    assert_eq!(
+        serde_json::to_value(&view.order_list).expect("json"),
+        serde_json::json!({
+            "saved_on": "2026-03-10",
+            "lines": [
+                "3 x Lactaid 100% Lactose-Free Whole Milk, Carton (1/2 gallon)",
+                "1.06 lb x Beefsteak Tomatoes, Large",
+                "1 x miso",
+            ],
+        })
+    );
+    // The store has the list with the product of each row of the program, and none for
+    // the item that the person typed.
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    let store = SqliteStore::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    let lines: Vec<(String, Option<i64>, String)> = sqlx::query_as(
+        "select origin, product_id, quantity_text from order_list_lines order by line_no",
+    )
+    .fetch_all(store.pool())
+    .await
+    .expect("the lines");
+    assert_eq!(
+        lines,
+        [
+            ("essentials".to_owned(), Some(milk), "3".to_owned()),
+            (
+                "essentials".to_owned(),
+                Some(tomatoes),
+                "1.06 lb".to_owned()
+            ),
+            ("additions".to_owned(), None, "1".to_owned()),
+        ]
+    );
+
+    // While the list holds the screen, no tick and no addition changes (R3).
+    for refused in [
+        app.leave_out_of_next_order(milk, day).await,
+        app.put_back_on_next_order(milk, day).await,
+        app.add_to_next_order("salt", "recipe", day).await,
+        app.drop_from_next_order(miso, day).await,
+        app.ready_to_order(&[ticked("essentials", milk)], day).await,
+    ] {
+        let error = refused.expect_err("the screen is held");
+        assert!(matches!(error, AppError::Ordered), "{error:?}");
+    }
+    // Another `App` on the same file sees the same: the state is in the store.
+    let other = App::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    assert!(
+        other
+            .next_order(day)
+            .await
+            .expect("the screen")
+            .order_list
+            .is_some()
+    );
+    assert_eq!(
+        stored_lists(folder.path()).await,
+        [("waiting".to_owned(), None)]
+    );
+}
+
+#[tokio::test]
+async fn a_changed_list_takes_the_place_of_the_first_and_another_order_keeps_both() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let day = jiff::civil::date(2026, 3, 10);
+    let eggs = app.next_order(day).await.expect("the screen").essentials[1].product;
+    let some = |text: &str| Some(text.to_owned());
+
+    // With no list that holds the screen there is nothing to change.
+    for refused in [
+        app.change_what_i_ordered(day).await,
+        app.start_another_order(day).await,
+    ] {
+        let error = refused.expect_err("no list");
+        assert!(matches!(error, AppError::NothingOrdered), "{error:?}");
+    }
+
+    app.ready_to_order(&[ticked("essentials", milk)], day)
+        .await
+        .expect("the first list");
+    // "Change what I ordered": the screen is free, and the first list still waits (R6).
+    let free = app.change_what_i_ordered(day).await.expect("changed");
+    assert_eq!(free.order_list, None);
+    assert_eq!(
+        stored_lists(folder.path()).await,
+        [("waiting".to_owned(), some("changing"))]
+    );
+    app.leave_out_of_next_order(eggs, day)
+        .await
+        .expect("a tick can change again");
+
+    // The second list takes the place of the first, and the first is kept.
+    let second = app
+        .ready_to_order(
+            &[ticked("essentials", milk), ticked("essentials", eggs)],
+            day,
+        )
+        .await
+        .expect("the second list");
+    assert_eq!(
+        second.order_list.as_ref().map(|list| list.lines.len()),
+        Some(2)
+    );
+    assert_eq!(
+        stored_lists(folder.path()).await,
+        [
+            ("replaced".to_owned(), some("changing")),
+            ("waiting".to_owned(), None)
+        ]
+    );
+
+    // The screen has one sentence for the order that waits, and none for the list that was
+    // changed: its order was not placed.
+    assert_eq!(second.waiting_orders.len(), 1);
+    assert!(
+        second.waiting_orders[0].starts_with("Your order on ")
+            && second.waiting_orders[0].ends_with(" is waiting for a receipt"),
+        "{:?}",
+        second.waiting_orders
+    );
+
+    // "Start another order": the second list keeps waiting, and a third is stored (R7).
+    let another = app.start_another_order(day).await.expect("another");
+    assert_eq!(another.order_list, None);
+    // The list that was set aside still waits for its receipt, and the screen says so.
+    assert_eq!(another.waiting_orders.len(), 1);
+    app.ready_to_order(&[ticked("essentials", milk)], day)
+        .await
+        .expect("the third list");
+    assert_eq!(
+        stored_lists(folder.path()).await,
+        [
+            ("replaced".to_owned(), some("changing")),
+            ("waiting".to_owned(), some("another")),
+            ("waiting".to_owned(), None),
+        ]
+    );
+    // Two orders wait now: a sentence for each one.
+    assert_eq!(
+        app.next_order(day)
+            .await
+            .expect("the screen")
+            .waiting_orders
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn a_list_of_no_row_or_of_a_row_that_is_not_on_the_screen_is_refused_and_not_stored() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let day = jiff::civil::date(2026, 3, 10);
+
+    let error = app.ready_to_order(&[], day).await.expect_err("no row");
+    assert!(matches!(error, AppError::NothingTicked), "{error:?}");
+    for row in [
+        ticked("pantry", milk),
+        ticked("essentials", 9_999),
+        ticked("essentials", 0),
+        // The product is an essential, and no reminder and no addition has its number.
+        ticked("remember", milk),
+        ticked("additions", 77),
+    ] {
+        let error = app
+            .ready_to_order(&[ticked("essentials", milk), row.clone()], day)
+            .await
+            .expect_err("no such row");
+        assert!(matches!(error, AppError::NoRow), "{row:?}: {error:?}");
+    }
+    assert!(stored_lists(folder.path()).await.is_empty());
+    assert_eq!(
+        app.next_order(day).await.expect("the screen").order_list,
+        None
+    );
+}

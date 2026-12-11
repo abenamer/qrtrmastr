@@ -10,7 +10,7 @@ use std::sync::Mutex;
 
 use qrtrmastr::adapters::app::{
     App, EatenView, GmailView, GroceriesView, ImportView, KeptView, NextOrderView, ReadView,
-    RecipesView, ShopsView,
+    RecipesView, ShopsView, TickedRow,
 };
 use tauri::Manager;
 use tauri_plugin_dialog::DialogExt;
@@ -62,6 +62,41 @@ async fn drop_from_next_order(
     opened
         .app()?
         .drop_from_next_order(id, App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// "I'm ready to order": the ticked rows are stored as an order list.
+#[tauri::command]
+async fn ready_to_order(
+    opened: tauri::State<'_, Opened>,
+    ticked: Vec<TickedRow>,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .ready_to_order(&ticked, App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// "Change what I ordered": the order is not placed yet.
+#[tauri::command]
+async fn change_what_i_ordered(
+    opened: tauri::State<'_, Opened>,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .change_what_i_ordered(App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// "Start another order": the order list keeps waiting for its receipt.
+#[tauri::command]
+async fn start_another_order(opened: tauri::State<'_, Opened>) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .start_another_order(App::today())
         .await
         .map_err(|error| error.to_string())
 }
@@ -342,6 +377,9 @@ fn main() {
             next_order,
             add_to_next_order,
             drop_from_next_order,
+            ready_to_order,
+            change_what_i_ordered,
+            start_another_order,
             leave_out_of_next_order,
             say_why_left_out,
             put_back_on_next_order,

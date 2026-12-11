@@ -22,6 +22,7 @@
       <h1 id="order-title">Next order</h1>
       <p class="sub" id="order-sub">Reading your orders.</p>
       <div id="order-lists" hidden>
+        <div id="order-waiting" hidden></div>
         <p class="awaybar" id="order-sync" hidden>
           <span id="order-sync-text"></span>
           <button type="button" class="btn small" id="order-sync-go">Read new receipts</button>
@@ -49,9 +50,12 @@
           <button type="button" class="btn quiet" id="order-add">Add to the next order</button>
         </div>
         <div class="actions">
-          <button type="button" class="btn" id="order-copy">Copy ticked items</button>
+          <button type="button" class="btn" id="order-copy">I'm ready to order</button>
+          <button type="button" class="btn quiet" id="order-change" hidden>Change what I ordered</button>
+          <button type="button" class="btn quiet" id="order-another" hidden>Start another order</button>
           <span class="status" id="order-copied" role="status"></span>
         </div>
+        <p class="status" id="order-hint" hidden>The list is locked until its receipt is read. "Change what I ordered" is for the same order, not placed yet. "Start another order" is for a new delivery.</p>
         <textarea id="order-text" class="copytext" rows="8" readonly hidden aria-label="The ticked items"></textarea>
         <p class="status" id="order-stocked" hidden></p>
       </div>
@@ -128,6 +132,20 @@
     </section>
   </main>
 </div>
+<dialog id="order-warn" aria-labelledby="order-warn-title">
+  <form method="dialog">
+    <h3 id="order-warn-title">Change what you ordered?</h3>
+    <ul>
+      <li>Do this only if you have <b>not placed the order yet</b>.</li>
+      <li>If you already ordered, leave the list as it is: a change now makes the comparison with your receipt wrong.</li>
+      <li>The program has to ask because it is not connected to the shop's receipts yet. That is a future feature.</li>
+    </ul>
+    <div class="actions">
+      <button type="submit" class="btn" value="ok">I haven't ordered yet, change it</button>
+      <button type="submit" class="btn quiet" value="cancel">Leave it</button>
+    </div>
+  </form>
+</dialog>
 <dialog id="away" aria-labelledby="away-title">
   <form method="dialog">
     <h3 id="away-title">Which days are you away?</h3>

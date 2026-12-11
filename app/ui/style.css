@@ -50,6 +50,10 @@ h1 { font-size:21px; margin:0 0 2px; } .sub { color:var(--soft); margin:0 0 18px
 dialog { border:1px solid var(--line); border-radius:12px; background:var(--card); color:var(--ink); padding:18px 20px; width:min(420px, calc(100vw - 32px)); font:inherit; }
 dialog::backdrop { background:rgba(0,0,0,.45); }
 dialog h3 { margin:0 0 4px; font-size:16px; }
+dialog ul { margin:6px 0; padding-left:20px; color:var(--soft); }
+dialog li { padding:3px 0; }
+/* While an order list holds the screen (ADR 0039), the rows are as they were and cannot change. */
+.due.ordered .row { opacity:.55; }
 dialog p { margin:0 0 14px; color:var(--soft); }
 .check.wide { grid-column:1 / -1; margin:0; font-weight:400; }
 #home-find { font:inherit; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:8px; padding:6px 10px; width:min(320px, 100%); }

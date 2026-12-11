@@ -3281,3 +3281,61 @@ async fn the_store_knows_the_opening_before_this_one_and_the_end_of_the_last_syn
     );
     assert_eq!(count(&pool, "select count(*) from syncs").await, 2);
 }
+
+#[tokio::test]
+async fn a_list_that_waits_is_set_aside_one_time_and_keeps_waiting() {
+    use qrtrmastr::domain::states::SetAside;
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let line = || vec![OrderLine::new("miso", "1", None, ListOrigin::Additions).expect("a line")];
+    let id = store
+        .add_order_list(&a_list(10, line()))
+        .await
+        .expect("stored");
+    let read = |store: SqliteStore| async move {
+        store.order_list(id).await.expect("read").expect("the list")
+    };
+    assert!(read(store.clone()).await.holds_the_screen());
+
+    assert!(
+        store
+            .set_order_list_aside(id, SetAside::Another)
+            .await
+            .expect("set aside")
+    );
+    let list = read(store.clone()).await;
+    assert_eq!(
+        (list.state, list.set_aside),
+        (OrderListState::Waiting, Some(SetAside::Another))
+    );
+    assert!(!list.holds_the_screen());
+    // It still waits for its receipt.
+    assert_eq!(
+        store.waiting_order_lists().await.expect("the lists").len(),
+        1
+    );
+
+    // A list that is set aside is not set aside again, and a list that does not wait is not.
+    assert!(
+        !store
+            .set_order_list_aside(id, SetAside::Changing)
+            .await
+            .expect("refused")
+    );
+    assert_eq!(read(store.clone()).await.set_aside, Some(SetAside::Another));
+    let other = store
+        .add_order_list(&a_list(11, line()))
+        .await
+        .expect("stored");
+    let received = OrderListState::Waiting
+        .receive()
+        .expect("a list that waits");
+    assert!(store.move_order_list(other, received).await.expect("moved"));
+    assert!(
+        !store
+            .set_order_list_aside(other, SetAside::Changing)
+            .await
+            .expect("refused")
+    );
+}

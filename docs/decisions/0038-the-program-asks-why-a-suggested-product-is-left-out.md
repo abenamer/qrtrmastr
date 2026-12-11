@@ -4,7 +4,7 @@ title: The program asks why a suggested product is left out
 description: When the person takes the tick off an essential or an extra of the next order, the window asks why and offers nine reasons; what each reason tells the program about a habit, the expected lifetime of a product and the reminder at 80% of it, what is stored, what is left out, and the five steps.
 tags: [decision, recommendation, desktop, app]
 generated: { by: "process:claude-code", at: "2026-12-10T08:41:00Z" }
-updated: 2026-12-10
+updated: 2026-12-11
 sources:
   - id: screen
     resource: ../../app/ui/app.js
@@ -40,7 +40,7 @@ Accepted by the maintainer on 2026-12-10. Nothing is built.
 
 He decided each point of the Decision in an interview with a session on 2026-12-10, said "yes" to its summary, and accepted the record on the same day with the word "accepted". The points that he did not decide are in the Open questions, and none of them is a requirement.
 
-Changed on 2026-12-10, after the acceptance and after he saw the mock-up of step 1. He asked: "are these reasons and unticking events being saved in database for future analysis", and said: "they should be saved to database as part of the commit". He meant the commit of the code: the screen never asks without the store. So R6 and R7 keep each event and delete none, where the first text deleted an answer when the tick was put back, R19 marks an answer as taken back, and R25 is new. In step 3 a session found that only the essentials have a tick when the screen opens, where the first text and the mock-up gave the extras one too. R1 and R2 now name the essentials only, in line with his words that the question is "mostly about the default ticked items"; this change waits for his word. He tried the installer of step 3 on 2026-12-10 and said: "i ticked off an item and selected We have plenty to eat now and now every time i tick an item it automatically defaults and doesn't allow me to change selection -- every item needs to have its own individual way of selecting a reason for unticking". So R10 gives the reason to one product only, where the first text gave it to each later tick of the order, and R27 is new. The days away still give their reason with no question (R12), and the person can change it on the row. On the same day he answered the mock-up, which closed two open questions: R21 has the form of the reminder, and R26 is new. The reminder stops with no rule of its own: a new purchase starts the days again, and an answer "We still have it" makes the expected lifetime longer.
+Changed on 2026-12-10, after the acceptance and after he saw the mock-up of step 1. He asked: "are these reasons and unticking events being saved in database for future analysis", and said: "they should be saved to database as part of the commit". He meant the commit of the code: the screen never asks without the store. So R6 and R7 keep each event and delete none, where the first text deleted an answer when the tick was put back, R19 marks an answer as taken back, and R25 is new. In step 3 a session found that only the essentials have a tick when the screen opens, where the first text and the mock-up gave the extras one too. R1 and R2 now name the essentials only, in line with his words that the question is "mostly about the default ticked items"; this change waited for his word. On 2026-12-11 he tried the installer of pull request 100 and said: "it looks like you can tick extras and untick and you don't get asked why". So R1 names the extras again: an extra that the person ticked asks the question when the tick is taken off. He tried the installer of step 3 on 2026-12-10 and said: "i ticked off an item and selected We have plenty to eat now and now every time i tick an item it automatically defaults and doesn't allow me to change selection -- every item needs to have its own individual way of selecting a reason for unticking". So R10 gives the reason to one product only, where the first text gave it to each later tick of the order, and R27 is new. The days away still give their reason with no question (R12), and the person can change it on the row. On the same day he answered the mock-up, which closed two open questions: R21 has the form of the reminder, and R26 is new. The reminder stops with no rule of its own: a new purchase starts the days again, and an answer "We still have it" makes the expected lifetime longer.
 
 A record with the number 0038 is on the tag `archive/bake-off` and not on `main`. When that record comes to `main`, one of the two takes a new number.
 
@@ -65,8 +65,8 @@ A row that the program ticked is a guess about a habit. The person's "no" to tha
 
 **The question**
 
-* **R1.** When the person takes the tick off an essential on the screen "Next order", the system shall take the tick off at once and shall show the question "Why?" with the reasons of R3 for that row.
-* **R2.** The system shall ask the question for no other tick: not for an extra, a reminder, an addition or an ingredient of a recipe. An essential is the only row that the program ticks; a tick of another row is the person's own.
+* **R1.** When the person takes the tick off an essential or an extra on the screen "Next order", the system shall take the tick off at once and shall show the question "Why?" with the reasons of R3 for that row.
+* **R2.** The system shall ask the question for no other tick: not for a reminder, an addition or an ingredient of a recipe. An essential has the tick of the program when the screen opens. An extra has none: the person puts the tick on, and the question is asked when the person takes that tick off.
 * **R3.** The system shall offer nine reasons and no field for free text: "We still have it", "Bought it somewhere else", "We have plenty to eat right now", "We're away", "Out of season", "We stopped buying it", "We make it ourselves", "It's the wrong product" and "Not this time".
 * **R4.** When the person chooses a reason, the system shall store the product, the day and the reason.
 * **R5.** If the person chooses no reason, then the system shall store the tick that was taken off with "no reason given", and each other control of the screen shall work as before the question.
@@ -137,7 +137,7 @@ The seam of a test in the table is the method of `App` that the screen calls, wi
 
 | Requirement | Seam | The observation that passes or fails |
 | --- | --- | --- |
-| R1, R2 | The screen, by the mock-up of step 1 and by hand in step 3 | The question is below an essential whose tick was taken off, and below no other row. |
+| R1, R2 | The screen, by the mock-up of step 1 and by hand in step 3 | The question is below an essential or an extra whose tick was taken off, and below no other row. |
 | R3 | `App`, the view of the next order | The view names nine reasons, in the order of R3. |
 | R4 | `App` | After an answer, the store holds one row with the product, the day and the reason. |
 | R5 | `App` | A tick that is taken off with no reason gives a row "no reason given"; the view of the next order is the same as before. |

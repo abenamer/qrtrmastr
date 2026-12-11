@@ -178,13 +178,24 @@ function renderOrderRows(id, rows, ticked, view, none) {
   for (const row of rows) {
     const line = el("div", "row");
     const label = row.quantity + " x " + fullName(row);
-    // A row that the program ticks asks why when the person takes the tick off. A row
-    // that the person ticks themselves does not.
+    // An essential has the tick of the program, and an extra the tick of the person. Each
+    // asks why when the person takes the tick off.
     const box = ticked ? suggestedTick(row, label) : tickBox(id + "\n" + fullName(row), ticked, label);
+    if (!ticked) {
+      box.addEventListener("change", () => {
+        changing.delete(row.product);
+        // The page keeps the tick of an extra; the program keeps the answer.
+        if (!box.checked) changeOrder("leave_out_of_next_order", { product: row.product });
+        else if (row.left_out !== null) changeOrder("put_back_on_next_order", { product: row.product });
+      });
+    }
+    // What the page gives back for "I'm ready to order": the list and the product.
+    box.dataset.list = id === "order-essentials" ? "essentials" : "extras";
+    box.dataset.key = row.product;
     line.append(box, nameCell(row.name, row.size),
       el("span", "num recent", row.in_recent), el("span", "num last", shortDay(row.last_bought, view.as_of)),
       el("span", "num", row.quantity));
-    if (ticked && row.left_out !== null) {
+    if (row.left_out !== null) {
       const asks = row.left_out.value === null || changing.has(row.product);
       line.append(asks ? whyLine(row, view) : saidLine(row));
     }
@@ -202,7 +213,10 @@ function renderRemember(view) {
   for (const row of view.remember) {
     const line = el("div", "row");
     const detail = (row.size ? row.size + " \u00b7 " : "") + count(row.orders, "order", "orders");
-    line.append(tickBox("order-remember\n" + fullName(row), false, fullName(row)), nameCell(row.name, detail),
+    const box = tickBox("order-remember\n" + fullName(row), false, fullName(row));
+    box.dataset.list = "remember";
+    box.dataset.key = row.product;
+    line.append(box, nameCell(row.name, detail),
       el("span", "num recent", ""), el("span", "num last", shortDay(row.last_bought, view.as_of)), el("span", "num", ""));
     list.append(line);
   }
@@ -220,7 +234,10 @@ function renderAdditions(view) {
     const off = el("button", "btn small quiet", "Take off");
     off.type = "button";
     off.addEventListener("click", () => changeOrder("drop_from_next_order", { id: addition.id }));
-    line.append(tickBox("order-additions\n" + addition.id, true, addition.item),
+    const box = tickBox("order-additions\n" + addition.id, true, addition.item);
+    box.dataset.list = "additions";
+    box.dataset.key = addition.id;
+    line.append(box,
       nameCell(addition.item, addition.reason + ", added " + shortDay(addition.added_on, view.as_of)), off);
     list.append(line);
   }
@@ -246,6 +263,8 @@ function renderOrder(view) {
   renderOrderRows("order-extras", view.extras, false, view, "No extras yet.");
   renderRemember(view);
   renderAdditions(view);
+  // After the rows are drawn: the rows of a list that holds the screen cannot change.
+  renderOrdered(view);
   const reason = byId("order-reason");
   if (reason.options.length === 0) {
     for (const one of view.reasons) {
@@ -398,30 +417,90 @@ byId("order-add").addEventListener("click", async () => {
   if (await changeOrder("add_to_next_order", { item: item.value, reason: byId("order-reason").value })) item.value = "";
 });
 
-/** The ticked rows as lines of text. The text is shown, so that a person can copy it by
- *  hand when the window does not let the page write to the clipboard. */
+// ---- "I'm ready to order" (ADR 0039).
+
+/** While an order list holds the screen: the control says "Ordered", no row and no addition
+ *  can change, and two controls leave that state. The lines of the list are shown for a
+ *  copy. With no such list the screen is as before. */
+function renderOrdered(view) {
+  const ordered = view.order_list !== null;
+  const ready = byId("order-copy");
+  ready.textContent = ordered ? "Ordered" : "I'm ready to order";
+  ready.disabled = ordered;
+  byId("order-change").hidden = !ordered;
+  byId("order-another").hidden = !ordered;
+  byId("order-hint").hidden = !ordered;
+  // One line for each order that waits for its receipt, also for one that no longer holds
+  // the screen: the person sees why rows are locked and what the program waits for.
+  const waiting = byId("order-waiting");
+  waiting.replaceChildren();
+  waiting.hidden = view.waiting_orders.length === 0;
+  for (const sentence of view.waiting_orders) waiting.append(el("p", "awaybar", sentence + "."));
+  for (const id of ["order-essentials", "order-extras", "order-remember", "order-additions"]) {
+    const list = byId(id);
+    list.classList.toggle("ordered", ordered);
+    for (const control of list.querySelectorAll("input, button")) {
+      // A reason is an answer and no change of the list: "Why?" stays in use.
+      if (ordered && !control.closest(".why, .said")) control.disabled = true;
+    }
+  }
+  for (const id of ["order-item", "order-reason", "order-add"]) byId(id).disabled = ordered;
+  const text = byId("order-text");
+  if (ordered) {
+    text.value = view.order_list.lines.join("\n");
+    text.hidden = false;
+  }
+}
+
+/** Stores the ticked rows as an order list. The page names each row by its list and its
+ *  number, and the program writes the lines. The text is shown and selected, so that a
+ *  person can copy it by hand when the window does not let the page write to the
+ *  clipboard. */
 byId("order-copy").addEventListener("click", async () => {
-  const lines = [];
+  const ticked = [];
   for (const box of document.querySelectorAll("#order-lists input[type=checkbox]")) {
-    if (box.checked) lines.push(box.dataset.line);
+    if (box.checked && box.dataset.list) ticked.push({ list: box.dataset.list, key: Number(box.dataset.key) });
   }
   const text = byId("order-text");
   const said = byId("order-copied");
-  text.value = lines.join("\n");
-  text.hidden = lines.length === 0;
-  if (lines.length === 0) {
+  if (ticked.length === 0) {
+    text.hidden = true;
     said.textContent = "No item is ticked.";
     return;
   }
-  // The text is shown and selected first: the window may never answer the page about
-  // the clipboard.
+  said.textContent = "";
+  if (!(await changeOrder("ready_to_order", { ticked }))) return;
   text.select();
-  said.textContent = count(lines.length, "item", "items") + " below. Copy the selected text.";
+  said.textContent = "List of " + count(ticked.length, "item", "items") + " saved. Copy the selected text.";
   try {
     await navigator.clipboard.writeText(text.value);
-    said.textContent = "Copied " + count(lines.length, "item", "items") + ".";
+    said.textContent = "List of " + count(ticked.length, "item", "items") + " saved and copied.";
   } catch (error) {
     // The text below is what the person copies.
+  }
+});
+
+byId("order-change").addEventListener("click", () => {
+  // The dialog keeps the value of its last close; the Escape key sets none.
+  byId("order-warn").returnValue = "";
+  byId("order-warn").showModal();
+});
+
+byId("order-warn").addEventListener("close", async () => {
+  if (byId("order-warn").returnValue !== "ok") return;
+  if (await changeOrder("change_what_i_ordered")) {
+    byId("order-text").hidden = true;
+    byId("order-copied").textContent = "Change the ticks, then press \"I'm ready to order\" again. The earlier list is kept.";
+  }
+});
+
+byId("order-another").addEventListener("click", async () => {
+  if (await changeOrder("start_another_order")) {
+    // A new list starts with the ticks of the program, not with the ones of the last list.
+    orderTicks.clear();
+    loadOrder();
+    byId("order-text").hidden = true;
+    byId("order-copied").textContent = "A new list. Your earlier list still waits for its receipt.";
   }
 });
 

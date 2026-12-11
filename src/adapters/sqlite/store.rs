@@ -37,7 +37,7 @@ use crate::domain::recipe_page::{DishName, ITEM_RULE_VERSION, ItemName, KeptReci
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
     AddReason, KeyKind, LeaveOutEventKind, LeaveOutReason, ListOrigin, MessageKind, OrderListState,
-    ParseState, Platform, SoldBy, SyncKind,
+    ParseState, Platform, SetAside, SoldBy, SyncKind,
 };
 use crate::domain::swap::Swap;
 
@@ -598,13 +598,18 @@ impl SqliteStore {
     /// The stored list of one row of `order_lists`, with its lines.
     async fn stored_order_list(
         &self,
-        (id, saved_on, state): (i64, String, String),
+        (id, saved_on, saved_at, state, set_aside): (i64, String, String, String, Option<String>),
     ) -> Result<StoredOrderList, StoreError> {
         let invalid = |e: &dyn std::fmt::Display| invalid_row("order_lists", id, e);
         Ok(StoredOrderList {
             id: OrderListId::new(id).map_err(|e| invalid(&e))?,
             saved_on: date("order_lists", id, &saved_on)?,
+            saved_at: time("order_lists", id, &saved_at)?,
             state: state.parse::<OrderListState>().map_err(|e| invalid(&e))?,
+            set_aside: set_aside
+                .map(|text| text.parse::<SetAside>())
+                .transpose()
+                .map_err(|e| invalid(&e))?,
             lines: self.order_lines(id).await?,
         })
     }
@@ -645,12 +650,13 @@ impl OrderLists for SqliteStore {
     }
 
     async fn order_list(&self, id: OrderListId) -> Result<Option<StoredOrderList>, StoreError> {
-        let row: Option<(i64, String, String)> =
-            sqlx::query_as("select id, saved_on, state from order_lists where id = ?1")
-                .bind(id.get())
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| database_error("read an order list", e))?;
+        let row: Option<(i64, String, String, String, Option<String>)> = sqlx::query_as(
+            "select id, saved_on, saved_at, state, set_aside from order_lists where id = ?1",
+        )
+        .bind(id.get())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| database_error("read an order list", e))?;
         match row {
             Some(row) => Ok(Some(self.stored_order_list(row).await?)),
             None => Ok(None),
@@ -658,8 +664,9 @@ impl OrderLists for SqliteStore {
     }
 
     async fn waiting_order_lists(&self) -> Result<Vec<StoredOrderList>, StoreError> {
-        let rows: Vec<(i64, String, String)> = sqlx::query_as(
-            "select id, saved_on, state from order_lists where state = ?1 order by saved_on, id",
+        let rows: Vec<(i64, String, String, String, Option<String>)> = sqlx::query_as(
+            "select id, saved_on, saved_at, state, set_aside from order_lists where state = ?1 \
+              order by saved_on, id",
         )
         .bind(OrderListState::Waiting.as_str())
         .fetch_all(&self.pool)
@@ -685,6 +692,24 @@ impl OrderLists for SqliteStore {
             .execute(&self.pool)
             .await
             .map_err(|e| database_error("change the state of an order list", e))?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn set_order_list_aside(
+        &self,
+        id: OrderListId,
+        why: SetAside,
+    ) -> Result<bool, StoreError> {
+        let done = sqlx::query(
+            "update order_lists set set_aside = ?1 \
+              where id = ?2 and state = ?3 and set_aside is null",
+        )
+        .bind(why.as_str())
+        .bind(id.get())
+        .bind(OrderListState::Waiting.as_str())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| database_error("set an order list aside", e))?;
         Ok(done.rows_affected() == 1)
     }
 }
