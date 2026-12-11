@@ -36,7 +36,7 @@ use crate::application::meals::ParseMeals;
 use crate::application::migrate::Migrate;
 use crate::application::order_list::ReadyToOrder;
 use crate::application::parse::ParsePending;
-use crate::application::ports::Usage;
+use crate::application::ports::{Comparisons, OrderLists, Usage};
 use crate::application::ports::{
     KeptRecipes, MailSource, MailStream, PageError, ProductLabel, RawMessageStore, RecipePages,
     ShopChoices, StoreError,
@@ -45,18 +45,20 @@ use crate::application::recipe_kept::{RecipeError, Recipes};
 use crate::application::recommend::{Due, HabitOptions, HabitReport, HabitRow, ReminderRow};
 use crate::domain::basket::is_the_thing;
 use crate::domain::eaten::{Eaten, OptionCount};
-use crate::domain::ids::{AdditionId, ProductId};
+use crate::domain::ids::{AdditionId, OrderListId, ProductId};
 use crate::domain::leave_out::{Answer, DaysAway, DaysAwayError};
 use crate::domain::list::{Addition, ItemText, ItemTextError};
 use crate::domain::meal::MealName;
-use crate::domain::order_list::{NewOrderList, OrderLine, OrderLineError, StoredOrderList};
+use crate::domain::order_list::{
+    NewOrderList, OpenDifferences, OrderLine, OrderLineError, StoredOrderList,
+};
 use crate::domain::recipe::RecipeBook;
 use crate::domain::recipe_page::{
     DishName, Doubt, KeptRecipe, PageAddress, PageRecipe, doubts, item_of,
 };
 use crate::domain::recommend::{Thresholds, days_between};
 use crate::domain::states::{
-    AddReason, LeaveOutReason, ListOrigin, Platform, SetAside, SoldBy, SyncKind,
+    AddReason, LeaveOutReason, ListOrigin, NotBoughtAnswer, Platform, SetAside, SoldBy, SyncKind,
 };
 use crate::domain::usage::SyncLine;
 
@@ -118,6 +120,13 @@ pub enum AppError {
     /// A row that the page named is not on the screen "Next order" of this day.
     #[error("a ticked row is no longer on the screen; open the screen again")]
     NoRow,
+    /// The number that the screen gave back is no order list that the question is about.
+    #[error("that order is no longer on the screen; open the screen again")]
+    NoOrderList,
+    /// The text that the screen gave back is none of the answers for a line that was not
+    /// bought, or the list has no such line.
+    #[error("that is no answer for an item that was not on the receipt")]
+    NoAnswer,
     /// A row of the screen is no line of an order list.
     #[error("a row cannot be stored: {0}")]
     NoLine(#[from] OrderLineError),
@@ -576,6 +585,12 @@ pub struct NextOrderView {
     /// One sentence for each order list that waits for its receipt, the oldest first:
     /// `Your order on 12/25/2026 at 3 PM is waiting for a receipt`.
     pub waiting_orders: Vec<String>,
+    /// The order list with no receipt that the screen asks about, "Did you place the
+    /// order?" (R16 of ADR 0039); `null` when it asks about none.
+    pub placed_question: Option<PlacedQuestionView>,
+    /// The compared order lists with lines that the receipt does not have, the oldest
+    /// first, until the person puts them away.
+    pub differences: Vec<DifferencesView>,
     /// What the screen says when the receipts were not read today (ADR 0039); `null` when
     /// a sync ended today.
     pub sync: Option<SyncLineView>,
@@ -607,6 +622,101 @@ impl OrderListView {
                 .lines
                 .iter()
                 .map(|line| format!("{} x {}", line.quantity(), line.text()))
+                .collect(),
+        }
+    }
+}
+
+/// The order list that the screen asks about: it has no receipt after a sync.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct PlacedQuestionView {
+    /// The number of the list, which the page gives back with the answer.
+    pub list: i64,
+    /// The day on which the person said "I'm ready to order", `2026-12-03`.
+    pub saved_on: String,
+}
+
+/// The lines of one compared order list that the receipt does not have.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct DifferencesView {
+    /// The number of the list, which the page gives back.
+    pub list: i64,
+    /// The day on which the person said "I'm ready to order", `2026-12-03`.
+    pub saved_on: String,
+    /// The lines, in the order of the list.
+    pub lines: Vec<NotBoughtView>,
+}
+
+/// One line that was on the order list and not on the receipt.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct NotBoughtView {
+    /// The number of the line in its list, which the page gives back.
+    pub line_no: i64,
+    /// The text of the line.
+    pub text: String,
+    /// The answer of the person; `null` when none was given.
+    pub answer: Option<ReasonView>,
+    /// Where the item is in the next order: `essential` when its product is an essential,
+    /// `added` when an addition has it; `null` when the person can add it.
+    pub in_next_order: Option<String>,
+}
+
+/// The item of an addition for a line that was not bought: the text of the line, cut to the
+/// length that an addition holds. `None` when the text is no item.
+fn item_of_line(text: &str) -> Option<ItemText> {
+    let cut: String = text
+        .chars()
+        .take(crate::domain::list::ITEM_TEXT_MAX)
+        .collect();
+    ItemText::parse(&cut).ok()
+}
+
+/// The answer for a line that was not bought, as the screen says it.
+fn answer_view(answer: NotBoughtAnswer) -> ReasonView {
+    ReasonView {
+        value: answer.as_str().to_owned(),
+        phrase: match answer {
+            NotBoughtAnswer::Forgot => "I forgot",
+            NotBoughtAnswer::ShopDidNotHaveIt => "The shop didn't have it",
+        }
+        .to_owned(),
+    }
+}
+
+impl DifferencesView {
+    fn of(open: &OpenDifferences, report: &HabitReport) -> Self {
+        Self {
+            list: open.list.get(),
+            saved_on: open.saved_on.to_string(),
+            lines: open
+                .lines
+                .iter()
+                .map(|line| {
+                    let essential = line.product.is_some_and(|product| {
+                        report
+                            .essentials
+                            .iter()
+                            .any(|row| row.product.id == product)
+                    });
+                    // The same words as "Add to next order" makes, or the same product.
+                    let item = item_of_line(&line.text);
+                    let added = report.additions.iter().any(|addition| {
+                        item.as_ref() == Some(&addition.item)
+                            || (line.product.is_some() && addition.product == line.product)
+                    });
+                    NotBoughtView {
+                        line_no: line.line_no,
+                        text: line.text.clone(),
+                        answer: line.answer.map(answer_view),
+                        in_next_order: if essential {
+                            Some("essential".to_owned())
+                        } else if added {
+                            Some("added".to_owned())
+                        } else {
+                            None
+                        },
+                    }
+                })
                 .collect(),
         }
     }
@@ -881,6 +991,8 @@ impl NextOrderView {
         sync: Option<SyncLineView>,
         order_list: Option<OrderListView>,
         waiting_orders: Vec<String>,
+        placed_question: Option<PlacedQuestionView>,
+        differences: Vec<DifferencesView>,
     ) -> Self {
         let rows = |rows: &[HabitRow]| rows.iter().map(|row| OrderRowView::of(row, why)).collect();
         Self {
@@ -917,6 +1029,8 @@ impl NextOrderView {
                 .collect(),
             order_list,
             waiting_orders,
+            placed_question,
+            differences,
             sync,
             leave_out_reasons: LeaveOutReason::ALL
                 .iter()
@@ -1356,12 +1470,32 @@ impl App {
                 waiting_sentence(local.datetime())
             })
             .collect();
+        // The oldest order list with no receipt after a sync: the person is asked about it.
+        let last_sync = self.store.last_sync().await?;
+        let placed_question = lists
+            .waiting()
+            .await?
+            .iter()
+            .find(|list| list.asks_if_placed(as_of, last_sync))
+            .map(|list| PlacedQuestionView {
+                list: list.id.get(),
+                saved_on: list.saved_on.to_string(),
+            });
+        let differences = self
+            .store
+            .open_differences()
+            .await?
+            .iter()
+            .map(|open| DifferencesView::of(open, &report))
+            .collect();
         Ok(NextOrderView::of(
             &report,
             &why,
             sync,
             holding.as_ref().map(OrderListView::of),
             waiting,
+            placed_question,
+            differences,
         ))
     }
 
@@ -1423,6 +1557,124 @@ impl App {
             .save(&list)
             .await?
             .ok_or(AppError::Ordered)?;
+        self.next_order(today).await
+    }
+
+    /// "Yes, it's still coming": the order of a list with no receipt was placed. The list
+    /// keeps waiting, and the screen asks again only after a later sync (R17).
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NoOrderList`] when `list` is no order list that waits.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn order_is_still_coming(
+        &self,
+        list: i64,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        let list = OrderListId::new(list).map_err(|_| AppError::NoOrderList)?;
+        if !self.store.say_still_coming(list, Self::now()).await? {
+            return Err(AppError::NoOrderList);
+        }
+        self.next_order(today).await
+    }
+
+    /// "No, I didn't order": the list is marked as not ordered, gets no receipt after
+    /// that, and no longer holds the screen (R18). The list is kept.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NoOrderList`] when `list` is no order list that waits.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn order_was_not_placed(
+        &self,
+        list: i64,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        let id = OrderListId::new(list).map_err(|_| AppError::NoOrderList)?;
+        let stored = self
+            .store
+            .order_list(id)
+            .await?
+            .ok_or(AppError::NoOrderList)?;
+        let not_ordered = stored
+            .state
+            .not_ordered()
+            .map_err(|_| AppError::NoOrderList)?;
+        if !self.store.move_order_list(id, not_ordered).await? {
+            return Err(AppError::NoOrderList);
+        }
+        self.next_order(today).await
+    }
+
+    /// The person answered for a line that was on an order list and not on its receipt:
+    /// `forgot` or `shop-did-not-have-it`. An earlier answer of the line is kept.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NoOrderList`] when `list` is no number of an order list.
+    /// - [`AppError::NoAnswer`] when `answer` is no answer, or the list has no such line
+    ///   that was not bought. Nothing is stored.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn answer_not_bought(
+        &self,
+        list: i64,
+        line_no: i64,
+        answer: &str,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        let list = OrderListId::new(list).map_err(|_| AppError::NoOrderList)?;
+        let answer: NotBoughtAnswer = answer.parse().map_err(|_| AppError::NoAnswer)?;
+        if !self.store.answer_not_bought(list, line_no, answer).await? {
+            return Err(AppError::NoAnswer);
+        }
+        self.next_order(today).await
+    }
+
+    /// "Add to next order" for a line that was not bought: the text of the line becomes an
+    /// addition. The program adds nothing by itself (R26).
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NoOrderList`] when the list has no such line on the screen.
+    /// - [`AppError::Ordered`] when an order list holds the screen.
+    /// - [`AppError::NoItem`] when the text of the line is no item of an addition.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn add_not_bought_to_next_order(
+        &self,
+        list: i64,
+        line_no: i64,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        let open = self.store.open_differences().await?;
+        let text = open
+            .iter()
+            .filter(|differences| differences.list.get() == list)
+            .flat_map(|differences| &differences.lines)
+            .find(|line| line.line_no == line_no)
+            .and_then(|line| item_of_line(&line.text))
+            .ok_or(AppError::NoOrderList)?;
+        // The item ran out or never came: the reason of an addition that says so.
+        self.add_to_next_order(text.as_str(), AddReason::OutOfStock.as_str(), today)
+            .await
+    }
+
+    /// "Done with this order": the lines of a compared list that were not bought are put
+    /// away, and the screen shows them no more. The answers are kept.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NoOrderList`] when `list` has no lines on the screen.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn done_with_order(
+        &self,
+        list: i64,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        let list = OrderListId::new(list).map_err(|_| AppError::NoOrderList)?;
+        if !self.store.finish_differences(list).await? {
+            return Err(AppError::NoOrderList);
+        }
         self.next_order(today).await
     }
 
@@ -2092,6 +2344,8 @@ mod tests {
                 &WhyState::empty(report.as_of),
                 None,
                 None,
+                Vec::new(),
+                None,
                 Vec::new()
             ))
             .expect("json"),
@@ -2123,6 +2377,8 @@ mod tests {
                 ],
                 "order_list": null,
                 "waiting_orders": [],
+                "placed_question": null,
+                "differences": [],
                 "sync": null,
                 "leave_out_reasons": [
                     { "value": "still-have-it", "phrase": "We still have it" },
@@ -2149,6 +2405,8 @@ mod tests {
                 &with_essentials,
                 &WhyState::empty(with_essentials.as_of),
                 None,
+                None,
+                Vec::new(),
                 None,
                 Vec::new()
             )

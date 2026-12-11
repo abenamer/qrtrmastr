@@ -23,13 +23,13 @@ use crate::domain::leave_out::{DaysAway, Happened, LeaveOutEvent, StoredDaysAway
 use crate::domain::list::{Addition, ItemText};
 use crate::domain::meal::{MealName, MealReceipt};
 use crate::domain::merge::{AliasFacts, Move};
-use crate::domain::order_list::{NamedProduct, NewOrderList, StoredOrderList};
+use crate::domain::order_list::{NamedProduct, NewOrderList, OpenDifferences, StoredOrderList};
 use crate::domain::receipt::Receipt;
 use crate::domain::recipe_page::{DishName, ItemName, KeptRecipe, PageAddress, PageRecipe};
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
-    AddReason, BoughtBy, MessageKind, OrderListState, ParseOutcome, ParseState, Platform,
-    SenderCheck, SetAside, SoldBy, SyncKind,
+    AddReason, BoughtBy, MessageKind, NotBoughtAnswer, OrderListState, ParseOutcome, ParseState,
+    Platform, SenderCheck, SetAside, SoldBy, SyncKind,
 };
 use crate::domain::swap::Swap;
 
@@ -1137,4 +1137,39 @@ pub trait Comparisons {
     /// - [`StoreError::Database`] when the connection or a statement fails. No order of
     ///   the call is marked then.
     async fn record_without_list(&self, orders: &[OrderNumber]) -> Result<(), StoreError>;
+    /// The compared order lists that have lines that were not bought and that the person
+    /// did not put away, the oldest first, each with those lines and their latest answers.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or a statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored value is not one that the domain accepts.
+    async fn open_differences(&self) -> Result<Vec<OpenDifferences>, StoreError>;
+    /// Stores an answer for a line that was not bought, with the time of the call. The
+    /// earlier answers of the line are kept. `false` when the list has no such line that
+    /// was not bought: nothing is stored then.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or a statement fails.
+    async fn answer_not_bought(
+        &self,
+        list: OrderListId,
+        line_no: i64,
+        answer: NotBoughtAnswer,
+    ) -> Result<bool, StoreError>;
+    /// Puts the lines of a compared list away: the screen shows them no more. The answers
+    /// are kept. `false` when the list has no comparison that is still shown.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    async fn finish_differences(&self, list: OrderListId) -> Result<bool, StoreError>;
+    /// Stores that the person said at `at` that the order of a list that waits is still
+    /// coming. `false` when the list does not wait.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    async fn say_still_coming(&self, list: OrderListId, at: Timestamp) -> Result<bool, StoreError>;
 }

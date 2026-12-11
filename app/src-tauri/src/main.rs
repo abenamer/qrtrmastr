@@ -101,6 +101,74 @@ async fn start_another_order(opened: tauri::State<'_, Opened>) -> Result<NextOrd
         .map_err(|error| error.to_string())
 }
 
+/// "Yes, it's still coming": the order of a list with no receipt was placed.
+#[tauri::command]
+async fn order_is_still_coming(
+    opened: tauri::State<'_, Opened>,
+    list: i64,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .order_is_still_coming(list, App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// "No, I didn't order": the list gets no receipt.
+#[tauri::command]
+async fn order_was_not_placed(
+    opened: tauri::State<'_, Opened>,
+    list: i64,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .order_was_not_placed(list, App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// The answer for a line that was on an order list and not on its receipt.
+#[tauri::command]
+async fn answer_not_bought(
+    opened: tauri::State<'_, Opened>,
+    list: i64,
+    line: i64,
+    answer: String,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .answer_not_bought(list, line, &answer, App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// "Add to next order" for a line that was not bought.
+#[tauri::command]
+async fn add_not_bought_to_next_order(
+    opened: tauri::State<'_, Opened>,
+    list: i64,
+    line: i64,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .add_not_bought_to_next_order(list, line, App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// "Done with this order": the lines that were not bought are put away.
+#[tauri::command]
+async fn done_with_order(
+    opened: tauri::State<'_, Opened>,
+    list: i64,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .done_with_order(list, App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// The person took the tick off a suggested product of the next order.
 #[tauri::command]
 async fn leave_out_of_next_order(
@@ -380,6 +448,11 @@ fn main() {
             ready_to_order,
             change_what_i_ordered,
             start_another_order,
+            order_is_still_coming,
+            order_was_not_placed,
+            answer_not_bought,
+            add_not_bought_to_next_order,
+            done_with_order,
             leave_out_of_next_order,
             say_why_left_out,
             put_back_on_next_order,
