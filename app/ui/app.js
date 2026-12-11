@@ -178,16 +178,24 @@ function renderOrderRows(id, rows, ticked, view, none) {
   for (const row of rows) {
     const line = el("div", "row");
     const label = row.quantity + " x " + fullName(row);
-    // A row that the program ticks asks why when the person takes the tick off. A row
-    // that the person ticks themselves does not.
+    // An essential has the tick of the program, and an extra the tick of the person. Each
+    // asks why when the person takes the tick off.
     const box = ticked ? suggestedTick(row, label) : tickBox(id + "\n" + fullName(row), ticked, label);
+    if (!ticked) {
+      box.addEventListener("change", () => {
+        changing.delete(row.product);
+        // The page keeps the tick of an extra; the program keeps the answer.
+        if (!box.checked) changeOrder("leave_out_of_next_order", { product: row.product });
+        else if (row.left_out !== null) changeOrder("put_back_on_next_order", { product: row.product });
+      });
+    }
     // What the page gives back for "I'm ready to order": the list and the product.
     box.dataset.list = id === "order-essentials" ? "essentials" : "extras";
     box.dataset.key = row.product;
     line.append(box, nameCell(row.name, row.size),
       el("span", "num recent", row.in_recent), el("span", "num last", shortDay(row.last_bought, view.as_of)),
       el("span", "num", row.quantity));
-    if (ticked && row.left_out !== null) {
+    if (row.left_out !== null) {
       const asks = row.left_out.value === null || changing.has(row.product);
       line.append(asks ? whyLine(row, view) : saidLine(row));
     }
