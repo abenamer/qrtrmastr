@@ -598,12 +598,13 @@ impl SqliteStore {
     /// The stored list of one row of `order_lists`, with its lines.
     async fn stored_order_list(
         &self,
-        (id, saved_on, state, set_aside): (i64, String, String, Option<String>),
+        (id, saved_on, saved_at, state, set_aside): (i64, String, String, String, Option<String>),
     ) -> Result<StoredOrderList, StoreError> {
         let invalid = |e: &dyn std::fmt::Display| invalid_row("order_lists", id, e);
         Ok(StoredOrderList {
             id: OrderListId::new(id).map_err(|e| invalid(&e))?,
             saved_on: date("order_lists", id, &saved_on)?,
+            saved_at: time("order_lists", id, &saved_at)?,
             state: state.parse::<OrderListState>().map_err(|e| invalid(&e))?,
             set_aside: set_aside
                 .map(|text| text.parse::<SetAside>())
@@ -649,12 +650,13 @@ impl OrderLists for SqliteStore {
     }
 
     async fn order_list(&self, id: OrderListId) -> Result<Option<StoredOrderList>, StoreError> {
-        let row: Option<(i64, String, String, Option<String>)> =
-            sqlx::query_as("select id, saved_on, state, set_aside from order_lists where id = ?1")
-                .bind(id.get())
-                .fetch_optional(&self.pool)
-                .await
-                .map_err(|e| database_error("read an order list", e))?;
+        let row: Option<(i64, String, String, String, Option<String>)> = sqlx::query_as(
+            "select id, saved_on, saved_at, state, set_aside from order_lists where id = ?1",
+        )
+        .bind(id.get())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|e| database_error("read an order list", e))?;
         match row {
             Some(row) => Ok(Some(self.stored_order_list(row).await?)),
             None => Ok(None),
@@ -662,8 +664,8 @@ impl OrderLists for SqliteStore {
     }
 
     async fn waiting_order_lists(&self) -> Result<Vec<StoredOrderList>, StoreError> {
-        let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
-            "select id, saved_on, state, set_aside from order_lists where state = ?1 \
+        let rows: Vec<(i64, String, String, String, Option<String>)> = sqlx::query_as(
+            "select id, saved_on, saved_at, state, set_aside from order_lists where state = ?1 \
               order by saved_on, id",
         )
         .bind(OrderListState::Waiting.as_str())

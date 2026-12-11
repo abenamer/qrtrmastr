@@ -572,6 +572,9 @@ pub struct NextOrderView {
     /// The order list that holds the screen (ADR 0039); `null` when the person can change
     /// the ticks. While it is there, the screen shows "Ordered" and changes no tick.
     pub order_list: Option<OrderListView>,
+    /// One sentence for each order list that waits for its receipt, the oldest first:
+    /// `Your order on 12/25/2026 at 3 PM is waiting for a receipt`.
+    pub waiting_orders: Vec<String>,
     /// What the screen says when the receipts were not read today (ADR 0039); `null` when
     /// a sync ended today.
     pub sync: Option<SyncLineView>,
@@ -606,6 +609,27 @@ impl OrderListView {
                 .collect(),
         }
     }
+}
+
+/// The sentence of the screen for an order list that waits, from the day and the time at
+/// which it was stored, in the time zone of the computer: the month, the day and the year,
+/// and the hour of a clock of 12 hours, with the minutes when they are not zero.
+fn waiting_sentence(stored: jiff::civil::DateTime) -> String {
+    let hour = match stored.hour() % 12 {
+        0 => 12,
+        hour => hour,
+    };
+    let half = if stored.hour() < 12 { "AM" } else { "PM" };
+    let time = match stored.minute() {
+        0 => format!("{hour} {half}"),
+        minute => format!("{hour}:{minute:02} {half}"),
+    };
+    format!(
+        "Your order on {}/{}/{} at {time} is waiting for a receipt",
+        stored.month(),
+        stored.day(),
+        stored.year()
+    )
 }
 
 /// One row that the person ticked, as the page names it for "I'm ready to order". The
@@ -855,6 +879,7 @@ impl NextOrderView {
         why: &WhyState,
         sync: Option<SyncLineView>,
         order_list: Option<OrderListView>,
+        waiting_orders: Vec<String>,
     ) -> Self {
         let rows = |rows: &[HabitRow]| rows.iter().map(|row| OrderRowView::of(row, why)).collect();
         Self {
@@ -890,6 +915,7 @@ impl NextOrderView {
                 })
                 .collect(),
             order_list,
+            waiting_orders,
             sync,
             leave_out_reasons: LeaveOutReason::ALL
                 .iter()
@@ -1312,12 +1338,25 @@ impl App {
         let report = self.habit_report(as_of).await?;
         let why = AskWhy::new(self.store.clone()).state(as_of).await?;
         let sync = self.sync_line(as_of).await?;
-        let holding = ReadyToOrder::new(self.store.clone()).holding().await?;
+        let lists = ReadyToOrder::new(self.store.clone());
+        let holding = lists.holding().await?;
+        let waiting = lists
+            .waiting()
+            .await?
+            .iter()
+            .map(|list| {
+                let local = list
+                    .saved_at
+                    .to_zoned_datetime(jiff::tz::TimeZone::system());
+                waiting_sentence(local.datetime())
+            })
+            .collect();
         Ok(NextOrderView::of(
             &report,
             &why,
             sync,
             holding.as_ref().map(OrderListView::of),
+            waiting,
         ))
     }
 
@@ -2047,7 +2086,8 @@ mod tests {
                 &report,
                 &WhyState::empty(report.as_of),
                 None,
-                None
+                None,
+                Vec::new()
             ))
             .expect("json"),
             serde_json::json!({
@@ -2077,6 +2117,7 @@ mod tests {
                     { "value": "repeat-favorite", "phrase": "repeat favorite" },
                 ],
                 "order_list": null,
+                "waiting_orders": [],
                 "sync": null,
                 "leave_out_reasons": [
                     { "value": "still-have-it", "phrase": "We still have it" },
@@ -2103,10 +2144,31 @@ mod tests {
                 &with_essentials,
                 &WhyState::empty(with_essentials.as_of),
                 None,
-                None
+                None,
+                Vec::new()
             )
             .recent_orders,
             12
+        );
+    }
+
+    #[test]
+    fn the_sentence_of_a_waiting_order_has_the_day_and_the_hour_of_a_clock_of_12_hours() {
+        let at = |hour, minute| jiff::civil::date(2026, 12, 25).at(hour, minute, 0, 0);
+        assert_eq!(
+            waiting_sentence(at(15, 0)),
+            "Your order on 12/25/2026 at 3 PM is waiting for a receipt"
+        );
+        assert_eq!(
+            waiting_sentence(at(9, 5)),
+            "Your order on 12/25/2026 at 9:05 AM is waiting for a receipt"
+        );
+        // Midnight and noon are 12, and a day and a month of one digit have one digit.
+        assert!(waiting_sentence(at(0, 0)).contains(" at 12 AM "));
+        assert!(waiting_sentence(at(12, 30)).contains(" at 12:30 PM "));
+        assert!(
+            waiting_sentence(jiff::civil::date(2027, 1, 2).at(23, 59, 0, 0))
+                .starts_with("Your order on 1/2/2027 at 11:59 PM ")
         );
     }
 

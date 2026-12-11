@@ -2663,9 +2663,21 @@ async fn a_changed_list_takes_the_place_of_the_first_and_another_order_keeps_bot
         ]
     );
 
+    // The screen has one sentence for the order that waits, and none for the list that was
+    // changed: its order was not placed.
+    assert_eq!(second.waiting_orders.len(), 1);
+    assert!(
+        second.waiting_orders[0].starts_with("Your order on ")
+            && second.waiting_orders[0].ends_with(" is waiting for a receipt"),
+        "{:?}",
+        second.waiting_orders
+    );
+
     // "Start another order": the second list keeps waiting, and a third is stored (R7).
     let another = app.start_another_order(day).await.expect("another");
     assert_eq!(another.order_list, None);
+    // The list that was set aside still waits for its receipt, and the screen says so.
+    assert_eq!(another.waiting_orders.len(), 1);
     app.ready_to_order(&[ticked("essentials", milk)], day)
         .await
         .expect("the third list");
@@ -2676,6 +2688,15 @@ async fn a_changed_list_takes_the_place_of_the_first_and_another_order_keeps_bot
             ("waiting".to_owned(), some("another")),
             ("waiting".to_owned(), None),
         ]
+    );
+    // Two orders wait now: a sentence for each one.
+    assert_eq!(
+        app.next_order(day)
+            .await
+            .expect("the screen")
+            .waiting_orders
+            .len(),
+        2
     );
 }
 

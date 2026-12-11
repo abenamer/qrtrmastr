@@ -430,13 +430,12 @@ function renderOrdered(view) {
   byId("order-change").hidden = !ordered;
   byId("order-another").hidden = !ordered;
   byId("order-hint").hidden = !ordered;
-  // Why the rows cannot change: the list waits for the receipt of its order.
+  // One line for each order that waits for its receipt, also for one that no longer holds
+  // the screen: the person sees why rows are locked and what the program waits for.
   const waiting = byId("order-waiting");
-  waiting.hidden = !ordered;
-  waiting.textContent = ordered
-    ? "Waiting for order receipt. You marked this list as ordered on " + shortDay(view.order_list.saved_on, view.as_of)
-      + ", and it is locked until the receipt is read."
-    : "";
+  waiting.replaceChildren();
+  waiting.hidden = view.waiting_orders.length === 0;
+  for (const sentence of view.waiting_orders) waiting.append(el("p", "awaybar", sentence + "."));
   for (const id of ["order-essentials", "order-extras", "order-remember", "order-additions"]) {
     const list = byId(id);
     list.classList.toggle("ordered", ordered);

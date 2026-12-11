@@ -22,7 +22,7 @@
       <h1 id="order-title">Next order</h1>
       <p class="sub" id="order-sub">Reading your orders.</p>
       <div id="order-lists" hidden>
-        <p class="awaybar" id="order-waiting" hidden></p>
+        <div id="order-waiting" hidden></div>
         <p class="awaybar" id="order-sync" hidden>
           <span id="order-sync-text"></span>
           <button type="button" class="btn small" id="order-sync-go">Read new receipts</button>
@@ -55,7 +55,7 @@
           <button type="button" class="btn quiet" id="order-another" hidden>Start another order</button>
           <span class="status" id="order-copied" role="status"></span>
         </div>
-        <p class="status" id="order-hint" hidden>Waiting for order receipt. "Change what I ordered" is for the same order, not placed yet. "Start another order" is for a new delivery.</p>
+        <p class="status" id="order-hint" hidden>The list is locked until its receipt is read. "Change what I ordered" is for the same order, not placed yet. "Start another order" is for a new delivery.</p>
         <textarea id="order-text" class="copytext" rows="8" readonly hidden aria-label="The ticked items"></textarea>
         <p class="status" id="order-stocked" hidden></p>
       </div>

@@ -1,6 +1,7 @@
 //! The order list (ADR 0039): the ticked rows of the next order that a person stored with
 //! "I'm ready to order". It waits for its receipt and is then compared with it.
 
+use jiff::Timestamp;
 use jiff::civil::Date;
 use thiserror::Error;
 
@@ -142,6 +143,8 @@ pub struct StoredOrderList {
     pub id: OrderListId,
     /// The day on which the person said "I'm ready to order".
     pub saved_on: Date,
+    /// The time at which the list was stored.
+    pub saved_at: Timestamp,
     /// Where the list is in its lifecycle.
     pub state: OrderListState,
     /// Why the list no longer holds the screen; `None` for a list that holds it while it

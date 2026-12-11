@@ -33,6 +33,20 @@ impl<S: OrderLists> ReadyToOrder<S> {
             .max_by_key(|list| list.id))
     }
 
+    /// The order lists that wait for a receipt of an order that the person placed, the
+    /// oldest first: the one that holds the screen, and each one that was set aside with
+    /// "Start another order". A list that the person changes is not one: its order is not
+    /// placed.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError`] when the store fails or holds a row that the domain refuses.
+    pub async fn waiting(&self) -> Result<Vec<StoredOrderList>, StoreError> {
+        let mut waiting = self.store.waiting_order_lists().await?;
+        waiting.retain(|list| list.set_aside != Some(SetAside::Changing));
+        Ok(waiting)
+    }
+
     /// Stores `list`. A list that the person set aside with "Change what I ordered" is
     /// marked as replaced: the new list has its place. `None` when a list holds the screen
     /// already: nothing is stored then.
