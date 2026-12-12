@@ -455,6 +455,15 @@ function renderDifferences(view) {
   for (const order of view.differences) {
     box.append(el("h2", "", "Your order of " + awayDay(order.saved_on, view.as_of) + ": "
       + count(order.lines.length, "item was", "items were") + " on your list and not on the receipt"));
+    // With no line to show, there is no list to see.
+    if (order.all_lines.length > 0) {
+      const seeAll = el("p", "status");
+      const see = el("button", "link", "See the list");
+      see.type = "button";
+      see.addEventListener("click", () => seeList(order.title, order.all_lines, null));
+      seeAll.append(see);
+      box.append(seeAll);
+    }
     const card = el("div", "card due");
     for (const line of order.lines) {
       const key = order.list + "/" + line.line_no;
@@ -507,6 +516,62 @@ function renderDifferences(view) {
   }
 }
 
+// ---- The modal of an order list (ADR 0040).
+
+/** The order list that the modal is open for, when it waits; `null` for a list that has its
+ *  receipt, which cannot be marked as an order that never happened. */
+let seenList = null;
+
+/** Opens the modal with the lines of one order list, in the order in which the list was
+ *  stored. `lines` have a text and whether the receipt does not have them. `waiting` is the
+ *  number of a list that waits, or `null`. */
+function seeList(title, lines, waiting) {
+  seenList = waiting;
+  byId("order-seen-title").textContent = title;
+  byId("order-seen-count").textContent = count(lines.length, "item", "items") + ", in the order of your list";
+  const list = byId("order-seen-lines");
+  list.replaceChildren();
+  for (const line of lines) {
+    const item = el("li", "", line.text);
+    if (line.not_on_receipt) item.append(el("span", "low", " \u00b7 not on the receipt"));
+    list.append(item);
+  }
+  byId("order-seen-note").textContent = waiting === null ? "The receipt for this order was read." : "Waiting for its receipt.";
+  byId("order-seen-never").hidden = waiting === null;
+  byId("order-seen-actions").hidden = false;
+  byId("order-seen-confirm").hidden = true;
+  byId("order-seen").showModal();
+}
+
+byId("order-seen-close").addEventListener("click", () => byId("order-seen").close());
+
+// "This order never happened" asks one time before it changes anything.
+byId("order-seen-never").addEventListener("click", () => {
+  byId("order-seen-actions").hidden = true;
+  byId("order-seen-confirm").hidden = false;
+});
+
+byId("order-seen-keep").addEventListener("click", () => {
+  byId("order-seen-actions").hidden = false;
+  byId("order-seen-confirm").hidden = true;
+});
+
+byId("order-seen-yes").addEventListener("click", async () => {
+  const list = seenList;
+  byId("order-seen").close();
+  if (list === null) return;
+  if (await changeOrder("order_was_not_placed", { list })) {
+    // The text for the copy is of the list that holds the screen: it goes with that list
+    // only.
+    if (orderView && orderView.order_list === null) byId("order-text").hidden = true;
+    byId("order-copied").textContent = "That order is marked \"Not ordered\". It no longer waits for a receipt.";
+  } else {
+    // The list does not wait any more, such as after its receipt: the screen as it is now.
+    await loadOrder();
+    byId("order-copied").textContent = "That order no longer waits: nothing was changed. The screen shows it as it is now.";
+  }
+});
+
 // ---- "I'm ready to order" (ADR 0039).
 
 /** While an order list holds the screen: the control says "Ordered", no row and no addition
@@ -525,7 +590,15 @@ function renderOrdered(view) {
   const waiting = byId("order-waiting");
   waiting.replaceChildren();
   waiting.hidden = view.waiting_orders.length === 0;
-  for (const sentence of view.waiting_orders) waiting.append(el("p", "awaybar", sentence + "."));
+  for (const order of view.waiting_orders) {
+    const line = el("p", "awaybar");
+    line.append(el("span", "", order.sentence + "."));
+    const see = el("button", "link", "See the list");
+    see.type = "button";
+    see.addEventListener("click", () => seeList(order.title, order.lines.map((text) => ({ text, not_on_receipt: false })), order.list));
+    line.append(see);
+    waiting.append(line);
+  }
   for (const id of ["order-essentials", "order-extras", "order-remember", "order-additions"]) {
     const list = byId(id);
     list.classList.toggle("ordered", ordered);

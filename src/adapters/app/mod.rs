@@ -582,9 +582,9 @@ pub struct NextOrderView {
     /// The order list that holds the screen (ADR 0039); `null` when the person can change
     /// the ticks. While it is there, the screen shows "Ordered" and changes no tick.
     pub order_list: Option<OrderListView>,
-    /// One sentence for each order list that waits for its receipt, the oldest first:
-    /// `Your order on 12/25/2026 at 3 PM is waiting for a receipt`.
-    pub waiting_orders: Vec<String>,
+    /// The order lists that wait for their receipts, the oldest first, each with its
+    /// sentence and its lines for the modal "See the list" (ADR 0040).
+    pub waiting_orders: Vec<WaitingOrderView>,
     /// The order list with no receipt that the screen asks about, "Did you place the
     /// order?" (R16 of ADR 0039); `null` when it asks about none.
     pub placed_question: Option<PlacedQuestionView>,
@@ -618,13 +618,32 @@ impl OrderListView {
     fn of(list: &StoredOrderList) -> Self {
         Self {
             saved_on: list.saved_on.to_string(),
-            lines: list
-                .lines
-                .iter()
-                .map(|line| format!("{} x {}", line.quantity(), line.text()))
-                .collect(),
+            lines: list.lines.iter().map(copied_line).collect(),
         }
     }
+}
+
+/// One order list that waits for its receipt, as the screen names it and opens it.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct WaitingOrderView {
+    /// The number of the list, which the page gives back for "This order never happened".
+    pub list: i64,
+    /// `Your order on 12/25/2026 at 3 PM`: the title of the modal.
+    pub title: String,
+    /// `Your order on 12/25/2026 at 3 PM is waiting for a receipt`.
+    pub sentence: String,
+    /// The lines of the list, `3 x Whole Milk (1/2 gallon)`, in the order in which the
+    /// list had them when it was stored.
+    pub lines: Vec<String>,
+}
+
+/// One line of a compared order list in the modal "See the list".
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct SeenLineView {
+    /// The line, `3 x Whole Milk (1/2 gallon)`.
+    pub text: String,
+    /// Whether the receipt does not have the line.
+    pub not_on_receipt: bool,
 }
 
 /// The order list that the screen asks about: it has no receipt after a sync.
@@ -643,6 +662,11 @@ pub struct DifferencesView {
     pub list: i64,
     /// The day on which the person said "I'm ready to order", `2026-12-03`.
     pub saved_on: String,
+    /// `Your order on 12/3/2026 at 9:15 AM`: the title of the modal "See the list".
+    pub title: String,
+    /// Each line of the list in its stored order, for the modal, with a mark on a line
+    /// that the receipt does not have.
+    pub all_lines: Vec<SeenLineView>,
     /// The lines, in the order of the list.
     pub lines: Vec<NotBoughtView>,
 }
@@ -684,10 +708,22 @@ fn answer_view(answer: NotBoughtAnswer) -> ReasonView {
 }
 
 impl DifferencesView {
-    fn of(open: &OpenDifferences, report: &HabitReport) -> Self {
+    fn of(open: &OpenDifferences, list: Option<&StoredOrderList>, report: &HabitReport) -> Self {
         Self {
             list: open.list.get(),
             saved_on: open.saved_on.to_string(),
+            title: list.map(order_title).unwrap_or_default(),
+            all_lines: list
+                .map(|list| {
+                    (1_i64..)
+                        .zip(&list.lines)
+                        .map(|(line_no, line)| SeenLineView {
+                            text: copied_line(line),
+                            not_on_receipt: open.lines.iter().any(|not| not.line_no == line_no),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             lines: open
                 .lines
                 .iter()
@@ -722,10 +758,23 @@ impl DifferencesView {
     }
 }
 
-/// The sentence of the screen for an order list that waits, from the day and the time at
-/// which it was stored, in the time zone of the computer: the month, the day and the year,
-/// and the hour of a clock of 12 hours, with the minutes when they are not zero.
-fn waiting_sentence(stored: jiff::civil::DateTime) -> String {
+/// A line of an order list as the person copies it: `3 x Whole Milk (1/2 gallon)`.
+fn copied_line(line: &OrderLine) -> String {
+    format!("{} x {}", line.quantity(), line.text())
+}
+
+/// The title of an order list, `Your order on 12/25/2026 at 3 PM`, from the time at which it
+/// was stored, in the time zone of the computer.
+fn order_title(list: &StoredOrderList) -> String {
+    let local = list
+        .saved_at
+        .to_zoned_datetime(jiff::tz::TimeZone::system());
+    title_at(local.datetime())
+}
+
+/// The title for a day and a time: the month, the day and the year, and the hour of a clock
+/// of 12 hours, with the minutes when they are not zero.
+fn title_at(stored: jiff::civil::DateTime) -> String {
     let hour = match stored.hour() % 12 {
         0 => 12,
         hour => hour,
@@ -736,11 +785,16 @@ fn waiting_sentence(stored: jiff::civil::DateTime) -> String {
         minute => format!("{hour}:{minute:02} {half}"),
     };
     format!(
-        "Your order on {}/{}/{} at {time} is waiting for a receipt",
+        "Your order on {}/{}/{} at {time}",
         stored.month(),
         stored.day(),
         stored.year()
     )
+}
+
+/// The sentence of the screen for an order list that waits.
+fn waiting_sentence(stored: jiff::civil::DateTime) -> String {
+    format!("{} is waiting for a receipt", title_at(stored))
 }
 
 /// One row that the person ticked, as the page names it for "I'm ready to order". The
@@ -990,7 +1044,7 @@ impl NextOrderView {
         why: &WhyState,
         sync: Option<SyncLineView>,
         order_list: Option<OrderListView>,
-        waiting_orders: Vec<String>,
+        waiting_orders: Vec<WaitingOrderView>,
         placed_question: Option<PlacedQuestionView>,
         differences: Vec<DifferencesView>,
     ) -> Self {
@@ -1482,7 +1536,12 @@ impl App {
                 let local = list
                     .saved_at
                     .to_zoned_datetime(jiff::tz::TimeZone::system());
-                waiting_sentence(local.datetime())
+                WaitingOrderView {
+                    list: list.id.get(),
+                    title: order_title(list),
+                    sentence: waiting_sentence(local.datetime()),
+                    lines: list.lines.iter().map(copied_line).collect(),
+                }
             })
             .collect();
         // The oldest order list with no receipt after a sync: the person is asked about it.
@@ -1496,13 +1555,12 @@ impl App {
                 list: list.id.get(),
                 saved_on: list.saved_on.to_string(),
             });
-        let differences = self
-            .store
-            .open_differences()
-            .await?
-            .iter()
-            .map(|open| DifferencesView::of(open, &report))
-            .collect();
+        let mut differences = Vec::new();
+        for open in self.store.open_differences().await? {
+            // The whole list, for the modal "See the list" (ADR 0040).
+            let list = self.store.order_list(open.list).await?;
+            differences.push(DifferencesView::of(&open, list.as_ref(), &report));
+        }
         Ok(NextOrderView::of(
             &report,
             &why,
