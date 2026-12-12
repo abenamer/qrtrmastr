@@ -2667,8 +2667,12 @@ async fn a_changed_list_takes_the_place_of_the_first_and_another_order_keeps_bot
     // changed: its order was not placed.
     assert_eq!(second.waiting_orders.len(), 1);
     assert!(
-        second.waiting_orders[0].starts_with("Your order on ")
-            && second.waiting_orders[0].ends_with(" is waiting for a receipt"),
+        second.waiting_orders[0]
+            .sentence
+            .starts_with("Your order on ")
+            && second.waiting_orders[0]
+                .sentence
+                .ends_with(" is waiting for a receipt"),
         "{:?}",
         second.waiting_orders
     );
@@ -2889,19 +2893,46 @@ async fn the_lines_that_the_receipt_does_not_have_take_two_answers_and_can_be_ad
     let view = app.next_order(day).await.expect("the screen");
     // The list has its receipt: the screen is free, and the lines are shown (R23).
     assert_eq!(view.order_list, None);
+    assert_eq!(view.differences.len(), 1);
+    let shown = &view.differences[0];
+    assert_eq!((shown.list, shown.saved_on.as_str()), (1, "2026-03-10"));
     assert_eq!(
-        serde_json::to_value(&view.differences).expect("json"),
-        serde_json::json!([{
-            "list": 1,
-            "saved_on": "2026-03-10",
-            "lines": [
-                { "line_no": 1, "text": "Lactaid 100% Lactose-Free Whole Milk, Carton (1/2 gallon)",
-                  "answer": null, "in_next_order": "essential" },
-                // The addition of before the list is still an addition of the next order.
-                { "line_no": 2, "text": "miso", "answer": null, "in_next_order": "added" },
-            ],
-        }])
+        serde_json::to_value(&shown.lines).expect("json"),
+        serde_json::json!([
+            { "line_no": 1, "text": "Lactaid 100% Lactose-Free Whole Milk, Carton (1/2 gallon)",
+              "answer": null, "in_next_order": "essential" },
+            // The addition of before the list is still an addition of the next order.
+            { "line_no": 2, "text": "miso", "answer": null, "in_next_order": "added" },
+        ])
     );
+    // The modal "See the list" has each line of the list in its order, with a mark on a
+    // line that the receipt does not have (R11, R12 of ADR 0040). Here no line was bought.
+    assert!(shown.title.starts_with("Your order on "), "{}", shown.title);
+    assert_eq!(
+        serde_json::to_value(&shown.all_lines).expect("json"),
+        serde_json::json!([
+            { "text": "3 x Lactaid 100% Lactose-Free Whole Milk, Carton (1/2 gallon)",
+              "not_on_receipt": true },
+            { "text": "1 x miso", "not_on_receipt": true },
+        ])
+    );
+    // A line that the receipt has is in the modal with no mark.
+    sqlx::query("update order_list_lines set bought_by = 'product' where line_no = 1")
+        .execute(store.pool())
+        .await
+        .expect("a line that was bought");
+    let partly = app.next_order(day).await.expect("the screen");
+    let marks: Vec<bool> = partly.differences[0]
+        .all_lines
+        .iter()
+        .map(|l| l.not_on_receipt)
+        .collect();
+    assert_eq!(marks, [false, true]);
+    assert_eq!(partly.differences[0].lines.len(), 1);
+    sqlx::query("update order_list_lines set bought_by = null where line_no = 1")
+        .execute(store.pool())
+        .await
+        .expect("the line as it was");
 
     // An answer, and another one for the same line (R24).
     app.answer_not_bought(1, 2, "forgot", day)
@@ -2970,4 +3001,89 @@ async fn the_lines_that_the_receipt_does_not_have_take_two_answers_and_can_be_ad
         .await
         .expect("the answers");
     assert_eq!(answers, 2);
+}
+
+// ---- The modal of an order list (ADR 0040).
+
+#[tokio::test]
+async fn a_waiting_order_has_its_lines_in_their_order_and_can_be_marked_as_never_happened() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let day = jiff::civil::date(2026, 3, 10);
+    let with_miso = app
+        .add_to_next_order("miso", "recipe", day)
+        .await
+        .expect("an addition");
+    let miso = with_miso.additions[0].id;
+    let tomatoes = with_miso.essentials[2].product;
+    // The page names the rows in another order than the screen has them: the list keeps
+    // the order in which it was stored (R4).
+    let view = app
+        .ready_to_order(
+            &[
+                ticked("additions", miso),
+                ticked("essentials", tomatoes),
+                ticked("essentials", milk),
+            ],
+            day,
+        )
+        .await
+        .expect("the list");
+
+    assert_eq!(view.waiting_orders.len(), 1);
+    let order = &view.waiting_orders[0];
+    assert!(order.title.starts_with("Your order on "), "{}", order.title);
+    assert_eq!(
+        order.sentence,
+        format!("{} is waiting for a receipt", order.title)
+    );
+    assert_eq!(
+        order.lines,
+        [
+            "1 x miso",
+            "1.06 lb x Beefsteak Tomatoes, Large",
+            "3 x Lactaid 100% Lactose-Free Whole Milk, Carton (1/2 gallon)",
+        ]
+    );
+    // The lines of the modal are the lines of the text for the copy.
+    assert_eq!(
+        view.order_list.as_ref().map(|list| &list.lines),
+        Some(&order.lines)
+    );
+
+    // "This order never happened": the list is not ordered at once, with no wait (R8).
+    let free = app
+        .order_was_not_placed(order.list, day)
+        .await
+        .expect("never happened");
+    assert!(free.waiting_orders.is_empty());
+    assert_eq!(free.order_list, None);
+    // The list and its lines are kept (R8), and the stored state is as it was named (R9).
+    assert_eq!(
+        stored_lists(folder.path()).await,
+        [("not-ordered".to_owned(), None)]
+    );
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    let store = SqliteStore::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    let (lines,): (i64,) = sqlx::query_as("select count(*) from order_list_lines")
+        .fetch_one(store.pool())
+        .await
+        .expect("the lines");
+    assert_eq!(lines, 3);
+    // A list that does not wait is not marked a second time, and nothing changes (R10).
+    let error = app
+        .order_was_not_placed(order.list, day)
+        .await
+        .expect_err("no list that waits");
+    assert!(matches!(error, AppError::NoOrderList), "{error:?}");
+    // A receipt that is read after it does not get the list.
+    app.import_takeout(&folder.path().join("All mail"))
+        .await
+        .expect("the import");
+    assert_eq!(
+        stored_lists(folder.path()).await,
+        [("not-ordered".to_owned(), None)]
+    );
 }

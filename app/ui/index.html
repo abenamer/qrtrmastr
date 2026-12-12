@@ -138,6 +138,23 @@
     </section>
   </main>
 </div>
+<dialog id="order-seen" aria-labelledby="order-seen-title">
+  <h3 id="order-seen-title"></h3>
+  <p class="status" id="order-seen-count"></p>
+  <ul id="order-seen-lines"></ul>
+  <p class="status" id="order-seen-note"></p>
+  <div class="actions" id="order-seen-actions">
+    <button type="button" class="btn" id="order-seen-close">Close</button>
+    <button type="button" class="btn quiet" id="order-seen-never">This order never happened</button>
+  </div>
+  <div id="order-seen-confirm" hidden>
+    <p><b>This cannot be undone.</b> The order will no longer wait for a receipt.</p>
+    <div class="actions">
+      <button type="button" class="btn" id="order-seen-yes">Yes, it never happened</button>
+      <button type="button" class="btn quiet" id="order-seen-keep">Keep it</button>
+    </div>
+  </div>
+</dialog>
 <dialog id="order-warn" aria-labelledby="order-warn-title">
   <form method="dialog">
     <h3 id="order-warn-title">Change what you ordered?</h3>
