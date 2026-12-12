@@ -166,22 +166,24 @@ impl StoredOrderList {
     }
 }
 
-/// The fewest days after which the program asks about an order list with no receipt (R16 of
-/// ADR 0039): a list of this morning is not asked about before a delivery can be there.
-pub const DAYS_BEFORE_THE_QUESTION: i64 = 3;
+/// The fewest hours after which the program asks about an order list with no receipt (R16 of
+/// ADR 0039): the person had a day to place the order, and can pass the question by.
+pub const HOURS_BEFORE_THE_QUESTION: i64 = 24;
 
 impl StoredOrderList {
-    /// Whether the program asks "Did you place the order?" for the list as of `today`: the
-    /// list waits for the receipt of an order that was placed, it is 3 days old or older, a
-    /// sync ended after the list was stored, and no "Yes, it's still coming" was given
-    /// after that sync. `last_sync` is the time at which the latest sync ended.
-    pub fn asks_if_placed(&self, today: Date, last_sync: Option<Timestamp>) -> bool {
+    /// Whether the program asks "Did you place the order?" for the list at `now`: the list
+    /// waits for the receipt of an order that was placed, it was stored 24 hours ago or
+    /// earlier, a sync ended after the list was stored, and no "Yes, it's still coming" was
+    /// given after that sync. `last_sync` is the time at which the latest sync ended.
+    pub fn asks_if_placed(&self, now: Timestamp, last_sync: Option<Timestamp>) -> bool {
         let Some(sync) = last_sync else {
             return false;
         };
+        let old_enough = now.duration_since(self.saved_at)
+            >= jiff::SignedDuration::from_hours(HOURS_BEFORE_THE_QUESTION);
         self.state == OrderListState::Waiting
             && self.set_aside != Some(SetAside::Changing)
-            && super::recommend::days_between(self.saved_on, today) >= DAYS_BEFORE_THE_QUESTION
+            && old_enough
             && sync > self.saved_at
             && self.still_coming_at.is_none_or(|answered| sync > answered)
     }
@@ -473,7 +475,7 @@ mod tests {
     }
 
     #[test]
-    fn a_list_with_no_receipt_is_asked_about_after_three_days_and_a_sync() {
+    fn a_list_with_no_receipt_is_asked_about_after_24_hours_and_a_sync() {
         let at = |text: &str| text.parse::<Timestamp>().expect("a time");
         let list = StoredOrderList {
             id: OrderListId::new(1).expect("id"),
@@ -484,21 +486,23 @@ mod tests {
             still_coming_at: None,
             lines: Vec::new(),
         };
-        let sync = Some(at("2026-12-06T09:00:00Z"));
-        // Three days old and a sync after the list: the program asks. Two days: not yet.
-        assert!(list.asks_if_placed(date(2026, 12, 6), sync));
-        assert!(!list.asks_if_placed(date(2026, 12, 5), sync));
+        let sync = Some(at("2026-12-03T16:00:00Z"));
+        // 24 hours after the list and a sync after the list: the program asks. One minute
+        // before the 24 hours: not yet.
+        assert!(list.asks_if_placed(at("2026-12-04T15:00:00Z"), sync));
+        assert!(!list.asks_if_placed(at("2026-12-04T14:59:00Z"), sync));
         // No sync, or a sync of before the list, says nothing about its receipt.
-        assert!(!list.asks_if_placed(date(2026, 12, 6), None));
-        assert!(!list.asks_if_placed(date(2026, 12, 6), Some(at("2026-12-03T14:00:00Z"))));
+        let later = at("2026-12-06T09:00:00Z");
+        assert!(!list.asks_if_placed(later, None));
+        assert!(!list.asks_if_placed(later, Some(at("2026-12-03T14:00:00Z"))));
 
         // "Yes, it's still coming" after that sync: asked again only after a later sync.
         let answered = StoredOrderList {
-            still_coming_at: Some(at("2026-12-06T10:00:00Z")),
+            still_coming_at: Some(at("2026-12-04T16:00:00Z")),
             ..list.clone()
         };
-        assert!(!answered.asks_if_placed(date(2026, 12, 7), sync));
-        assert!(answered.asks_if_placed(date(2026, 12, 8), Some(at("2026-12-08T09:00:00Z"))));
+        assert!(!answered.asks_if_placed(later, sync));
+        assert!(answered.asks_if_placed(later, Some(at("2026-12-05T09:00:00Z"))));
 
         // A list that does not wait, and one that the person changes, are not asked about.
         for other in [
@@ -515,13 +519,13 @@ mod tests {
                 ..list.clone()
             },
         ] {
-            assert!(!other.asks_if_placed(date(2026, 12, 6), sync));
+            assert!(!other.asks_if_placed(later, sync));
         }
         // A list that was set aside for another order is asked about.
         let another = StoredOrderList {
             set_aside: Some(SetAside::Another),
             ..list
         };
-        assert!(another.asks_if_placed(date(2026, 12, 6), sync));
+        assert!(another.asks_if_placed(later, sync));
     }
 }

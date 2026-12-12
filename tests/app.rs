@@ -2787,49 +2787,51 @@ async fn a_list_with_no_receipt_is_asked_about_and_each_answer_does_what_it_says
         .await
         .expect("the list");
 
+    let after = |hours: i64| App::now() + jiff::SignedDuration::from_hours(hours);
     // No sync ended after the list was stored: the screen does not ask, also days later.
-    assert_eq!(
-        app.next_order(day(20))
-            .await
-            .expect("the screen")
-            .placed_question,
-        None
-    );
+    let no_sync = app
+        .next_order_at(day(20), after(240))
+        .await
+        .expect("the screen");
+    assert_eq!(no_sync.placed_question, None);
     store
         .record_sync(SyncKind::Gmail, App::now())
         .await
         .expect("a sync");
-    // Two days after the list: not yet. Three days: the screen asks (R16).
-    assert_eq!(
-        app.next_order(day(12))
-            .await
-            .expect("the screen")
-            .placed_question,
-        None
-    );
-    let asked = app.next_order(day(13)).await.expect("the screen");
+    // 23 hours after the list: not yet. 25 hours: the screen asks (R16).
+    let early = app
+        .next_order_at(day(11), after(23))
+        .await
+        .expect("the screen");
+    assert_eq!(early.placed_question, None);
+    let asked = app
+        .next_order_at(day(11), after(25))
+        .await
+        .expect("the screen");
     let question = asked.placed_question.expect("the question");
     assert_eq!(question.saved_on, "2026-03-10");
 
     // "Yes, it's still coming": the list waits, and the screen asks again only after a
     // later sync (R17).
     let waiting = app
-        .order_is_still_coming(question.list, day(13))
+        .order_is_still_coming(question.list, day(11))
         .await
         .expect("yes");
-    assert_eq!(waiting.placed_question, None);
     assert!(waiting.order_list.is_some());
+    let quiet = app
+        .next_order_at(day(11), after(26))
+        .await
+        .expect("the screen");
+    assert_eq!(quiet.placed_question, None);
     store
         .record_sync(SyncKind::Gmail, App::now())
         .await
         .expect("a later sync");
-    assert!(
-        app.next_order(day(14))
-            .await
-            .expect("the screen")
-            .placed_question
-            .is_some()
-    );
+    let again = app
+        .next_order_at(day(12), after(27))
+        .await
+        .expect("the screen");
+    assert!(again.placed_question.is_some());
 
     // "No, I didn't order": the list is not ordered, and the screen is free (R18).
     let free = app

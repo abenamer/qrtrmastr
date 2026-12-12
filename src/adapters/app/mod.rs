@@ -1454,6 +1454,21 @@ impl App {
     ///
     /// [`AppError::Store`] when the store fails or holds a row that the domain refuses.
     pub async fn next_order(&self, as_of: jiff::civil::Date) -> Result<NextOrderView, AppError> {
+        self.next_order_at(as_of, Self::now()).await
+    }
+
+    /// The screen "Next order" as of a day, with the time of the clock given: the question
+    /// about an order list with no receipt counts its 24 hours from `now`. The window uses
+    /// [`App::next_order`], which reads the clock.
+    ///
+    /// # Errors
+    ///
+    /// [`AppError::Store`] when the store fails or holds a row that the domain refuses.
+    pub async fn next_order_at(
+        &self,
+        as_of: jiff::civil::Date,
+        now: jiff::Timestamp,
+    ) -> Result<NextOrderView, AppError> {
         let report = self.habit_report(as_of).await?;
         let why = AskWhy::new(self.store.clone()).state(as_of).await?;
         let sync = self.sync_line(as_of).await?;
@@ -1476,7 +1491,7 @@ impl App {
             .waiting()
             .await?
             .iter()
-            .find(|list| list.asks_if_placed(as_of, last_sync))
+            .find(|list| list.asks_if_placed(now, last_sync))
             .map(|list| PlacedQuestionView {
                 list: list.id.get(),
                 saved_on: list.saved_on.to_string(),
