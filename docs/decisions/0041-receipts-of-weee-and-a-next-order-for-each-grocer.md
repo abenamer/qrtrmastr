@@ -1,0 +1,182 @@
+---
+type: Architecture Decision
+title: Receipts of Weee, and a next order for each grocer
+description: The program reads the order mail of Weee as the receipt of a second grocer; each order, product and order list belongs to one grocer; the screens "Next order" and "What we eat at home" get one tab for each grocer, with the same parts and the same rule; the fetch from Gmail reads the mail of Weee too. The risks, the open questions and the seven steps.
+tags: [decision, parser, recommendation, desktop, app]
+generated: { by: "process:claude-code", at: "2026-12-12T17:34:00Z" }
+updated: 2026-12-12
+sources:
+  - id: senders
+    resource: ../../src/adapters/config.rs
+    title: The sender addresses and the platform of each one
+  - id: classify
+    resource: ../../src/adapters/mail/classify.rs
+    title: The kind of a mail from its subject
+  - id: registry
+    resource: ../../src/adapters/receipts/registry.rs
+    title: The parsers of the receipts
+  - id: outline
+    resource: ../../src/adapters/receipts/outline.rs
+    title: The layout of a mail with each letter and digit masked
+  - id: schema
+    resource: ../../migrations-sqlite/0001_schema.sql
+    title: The grocery orders and the list of the platforms
+  - id: adr-0009
+    resource: 0009-qm-due-ranks-by-recent-habit.md
+    title: ADR 0009, qm due ranks by recent habit
+  - id: adr-0021
+    resource: 0021-store-the-extracted-items-and-not-the-mail.md
+    title: ADR 0021, store the extracted items and not the mail
+  - id: adr-0034
+    resource: 0034-the-window-fetches-from-gmail-for-a-person-with-an-oauth-client.md
+    title: ADR 0034, the window fetches from Gmail
+  - id: adr-0038
+    resource: 0038-the-program-asks-why-a-suggested-product-is-left-out.md
+    title: ADR 0038, the program asks why a suggested product is left out
+  - id: adr-0039
+    resource: 0039-the-program-compares-the-order-list-with-the-receipt.md
+    title: ADR 0039, the program compares the order list with the receipt
+---
+
+# ADR 0041: Receipts of Weee, and a next order for each grocer
+
+## Status
+
+Accepted by the maintainer on 2026-12-12, with the word "accepted". Nothing is built.
+
+He decided each point of the Decision in an interview with a session on 2026-12-12, and said "yes" to its summary after one change, which is R14. Of the words of the record he said: "grocers, shops, restaurants is the right division". What a mail of Weee holds is not known yet: step 3 shows its layout, and a part of the Decision can change with it.
+
+## Context
+
+The maintainer, on 2026-12-12: "let's set up a branch for working on receipts with this: from sayweee.com with the words 'order confirmation notification' in the subject header".
+
+What he said of the two grocers: "the freshdirect and weee purchases should be functionally equivalent and preferably look alike as they both have the same order/receipt cycle". He chose a next order for each grocer: "next order per shop -- we'd have to figure out the UX for this as it gets more complicated".
+
+What the program does today:
+
+* It has one grocer. A grocery order is an order of FreshDirect: the form of its number, the lists of the next order, the habit rule ([ADR 0009](/decisions/0009-qm-due-ranks-by-recent-habit.md)) and the comparison of an order list with a receipt ([ADR 0039](/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md)) read each grocery order that the store has.
+* A sender is known by its exact address, and the kind of a mail by words of its subject. The store has a fixed list of platforms; another platform needs a migration.
+* A product is known by the name and the size that a receipt prints. Nothing says which grocer a product is of.
+* `qm outline` prints the layout of the mail of one platform with each letter and each digit masked, and stores nothing. The parsers of the other platforms were written from such a layout and from no mail.
+
+The maintainer said that the exact address is `noreply@sayweee.com`, that the mail is in English, and that Weee sends one mail for an order: "it's just the one notification mail and that's all you get". His Takeout export has many of these mails. He orders from Weee less often than from FreshDirect.
+
+## Decision
+
+A grocer is a shop whose receipts give grocery orders: FreshDirect, and now Weee.
+
+**Each thing belongs to one grocer**
+
+* **R1.** The system shall store, for each grocery order, each product and each order list, the one grocer that it belongs to.
+* **R2.** When the system first stores the grocers, it shall give each grocery order, each product and each order list of that time the grocer FreshDirect, and shall change no other value of them.
+* **R3.** When the import makes a product for a line of a receipt, the system shall give the product the grocer of that receipt. A name and a size that two grocers print are two products.
+* **R4.** The system shall work out the essentials, the extras, the reminders and the stocks of a grocer from the orders of that grocer only.
+* **R5.** The system shall give a grocery order only an order list of the same grocer.
+* **R6.** The system shall show on a tab of one grocer no order, no product and no order list of another grocer.
+* **R7.** The system shall use one set of days away for each grocer: the days are of the household.
+
+**The mail of Weee**
+
+* **R8.** The system shall take a mail of the sender `noreply@sayweee.com` as a mail of Weee, and a mail of that sender whose subject has the words "order confirmation notification" as the receipt of an order.
+* **R9.** If a mail of that sender has another subject, then the system shall store its record with the kind "unknown" and shall not read it.
+* **R10.** The system shall read from a receipt of Weee the order with its number and its day, and each item with its name, its quantity and its price.
+* **R11.** If the prices of the items of a receipt of Weee do not sum to its subtotal, then the system shall store the order as an order that does not reconcile. If the system cannot read the receipt, then it shall store a failed attempt and no order.
+* **R12.** The system shall store of a mail of Weee the items that it reads, and no subject and no body ([ADR 0021](/decisions/0021-store-the-extracted-items-and-not-the-mail.md)). It shall store one order for a mail that it gets two times.
+
+**The screens**
+
+* **R13.** The screen "Next order" shall have one tab for each grocer. Each tab shall have each part of the screen for that grocer: the lists, "I'm ready to order", the sentences of the order lists that wait, the question about an order with no receipt, and the lines that a receipt does not have.
+* **R14.** The screen "What we eat at home" shall have the same tabs. Each tab shall list the products of that grocer only, and a tick shall add the product to the next order of that grocer.
+* **R15.** The system shall use the habit rule with the same numbers for each grocer.
+
+**The fetch from Gmail and the command line**
+
+* **R16.** The fetch from Gmail of the window shall read the mail of the sender of R8 too, and the statement of its risk shall name the two grocers.
+* **R17.** `qm outline` shall print the layouts of the mail of Weee when the platform is `weee`.
+* **R18.** The other commands shall work on the orders of FreshDirect, as before this record.
+
+## What the record leaves out
+
+* **One list of what the household eats from both grocers.** A first form of R14 was one list with the grocer on each row and a filter. The maintainer then said: "What we eat at home may need to be changed to What we eat from Freshdirect and What we eat from Weee", and chose the tabs. With the tabs there is no list of both.
+* **A third grocer, and a way for a person to add one.** The record is for Weee.
+* **A next order for each grocer in the command line.** R18 keeps the commands as they are; he is the only person who uses them.
+* **A later mail of Weee**, such as one for money that is paid back. He said that there is none.
+* **Another rule for a grocer with few orders.** A session said that the habit rule can name too many essentials for a shop with a small number of orders. He said: "same rule for weee -- if i get annoyed that's a me problem".
+
+## What could go wrong
+
+1. **A Weee order is counted for FreshDirect.** This is the largest risk: the maintainer said "i assume there will be sayweee orders leaking into the UX", and then "we need any new weee data to fall into a weee bucket". R1 to R6 are the answer, and step 1 builds them before a Weee order can be stored. The test of step 5: after an import of a Weee order, the next order of FreshDirect is the one of before.
+2. The parser reads a mail of Weee wrongly. R11 stores an order that does not reconcile as such, and a mail that cannot be read as a failed attempt; the report of the import counts both.
+3. Weee changes the layout of its mail. The new mail is not read and is counted. The parser has a version, and a new layout gets a new version.
+4. A mail of Weee that is no order has a subject of that kind. R8 and R9 take only the words of R8 as a receipt.
+5. One order comes two times, from a Takeout export and from Gmail. R12 stores it one time.
+6. The number of an order of Weee does not have the form of a number of FreshDirect. R1 stores the grocer with the order, and each grocer has the form of its own number.
+7. One name is on the receipts of both grocers. R3 makes two products.
+8. The data of today. R2 gives each thing the grocer FreshDirect, and nothing is read again.
+9. The mail of Weee does not hold a thing that the program needs, such as the day of the delivery or the size of an item. The layout of step 3 shows it. The session then stops and asks the maintainer before it builds another way.
+
+## How each requirement is tested
+
+The seam of a test in the table is a method of `App` or a use case over `SqliteStore`, with a database in memory or in a temporary file and the receipts of `tests/fixtures/synthetic/`, unless the row names another one. The receipt of Weee in the tests is made for the tests from the layout of step 3, with invented products.
+
+| Requirement | Seam | The observation that passes or fails |
+| --- | --- | --- |
+| R1, R2 | `tests/sqlite.rs`, with a database of before the migration | After the migration each order, product and order list has the grocer `freshdirect`, and each other value is the one of before. |
+| R3 | The import, over the store | A receipt of each grocer with one name and size gives two products, each with its grocer. |
+| R4, R6 | `App` | After an import of a Weee order, the view of the next order of FreshDirect is equal to the view of before. The view of Weee has the products of that order and none of FreshDirect. |
+| R5 | The pairing, over the store | With an order list of each grocer that waits, a receipt of Weee gets the list of Weee, and the list of FreshDirect still waits. |
+| R7 | `App` | With days away that hold the day, a tick that is taken off on each tab gets the reason "We're away". |
+| R8, R9 | The classification of a mail | A mail of the sender with the words is a receipt of Weee; one with another subject is of the kind "unknown"; a mail of another sender with the words is not a mail of Weee. |
+| R10, R11 | The parser, on the receipt of the tests | The order has its number, its day and each item. A receipt with one price changed does not reconcile. A page with no table of items is a failed attempt. The numbers on the stored orders are in the Runs table. |
+| R12 | The import, over the store | The table of the messages has no subject and no body. A second import of the same mail stores no second order. |
+| R13, R14 | The screen, by the mock-up of step 4 and by hand; `App` for the content of a tab | Each screen has two tabs. The view of a tab has only the things of its grocer, and a tick on the tab of Weee makes an addition of Weee. |
+| R15 | `App` | With the same orders for each grocer, the two views have the same essentials and extras. |
+| R16 | `App`, with the addresses of Google of a test | The fetch asks for the mail of both senders. The page has the statement of the risk word for word. |
+| R17 | `tests/cli.rs` | `qm outline --platform weee` prints layouts and stores nothing. |
+| R18 | `tests/cli.rs` | After an import of a Weee order, `qm due` prints what it printed before. |
+
+## Runs
+
+The parser of Weee is a parser version, and the habit rule for a second grocer is a rule about suggestions. Step 5 fills the first table from the stored orders of the maintainer, and step 6 fills the second one. The second table is a record and no condition: he chose the rule.
+
+| Day | Parser and version | Mails of Weee | Orders | That reconcile | Not read |
+| --- | --- | --- | --- | --- | --- |
+| | | | | | |
+
+| Day | Grocer | Orders | Essentials | Extras |
+| --- | --- | --- | --- | --- |
+| | | | | |
+
+## Consequences
+
+* For the person: Weee is a second grocer with the whole cycle of FreshDirect. The two screens have a tab for each grocer; the screen of FreshDirect is as it is today, on its tab.
+* For the store: one more platform, and the grocer of each order, product and order list. A migration adds them; it reads no mail again.
+* For the fetch from Gmail: it reads the mail of one more sender. [ADR 0034](/decisions/0034-the-window-fetches-from-gmail-for-a-person-with-an-oauth-client.md) asks for the heavier review of each change of the fetch, and for the statement of the risk in the same change.
+* For the checks: the parser of Weee reads bytes of another party, so it gets a fuzz target and seeds, as each reader of outside bytes has.
+* For the documents: the import concept, the identity concept, the recommendation concept, the schema reference, the configuration reference and the terminology change with the step that builds each part.
+
+## The steps
+
+One step is one pull request, apart from step 3. A step that changes a screen gives an installer, and the maintainer tries it before the step is merged.
+
+1. **The grocer of each thing.** R1, R2, R4, R5, R6, R7, R18. Each order, product and order list gets its grocer, each thing of today is of FreshDirect, and each screen and each command asks for the things of one grocer. Nothing that a person sees changes. This step is before each other one, so that no Weee order is stored without its grocer.
+2. **Weee as a platform.** R8, R9, R17. The sender and the words of the subject, and no parser: a mail of Weee is stored as a record that is not read yet.
+3. **The layout.** The maintainer runs `qm outline --takeout <his export> --platform weee` and gives the session what it prints: letters and digits are masked. No pull request. When the layout does not hold a thing of R10, the session asks him.
+4. **The mock-up and the maintainer's answer to it.** The two screens with their tabs. Nothing of a screen is built before his answer.
+5. **The parser of Weee.** R3, R10, R11, R12, with its fuzz target and the first Runs table. The orders of Weee are stored with their grocer; no screen shows them yet, and the screens of FreshDirect are as before.
+6. **The tabs.** R13, R14, R15, with the second Runs table.
+7. **The fetch from Gmail.** R16, with the heavier review of ADR 0034.
+
+## Open questions
+
+* **What a mail of Weee holds.** No one has seen its layout. Step 3 answers it.
+* **A merge of a product of Weee with one of FreshDirect.** The maintainer joins two names that are one item to him ([ADR 0023](/decisions/0023-merge-receipt-names-on-a-page.md)). The interview did not say if a product of one grocer can be joined with one of the other, and what a tab then suggests. Until it has an answer, a merge is of the products of one grocer.
+* **The look of the tabs.** The mock-up of step 4 answers it.
+
+## Alternatives
+
+* **The history of Weee only, and a next order for FreshDirect only.** Proposed by the session as a first form. Not taken: he wants the two grocers equal.
+* **One household with the purchases of both grocers in one next order.** Not taken: a next order would suggest a product that the grocer of that order does not sell.
+* **Two records: the parser, then the screens.** Proposed by the session. Not taken: to the maintainer it is one thing. The steps keep the order: the parser is built before the tabs.
+* **One entry in the list at the side for each grocer, or one long screen with both.** Not taken: he chose the tabs, "for now".
+* **A product is of no grocer, and one name is one product.** The state of today. Not taken: "products belong to the shop it was bought from".

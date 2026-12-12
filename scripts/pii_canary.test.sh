@@ -85,7 +85,7 @@ done
 
 # The reserved forms, which cannot be a person's data, pass.
 for value in "/ho""me/x/qm-data" "/ho""me/runner/work" "/Us""ers/alice/secrets" "(212) 555""-0142" \
-  "pat""@""example.com" "service""@""freshdirect.com" "123 Imaginary"" Street" "~/qm-data/takeout"; do
+  "pat""@""example.com" "service""@""freshdirect.com" "noreply""@""sayweee.com" "123 Imaginary"" Street" "~/qm-data/takeout"; do
   fresh
   printf 'a line with %s in it\n' "$value" >> "$repo/.claude/settings.json"
   expect 0 "PASS: privacy canary (shape mode)" "$repo"
