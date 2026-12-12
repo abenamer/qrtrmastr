@@ -258,6 +258,8 @@ function renderOrder(view) {
   }
   sub.textContent = "What your next grocery order most likely holds, from your " + count(view.orders, "order", "orders") + ".";
   renderSync(view);
+  renderPlaced(view);
+  renderDifferences(view);
   renderAway(view);
   renderOrderRows("order-essentials", view.essentials, true, view, "No product is in a quarter of your latest orders yet.");
   renderOrderRows("order-extras", view.extras, false, view, "No extras yet.");
@@ -416,6 +418,94 @@ byId("order-add").addEventListener("click", async () => {
   const item = byId("order-item");
   if (await changeOrder("add_to_next_order", { item: item.value, reason: byId("order-reason").value })) item.value = "";
 });
+
+// ---- An order list and its receipt (ADR 0039).
+
+/** The order list that the question of this moment is about. */
+let placedList = null;
+
+/** "Did you place the order?" for an order list that has no receipt after a sync. */
+function renderPlaced(view) {
+  const bar = byId("order-placed");
+  const question = view.placed_question;
+  bar.hidden = question === null;
+  placedList = question === null ? null : question.list;
+  if (question === null) return;
+  byId("order-placed-text").textContent = "You marked a list as ordered on " + awayDay(question.saved_on, view.as_of)
+    + ". No receipt for it has been found. Did you place the order?";
+}
+
+byId("order-placed-yes").addEventListener("click", () => {
+  if (placedList !== null) changeOrder("order_is_still_coming", { list: placedList });
+});
+
+byId("order-placed-no").addEventListener("click", () => {
+  if (placedList !== null) changeOrder("order_was_not_placed", { list: placedList });
+});
+
+/** The rows of the differences whose answer the person asked to change. */
+const reanswering = new Set();
+
+/** The lines that were on an order list and not on its receipt: two answers for each, then
+ *  "Add to next order". The program adds nothing by itself. The lines stay until the person
+ *  puts them away, and they stop no other control. */
+function renderDifferences(view) {
+  const box = byId("order-differences");
+  box.replaceChildren();
+  for (const order of view.differences) {
+    box.append(el("h2", "", "Your order of " + awayDay(order.saved_on, view.as_of) + ": "
+      + count(order.lines.length, "item was", "items were") + " on your list and not on the receipt"));
+    const card = el("div", "card due");
+    for (const line of order.lines) {
+      const key = order.list + "/" + line.line_no;
+      const row = el("div", "row diff");
+      row.append(nameCell(line.text, null));
+      const said = el("div", "why");
+      const answer = (value) => {
+        reanswering.delete(key);
+        changeOrder("answer_not_bought", { list: order.list, line: line.line_no, answer: value });
+      };
+      if (line.answer === null || reanswering.has(key)) {
+        for (const [value, phrase] of [["forgot", "I forgot"], ["shop-did-not-have-it", "The shop didn't have it"]]) {
+          const pick = el("button", "", phrase);
+          pick.type = "button";
+          pick.addEventListener("click", () => answer(value));
+          said.append(pick);
+        }
+      } else {
+        said.append(el("span", "", line.answer.phrase + " \u00b7 "));
+        const change = el("button", "link", "change");
+        change.type = "button";
+        change.setAttribute("aria-label", "Change the answer: " + line.text);
+        change.addEventListener("click", () => {
+          reanswering.add(key);
+          if (orderView) renderOrder(orderView);
+        });
+        said.append(change);
+        if (line.in_next_order === "essential") said.append(el("span", "", " \u00b7 already an essential of your next order"));
+        else if (line.in_next_order === "added") said.append(el("span", "", " \u00b7 added to your next order"));
+        else {
+          const add = el("button", "", "Add to next order");
+          add.type = "button";
+          // While an order list holds the screen, the next order takes no addition.
+          add.disabled = view.order_list !== null;
+          if (add.disabled) add.title = "The next order is marked as ordered.";
+          add.addEventListener("click", () => changeOrder("add_not_bought_to_next_order", { list: order.list, line: line.line_no }));
+          said.append(add);
+        }
+      }
+      row.append(said);
+      card.append(row);
+    }
+    box.append(card);
+    const actions = el("div", "actions");
+    const done = el("button", "btn small quiet", "Done with this order");
+    done.type = "button";
+    done.addEventListener("click", () => changeOrder("done_with_order", { list: order.list }));
+    actions.append(done);
+    box.append(actions);
+  }
+}
 
 // ---- "I'm ready to order" (ADR 0039).
 

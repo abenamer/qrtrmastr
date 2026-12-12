@@ -24,7 +24,8 @@ async fn migrating_twice_applies_everything_once() {
             "2 kept recipes",
             "3 leave out events",
             "4 order lists",
-            "5 order list set aside"
+            "5 order list set aside",
+            "6 order list still coming"
         ],
         "{:?}",
         first.applied
@@ -32,7 +33,7 @@ async fn migrating_twice_applies_everything_once() {
     assert_eq!(first.already_applied, 0);
     let second = Migrate::new(store).run().await.expect("second run");
     assert!(second.applied.is_empty());
-    assert_eq!(second.already_applied, 5);
+    assert_eq!(second.already_applied, 6);
 }
 
 #[tokio::test]
@@ -245,7 +246,7 @@ async fn a_file_is_made_and_keeps_its_rows_when_it_is_opened_again() {
     }
     let again = SqliteStore::open(&path).await.expect("open again");
     let report = Migrate::new(again.clone()).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 5));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 6));
     let (swaps,): (i64,) = sqlx::query_as("select count(*) from home_swaps")
         .fetch_one(again.pool())
         .await
@@ -381,7 +382,7 @@ async fn a_copy_of_the_file_is_a_backup_that_opens_with_each_row() {
     assert_eq!(store.swaps().await.expect("swaps"), [rice, oil]);
     // The backup has its schema: a migration run on it applies nothing.
     let report = Migrate::new(restored).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 5));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 6));
 }
 
 #[tokio::test]

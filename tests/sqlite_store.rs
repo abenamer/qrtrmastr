@@ -3531,3 +3531,137 @@ async fn two_receipts_of_one_import_get_the_two_lists_in_the_order_of_their_days
     assert_eq!(state(second).await, OrderListState::Received);
     assert_eq!(state(changing).await, OrderListState::Waiting);
 }
+
+#[tokio::test]
+async fn the_lines_that_were_not_bought_are_shown_with_their_latest_answer_until_put_away() {
+    use qrtrmastr::application::ports::Comparisons;
+    use qrtrmastr::domain::states::NotBoughtAnswer;
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    an_order(&store, "12345678901", "Tuesday, March 3, 2026", "r1").await;
+    let milk = product_named(&pool, "Lactaid").await;
+    let oat = a_product(&pool, "Oat Milk").await;
+    let lines = vec![
+        OrderLine::new("Lactaid Milk", "3", Some(milk), ListOrigin::Essentials).expect("a line"),
+        OrderLine::new("Oat Milk", "1", Some(oat), ListOrigin::Remember).expect("a line"),
+        OrderLine::new("miso", "1", None, ListOrigin::Additions).expect("a line"),
+    ];
+    let list = store
+        .add_order_list(&NewOrderList::new(jiff::civil::date(2026, 3, 5), lines).expect("a list"))
+        .await
+        .expect("stored");
+    // Before the receipt is read, nothing is shown and no line takes an answer.
+    assert!(store.open_differences().await.expect("read").is_empty());
+    assert!(
+        !store
+            .answer_not_bought(list, 2, NotBoughtAnswer::Forgot)
+            .await
+            .expect("refused")
+    );
+    an_order(&store, "12345678902", "Tuesday, March 10, 2026", "r2").await;
+    PairReceipts::new(store.clone())
+        .run()
+        .await
+        .expect("the pairing");
+
+    let open = store.open_differences().await.expect("read");
+    assert_eq!(open.len(), 1);
+    assert_eq!(
+        (open[0].list, open[0].saved_on),
+        (list, jiff::civil::date(2026, 3, 5))
+    );
+    let shown: Vec<_> = open[0]
+        .lines
+        .iter()
+        .map(|l| (l.line_no, l.text.as_str(), l.product, l.answer))
+        .collect();
+    assert_eq!(
+        shown,
+        [(2, "Oat Milk", Some(oat), None), (3, "miso", None, None)]
+    );
+
+    // An answer, and a second one for the same line: the latest counts, and both are kept.
+    assert!(
+        store
+            .answer_not_bought(list, 2, NotBoughtAnswer::Forgot)
+            .await
+            .expect("stored")
+    );
+    assert!(
+        store
+            .answer_not_bought(list, 2, NotBoughtAnswer::ShopDidNotHaveIt)
+            .await
+            .expect("stored")
+    );
+    // A line that was bought, and a line that the list does not have, take no answer.
+    assert!(
+        !store
+            .answer_not_bought(list, 1, NotBoughtAnswer::Forgot)
+            .await
+            .expect("refused")
+    );
+    assert!(
+        !store
+            .answer_not_bought(list, 9, NotBoughtAnswer::Forgot)
+            .await
+            .expect("refused")
+    );
+    let open = store.open_differences().await.expect("read");
+    assert_eq!(
+        open[0].lines[0].answer,
+        Some(NotBoughtAnswer::ShopDidNotHaveIt)
+    );
+    assert_eq!(open[0].lines[1].answer, None);
+    assert_eq!(
+        count(&pool, "select count(*) from order_list_answers").await,
+        2
+    );
+
+    // Put away: the screen has them no more, one time, and the answers are kept.
+    assert!(store.finish_differences(list).await.expect("put away"));
+    assert!(
+        !store
+            .finish_differences(list)
+            .await
+            .expect("put away already")
+    );
+    // A line that was put away takes no answer.
+    assert!(
+        !store
+            .answer_not_bought(list, 3, NotBoughtAnswer::Forgot)
+            .await
+            .expect("refused")
+    );
+    assert!(store.open_differences().await.expect("read").is_empty());
+    assert_eq!(
+        count(&pool, "select count(*) from order_list_answers").await,
+        2
+    );
+}
+
+#[tokio::test]
+async fn still_coming_is_stored_for_a_list_that_waits_and_for_no_other() {
+    use qrtrmastr::application::ports::Comparisons;
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let line = || vec![OrderLine::new("miso", "1", None, ListOrigin::Additions).expect("a line")];
+    let id = store
+        .add_order_list(&a_list(10, line()))
+        .await
+        .expect("stored");
+    let at = "2026-12-13T09:00:00Z"
+        .parse::<jiff::Timestamp>()
+        .expect("a time");
+
+    assert!(store.say_still_coming(id, at).await.expect("stored"));
+    let list = store.order_list(id).await.expect("read").expect("the list");
+    assert_eq!(list.still_coming_at, Some(at));
+
+    let not_ordered = OrderListState::Waiting
+        .not_ordered()
+        .expect("a list that waits");
+    assert!(store.move_order_list(id, not_ordered).await.expect("moved"));
+    assert!(!store.say_still_coming(id, at).await.expect("refused"));
+}

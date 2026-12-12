@@ -33,12 +33,14 @@ use crate::domain::list::{Addition, ItemText};
 use crate::domain::meal::MealName;
 use crate::domain::merge::{AliasFacts, Move};
 use crate::domain::money::Money;
-use crate::domain::order_list::{NamedProduct, NewOrderList, OrderLine, StoredOrderList};
+use crate::domain::order_list::{
+    NamedProduct, NewOrderList, NotBoughtLine, OpenDifferences, OrderLine, StoredOrderList,
+};
 use crate::domain::recipe_page::{DishName, ITEM_RULE_VERSION, ItemName, KeptRecipe, PageAddress};
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
     AddReason, BoughtBy, KeyKind, LeaveOutEventKind, LeaveOutReason, ListOrigin, MessageKind,
-    OrderListState, ParseState, Platform, SetAside, SoldBy, SyncKind,
+    NotBoughtAnswer, OrderListState, ParseState, Platform, SetAside, SoldBy, SyncKind,
 };
 use crate::domain::swap::Swap;
 
@@ -572,6 +574,10 @@ fn stored_days_away(
     })
 }
 
+/// One row of `order_lists`: the number, the day, the time, the state, why the list was set
+/// aside, and the time of "still coming".
+type OrderListRow = (i64, String, String, String, Option<String>, Option<String>);
+
 impl SqliteStore {
     /// The lines of the list `id`, in their order.
     async fn order_lines(&self, id: i64) -> Result<Vec<OrderLine>, StoreError> {
@@ -599,7 +605,7 @@ impl SqliteStore {
     /// The stored list of one row of `order_lists`, with its lines.
     async fn stored_order_list(
         &self,
-        (id, saved_on, saved_at, state, set_aside): (i64, String, String, String, Option<String>),
+        (id, saved_on, saved_at, state, set_aside, still_coming_at): OrderListRow,
     ) -> Result<StoredOrderList, StoreError> {
         let invalid = |e: &dyn std::fmt::Display| invalid_row("order_lists", id, e);
         Ok(StoredOrderList {
@@ -611,6 +617,9 @@ impl SqliteStore {
                 .map(|text| text.parse::<SetAside>())
                 .transpose()
                 .map_err(|e| invalid(&e))?,
+            still_coming_at: still_coming_at
+                .map(|text| time("order_lists", id, &text))
+                .transpose()?,
             lines: self.order_lines(id).await?,
         })
     }
@@ -651,8 +660,9 @@ impl OrderLists for SqliteStore {
     }
 
     async fn order_list(&self, id: OrderListId) -> Result<Option<StoredOrderList>, StoreError> {
-        let row: Option<(i64, String, String, String, Option<String>)> = sqlx::query_as(
-            "select id, saved_on, saved_at, state, set_aside from order_lists where id = ?1",
+        let row: Option<OrderListRow> = sqlx::query_as(
+            "select id, saved_on, saved_at, state, set_aside, still_coming_at from order_lists \
+              where id = ?1",
         )
         .bind(id.get())
         .fetch_optional(&self.pool)
@@ -665,8 +675,9 @@ impl OrderLists for SqliteStore {
     }
 
     async fn waiting_order_lists(&self) -> Result<Vec<StoredOrderList>, StoreError> {
-        let rows: Vec<(i64, String, String, String, Option<String>)> = sqlx::query_as(
-            "select id, saved_on, saved_at, state, set_aside from order_lists where state = ?1 \
+        let rows: Vec<OrderListRow> = sqlx::query_as(
+            "select id, saved_on, saved_at, state, set_aside, still_coming_at from order_lists \
+              where state = ?1 \
               order by saved_on, id",
         )
         .bind(OrderListState::Waiting.as_str())
@@ -849,6 +860,109 @@ impl Comparisons for SqliteStore {
         tx.commit()
             .await
             .map_err(|e| database_error("commit the orders with no list", e))
+    }
+
+    async fn open_differences(&self) -> Result<Vec<OpenDifferences>, StoreError> {
+        let lists: Vec<(i64, String)> = sqlx::query_as(
+            "select l.id, l.saved_on from receipt_pairings p \
+               join order_lists l on l.id = p.list_id \
+              where p.done_at is null order by l.saved_on, l.id",
+        )
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list the comparisons that are shown", e))?;
+        let mut open = Vec::new();
+        for (id, saved_on) in lists {
+            // The latest answer of a line is the one with the largest number.
+            let rows: Vec<(i64, String, Option<i64>, Option<String>)> = sqlx::query_as(
+                "select n.line_no, n.line_text, n.product_id, \
+                        (select a.answer from order_list_answers a \
+                          where a.list_id = n.list_id and a.line_no = n.line_no \
+                          order by a.id desc limit 1) \
+                   from order_list_lines n \
+                  where n.list_id = ?1 and n.bought_by is null order by n.line_no",
+            )
+            .bind(id)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|e| database_error("read the lines that were not bought", e))?;
+            if rows.is_empty() {
+                continue;
+            }
+            let invalid = |e: &dyn std::fmt::Display| invalid_row("order_list_lines", id, e);
+            let lines = rows
+                .into_iter()
+                .map(|(line_no, text, product, answer)| {
+                    Ok(NotBoughtLine {
+                        line_no,
+                        text,
+                        product: product
+                            .map(ProductId::new)
+                            .transpose()
+                            .map_err(|e| invalid(&e))?,
+                        answer: answer
+                            .map(|text| text.parse::<NotBoughtAnswer>())
+                            .transpose()
+                            .map_err(|e| invalid(&e))?,
+                    })
+                })
+                .collect::<Result<Vec<_>, StoreError>>()?;
+            open.push(OpenDifferences {
+                list: OrderListId::new(id).map_err(|e| invalid_row("order_lists", id, &e))?,
+                saved_on: date("order_lists", id, &saved_on)?,
+                lines,
+            });
+        }
+        Ok(open)
+    }
+
+    async fn answer_not_bought(
+        &self,
+        list: OrderListId,
+        line_no: i64,
+        answer: NotBoughtAnswer,
+    ) -> Result<bool, StoreError> {
+        // Only a line of a compared list that the receipt does not have, and that the
+        // person did not put away, gets an answer.
+        let done = sqlx::query(
+            "insert into order_list_answers (list_id, line_no, answer, answered_at) \
+             select n.list_id, n.line_no, ?3, ?4 from order_list_lines n \
+               join receipt_pairings p on p.list_id = n.list_id \
+              where n.list_id = ?1 and n.line_no = ?2 and n.bought_by is null \
+                and p.done_at is null",
+        )
+        .bind(list.get())
+        .bind(line_no)
+        .bind(answer.as_str())
+        .bind(now_text())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| database_error("store the answer of a line that was not bought", e))?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn finish_differences(&self, list: OrderListId) -> Result<bool, StoreError> {
+        let done = sqlx::query(
+            "update receipt_pairings set done_at = ?1 where list_id = ?2 and done_at is null",
+        )
+        .bind(now_text())
+        .bind(list.get())
+        .execute(&self.pool)
+        .await
+        .map_err(|e| database_error("put the lines of a comparison away", e))?;
+        Ok(done.rows_affected() == 1)
+    }
+
+    async fn say_still_coming(&self, list: OrderListId, at: Timestamp) -> Result<bool, StoreError> {
+        let done =
+            sqlx::query("update order_lists set still_coming_at = ?1 where id = ?2 and state = ?3")
+                .bind(time_text(at))
+                .bind(list.get())
+                .bind(OrderListState::Waiting.as_str())
+                .execute(&self.pool)
+                .await
+                .map_err(|e| database_error("store that an order is still coming", e))?;
+        Ok(done.rows_affected() == 1)
     }
 }
 

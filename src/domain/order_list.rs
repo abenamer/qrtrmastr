@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use super::basket::is_the_thing;
 use super::ids::{OrderListId, ProductId};
-use super::states::{BoughtBy, ListOrigin, OrderListState, SetAside};
+use super::states::{BoughtBy, ListOrigin, NotBoughtAnswer, OrderListState, SetAside};
 
 /// The longest text of a line; the check constraint `order_list_lines_line_text_check`
 /// states the same.
@@ -151,6 +151,9 @@ pub struct StoredOrderList {
     /// Why the list no longer holds the screen; `None` for a list that holds it while it
     /// waits.
     pub set_aside: Option<SetAside>,
+    /// When the person said of the list "Yes, it's still coming"; `None` when the person
+    /// was not asked or gave no such answer.
+    pub still_coming_at: Option<Timestamp>,
     /// The lines, in the order of the screen.
     pub lines: Vec<OrderLine>,
 }
@@ -161,6 +164,54 @@ impl StoredOrderList {
     pub fn holds_the_screen(&self) -> bool {
         self.state == OrderListState::Waiting && self.set_aside.is_none()
     }
+}
+
+/// The fewest hours after which the program asks about an order list with no receipt (R16 of
+/// ADR 0039): the person had a day to place the order, and can pass the question by.
+pub const HOURS_BEFORE_THE_QUESTION: i64 = 24;
+
+impl StoredOrderList {
+    /// Whether the program asks "Did you place the order?" for the list at `now`: the list
+    /// waits for the receipt of an order that was placed, it was stored 24 hours ago or
+    /// earlier, a sync ended after the list was stored, and no "Yes, it's still coming" was
+    /// given after that sync. `last_sync` is the time at which the latest sync ended.
+    pub fn asks_if_placed(&self, now: Timestamp, last_sync: Option<Timestamp>) -> bool {
+        let Some(sync) = last_sync else {
+            return false;
+        };
+        let old_enough = now.duration_since(self.saved_at)
+            >= jiff::SignedDuration::from_hours(HOURS_BEFORE_THE_QUESTION);
+        self.state == OrderListState::Waiting
+            && self.set_aside != Some(SetAside::Changing)
+            && old_enough
+            && sync > self.saved_at
+            && self.still_coming_at.is_none_or(|answered| sync > answered)
+    }
+}
+
+/// A line of an order list that its receipt does not have, with the answer of the person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotBoughtLine {
+    /// The number of the line in its list, from 1.
+    pub line_no: i64,
+    /// The text of the line.
+    pub text: String,
+    /// The product of the line; `None` for a line that the person typed.
+    pub product: Option<ProductId>,
+    /// The latest answer of the person; `None` when none was given.
+    pub answer: Option<NotBoughtAnswer>,
+}
+
+/// The lines of one compared order list that were not bought, while the person has not put
+/// them away.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenDifferences {
+    /// The order list.
+    pub list: OrderListId,
+    /// The day on which the person said "I'm ready to order".
+    pub saved_on: Date,
+    /// The lines that the receipt does not have, in the order of the list. One or more.
+    pub lines: Vec<NotBoughtLine>,
 }
 
 /// A product as a comparison knows it: its number, its name without the size, and its size.
@@ -421,5 +472,60 @@ mod tests {
         let nothing = compare(&lines, &[]);
         assert_eq!(nothing.bought, [None, None]);
         assert!(nothing.unlisted.is_empty());
+    }
+
+    #[test]
+    fn a_list_with_no_receipt_is_asked_about_after_24_hours_and_a_sync() {
+        let at = |text: &str| text.parse::<Timestamp>().expect("a time");
+        let list = StoredOrderList {
+            id: OrderListId::new(1).expect("id"),
+            saved_on: date(2026, 12, 3),
+            saved_at: at("2026-12-03T15:00:00Z"),
+            state: OrderListState::Waiting,
+            set_aside: None,
+            still_coming_at: None,
+            lines: Vec::new(),
+        };
+        let sync = Some(at("2026-12-03T16:00:00Z"));
+        // 24 hours after the list and a sync after the list: the program asks. One minute
+        // before the 24 hours: not yet.
+        assert!(list.asks_if_placed(at("2026-12-04T15:00:00Z"), sync));
+        assert!(!list.asks_if_placed(at("2026-12-04T14:59:00Z"), sync));
+        // No sync, or a sync of before the list, says nothing about its receipt.
+        let later = at("2026-12-06T09:00:00Z");
+        assert!(!list.asks_if_placed(later, None));
+        assert!(!list.asks_if_placed(later, Some(at("2026-12-03T14:00:00Z"))));
+
+        // "Yes, it's still coming" after that sync: asked again only after a later sync.
+        let answered = StoredOrderList {
+            still_coming_at: Some(at("2026-12-04T16:00:00Z")),
+            ..list.clone()
+        };
+        assert!(!answered.asks_if_placed(later, sync));
+        assert!(answered.asks_if_placed(later, Some(at("2026-12-05T09:00:00Z"))));
+
+        // A list that does not wait, and one that the person changes, are not asked about.
+        for other in [
+            StoredOrderList {
+                state: OrderListState::Received,
+                ..list.clone()
+            },
+            StoredOrderList {
+                state: OrderListState::NotOrdered,
+                ..list.clone()
+            },
+            StoredOrderList {
+                set_aside: Some(SetAside::Changing),
+                ..list.clone()
+            },
+        ] {
+            assert!(!other.asks_if_placed(later, sync));
+        }
+        // A list that was set aside for another order is asked about.
+        let another = StoredOrderList {
+            set_aside: Some(SetAside::Another),
+            ..list
+        };
+        assert!(another.asks_if_placed(later, sync));
     }
 }

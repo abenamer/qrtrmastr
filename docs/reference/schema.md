@@ -4,7 +4,7 @@ title: Database schema
 description: The tables and the view of the store in SQLite, how each kind of value is stored, and the rules for a change of the schema.
 tags: [database, schema, sqlite]
 generated: { by: "process:claude-code", at: "2026-11-30T23:30:00Z" }
-updated: 2026-12-10
+updated: 2026-12-11
 sources:
   - id: schema
     resource: ../../migrations-sqlite/0001_schema.sql
@@ -18,6 +18,9 @@ sources:
   - id: order-list-set-aside
     resource: ../../migrations-sqlite/0005_order_list_set_aside.sql
     title: Why an order list no longer holds the screen
+  - id: order-list-still-coming
+    resource: ../../migrations-sqlite/0006_order_list_still_coming.sql
+    title: When the person said that an order is still coming
   - id: values
     resource: ../../src/adapters/sqlite/values.rs
     title: How a value of the domain is a value of a column
@@ -49,9 +52,9 @@ The store is one SQLite file ([ADR 0032](/decisions/0032-the-store-is-one-sqlite
 | `list_additions` | What the user added to the next order by hand: text, reason (`AddReason`), day, and the product when the text names one. | `id` |
 | `leave_out_events` | One event of the question "Why?" for a suggested product that a person leaves out of the next order ([ADR 0038](/decisions/0038-the-program-asks-why-a-suggested-product-is-left-out.md)): the product, the kind (`LeaveOutEventKind`), the reason for the kind `reason` (`LeaveOutReason`), the day and the time. No row is deleted: a tick that is put back sets `taken_back_at` on the earlier rows of the product for the next order. The screen "Next order" writes the rows. | `id` |
 | `days_away` | The days on which the household is not at home, as the person gave them (ADR 0038): the first day, and the last day, which is empty until the person says that they are back. No command writes a log line with them. The screen "Next order" writes the rows. | `id` |
-| `order_lists` | One order list ([ADR 0039](/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md)): the day and the time when the person said "I'm ready to order", and its state (`OrderListState`): it waits, it got its receipt, it was not ordered, or a later list has its place. `set_aside` (`SetAside`) says why a list that waits no longer holds the screen "Next order": the person changes it, or started another order. No row is deleted. "I'm ready to order" writes a row. | `id` |
+| `order_lists` | One order list ([ADR 0039](/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md)): the day and the time when the person said "I'm ready to order", and its state (`OrderListState`): it waits, it got its receipt, it was not ordered, or a later list has its place. `set_aside` (`SetAside`) says why a list that waits no longer holds the screen "Next order": the person changes it, or started another order. `still_coming_at` is the time of the answer "Yes, it's still coming" for a list with no receipt. No row is deleted. "I'm ready to order" writes a row. | `id` |
 | `order_list_lines` | The lines of an order list, in the order of the screen: the text, the quantity, the product when the program knows it, the list of the screen that the row was in (`ListOrigin`), and how the receipt has the line (`BoughtBy`), which is empty before the comparison and for a line that was not bought. | `(list_id, line_no)` |
-| `order_list_answers` | What the person answered for a line that the receipt does not have (`NotBoughtAnswer`), with the time. Each answer is a row, and the latest one of a line counts. | `id` |
+| `order_list_answers` | What the person answered for a line that the receipt does not have (`NotBoughtAnswer`), with the time. Each answer is a row, and the latest one of a line counts. The screen "Next order" writes the rows. | `id` |
 | `receipt_pairings` | Which order list a grocery order was compared with; no list for an order that was placed without one. `done_at` is the time when the person answered or put away the lines that were not bought. An import or a fetch of the window writes a row for each order that has none. | `order_number`; `list_id` unique |
 | `unlisted_purchases` | A product of a compared receipt that was on no line of its order list. Nothing asks about it. | `(order_number, product_id)` |
 | `window_openings` | Each time the window was opened (ADR 0039); the shell says so when the window opens. No log has the times. | `id` |

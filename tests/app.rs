@@ -2771,3 +2771,203 @@ async fn an_import_gives_each_new_order_its_pairing_and_an_order_with_no_list_is
             .is_some()
     );
 }
+
+#[tokio::test]
+async fn a_list_with_no_receipt_is_asked_about_and_each_answer_does_what_it_says() {
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    use qrtrmastr::application::ports::Usage;
+    use qrtrmastr::domain::states::SyncKind;
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let store = SqliteStore::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    let day = |d| jiff::civil::date(2026, 3, d);
+    app.ready_to_order(&[ticked("essentials", milk)], day(10))
+        .await
+        .expect("the list");
+
+    let after = |hours: i64| App::now() + jiff::SignedDuration::from_hours(hours);
+    // No sync ended after the list was stored: the screen does not ask, also days later.
+    let no_sync = app
+        .next_order_at(day(20), after(240))
+        .await
+        .expect("the screen");
+    assert_eq!(no_sync.placed_question, None);
+    store
+        .record_sync(SyncKind::Gmail, App::now())
+        .await
+        .expect("a sync");
+    // 23 hours after the list: not yet. 25 hours: the screen asks (R16).
+    let early = app
+        .next_order_at(day(11), after(23))
+        .await
+        .expect("the screen");
+    assert_eq!(early.placed_question, None);
+    let asked = app
+        .next_order_at(day(11), after(25))
+        .await
+        .expect("the screen");
+    let question = asked.placed_question.expect("the question");
+    assert_eq!(question.saved_on, "2026-03-10");
+
+    // "Yes, it's still coming": the list waits, and the screen asks again only after a
+    // later sync (R17).
+    let waiting = app
+        .order_is_still_coming(question.list, day(11))
+        .await
+        .expect("yes");
+    assert!(waiting.order_list.is_some());
+    let quiet = app
+        .next_order_at(day(11), after(26))
+        .await
+        .expect("the screen");
+    assert_eq!(quiet.placed_question, None);
+    store
+        .record_sync(SyncKind::Gmail, App::now())
+        .await
+        .expect("a later sync");
+    let again = app
+        .next_order_at(day(12), after(27))
+        .await
+        .expect("the screen");
+    assert!(again.placed_question.is_some());
+
+    // "No, I didn't order": the list is not ordered, and the screen is free (R18).
+    let free = app
+        .order_was_not_placed(question.list, day(14))
+        .await
+        .expect("no");
+    assert_eq!((free.placed_question, free.order_list), (None, None));
+    assert!(free.waiting_orders.is_empty());
+    assert_eq!(
+        stored_lists(folder.path()).await,
+        [("not-ordered".to_owned(), None)]
+    );
+    // The list does not wait now: a second answer is refused.
+    for refused in [
+        app.order_was_not_placed(question.list, day(14)).await,
+        app.order_is_still_coming(question.list, day(14)).await,
+        app.order_is_still_coming(0, day(14)).await,
+    ] {
+        let error = refused.expect_err("no list that waits");
+        assert!(matches!(error, AppError::NoOrderList), "{error:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_lines_that_the_receipt_does_not_have_take_two_answers_and_can_be_added() {
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let store = SqliteStore::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    let day = jiff::civil::date(2026, 3, 10);
+    let with_miso = app
+        .add_to_next_order("miso", "recipe", day)
+        .await
+        .expect("an addition");
+    let miso = with_miso.additions[0].id;
+    app.ready_to_order(
+        &[ticked("essentials", milk), ticked("additions", miso)],
+        day,
+    )
+    .await
+    .expect("the list");
+    // The store as it is after a receipt that has no line of the list: the one order of
+    // the fixture is given to the list, and no line is bought.
+    sqlx::query("update receipt_pairings set list_id = 1")
+        .execute(store.pool())
+        .await
+        .expect("the pairing");
+    sqlx::query("update order_lists set state = 'received'")
+        .execute(store.pool())
+        .await
+        .expect("the state");
+
+    let view = app.next_order(day).await.expect("the screen");
+    // The list has its receipt: the screen is free, and the lines are shown (R23).
+    assert_eq!(view.order_list, None);
+    assert_eq!(
+        serde_json::to_value(&view.differences).expect("json"),
+        serde_json::json!([{
+            "list": 1,
+            "saved_on": "2026-03-10",
+            "lines": [
+                { "line_no": 1, "text": "Lactaid 100% Lactose-Free Whole Milk, Carton (1/2 gallon)",
+                  "answer": null, "in_next_order": "essential" },
+                // The addition of before the list is still an addition of the next order.
+                { "line_no": 2, "text": "miso", "answer": null, "in_next_order": "added" },
+            ],
+        }])
+    );
+
+    // An answer, and another one for the same line (R24).
+    app.answer_not_bought(1, 2, "forgot", day)
+        .await
+        .expect("an answer");
+    let answered = app
+        .answer_not_bought(1, 2, "shop-did-not-have-it", day)
+        .await
+        .expect("another answer");
+    assert_eq!(
+        serde_json::to_value(&answered.differences[0].lines[1].answer).expect("json"),
+        serde_json::json!({ "value": "shop-did-not-have-it", "phrase": "The shop didn't have it" })
+    );
+    // What is no answer, no line and no list is refused, and the nine reasons are none.
+    for (list, line, answer) in [
+        (1, 2, "not-this-time"),
+        (1, 2, ""),
+        (1, 9, "forgot"),
+        (7, 1, "forgot"),
+    ] {
+        let error = app
+            .answer_not_bought(list, line, answer, day)
+            .await
+            .expect_err("refused");
+        assert!(
+            matches!(error, AppError::NoAnswer),
+            "{list} {line} {answer:?}: {error:?}"
+        );
+    }
+
+    // "Add to next order" for a line that is not in the order: take the addition off first.
+    app.drop_from_next_order(miso, day)
+        .await
+        .expect("taken off");
+    let free = app.next_order(day).await.expect("the screen");
+    assert_eq!(free.differences[0].lines[1].in_next_order, None);
+    let added = app
+        .add_not_bought_to_next_order(1, 2, day)
+        .await
+        .expect("added");
+    assert_eq!(
+        added
+            .additions
+            .iter()
+            .map(|a| a.item.as_str())
+            .collect::<Vec<_>>(),
+        ["miso"]
+    );
+    assert_eq!(
+        added.differences[0].lines[1].in_next_order.as_deref(),
+        Some("added")
+    );
+    // The program adds nothing by itself: the milk is no addition (R26).
+    assert_eq!(added.additions.len(), 1);
+
+    // "Done with this order": the lines are put away, and the answers are kept (R27).
+    let done = app.done_with_order(1, day).await.expect("done");
+    assert!(done.differences.is_empty());
+    let error = app
+        .done_with_order(1, day)
+        .await
+        .expect_err("put away already");
+    assert!(matches!(error, AppError::NoOrderList), "{error:?}");
+    let (answers,): (i64,) = sqlx::query_as("select count(*) from order_list_answers")
+        .fetch_one(store.pool())
+        .await
+        .expect("the answers");
+    assert_eq!(answers, 2);
+}
