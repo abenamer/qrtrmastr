@@ -353,6 +353,8 @@ pub struct AttemptRecord {
 /// An order to write, with the alias each line resolved to, in line order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OrderWrite<'a> {
+    /// The grocer whose receipt this is (ADR 0041, R1).
+    pub grocer: Grocer,
     /// The receipt as the parser read it, with one anomaly added for each mismatch of the
     /// reconciliation.
     pub receipt: &'a Receipt,
@@ -434,6 +436,9 @@ pub trait GroceryStore {
 /// What a line offers the catalog to find or create its alias.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AliasRequest<'a> {
+    /// The grocer of the receipt. An alias is of one grocer: the same name and size at
+    /// another grocer is another alias with a product of its own (ADR 0041, R3).
+    pub grocer: Grocer,
     /// The normalized name and size of the line's printed name. The alias is found by the
     /// pair of the two; the display name and the size text go to a new product.
     pub normalized: &'a Normalized,

@@ -70,7 +70,8 @@ pub fn asks_which_shops_sell_food(platform: Platform) -> bool {
         | Platform::Grubhub
         | Platform::Toast
         | Platform::Clover
-        | Platform::Doordash => false,
+        | Platform::Doordash
+        | Platform::Weee => false,
     }
 }
 

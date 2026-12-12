@@ -8,7 +8,7 @@ use super::ports::{
 };
 use crate::domain::identity::{ALIAS_KEY_MAX_BYTES, normalize};
 use crate::domain::receipt::{Anomaly, Receipt, reconcile};
-use crate::domain::states::{MessageKind, ParseOutcome, ParseState, Platform, SenderCheck};
+use crate::domain::states::{Grocer, MessageKind, ParseOutcome, ParseState, Platform, SenderCheck};
 
 /// The parser tag of an attempt that no parser took: the message has no stored HTML body, or
 /// no parser recognized the layout.
@@ -125,6 +125,11 @@ where
         pages: &ReceivedPages,
     ) -> Result<ParseReport, StoreError> {
         let mut report = ParseReport::default();
+        // Only a grocer has receipts that this run reads; the meals of a restaurant
+        // platform have a run of their own.
+        let Some(grocer) = platform.grocer() else {
+            return Ok(report);
+        };
         let pending = self.store.pending(platform).await?;
         report.pending = pending.len();
         for message in &pending {
@@ -151,7 +156,7 @@ where
                     continue;
                 }
             };
-            match self.handle(message, page, &mut report).await {
+            match self.handle(message, grocer, page, &mut report).await {
                 Ok(()) => {}
                 Err(StoreError::Conflict { .. }) => count(&mut report.conflicts),
                 Err(other) => return Err(other),
@@ -163,6 +168,7 @@ where
     async fn handle(
         &self,
         message: &PendingMessage,
+        grocer: Grocer,
         page: Option<&str>,
         report: &mut ParseReport,
     ) -> Result<(), StoreError> {
@@ -296,8 +302,9 @@ where
                     });
                 }
 
-                let alias_ids = self.resolve_aliases(&receipt).await?;
+                let alias_ids = self.resolve_aliases(&receipt, grocer).await?;
                 let order = OrderWrite {
+                    grocer,
                     receipt: &receipt,
                     reconciled,
                     sender_check: SenderCheck::from_dkim_pass(message.dkim_pass),
@@ -312,11 +319,13 @@ where
     async fn resolve_aliases(
         &self,
         receipt: &Receipt,
+        grocer: Grocer,
     ) -> Result<Vec<super::ports::AliasId>, StoreError> {
         let mut ids = Vec::with_capacity(receipt.lines.len());
         for line in &receipt.lines {
             let normalized = normalize(&line.raw_name);
             let request = AliasRequest {
+                grocer,
                 normalized: &normalized,
                 raw_name: &line.raw_name,
                 sold_by: line.sold_by(),

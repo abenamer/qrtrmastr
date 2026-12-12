@@ -4,7 +4,7 @@ title: Configuration
 description: Every environment variable the application reads, with its default.
 tags: [configuration, reference]
 generated: { by: "process:claude-code", at: "2026-11-13T18:00:00Z" }
-updated: 2026-12-02
+updated: 2026-12-12
 sources:
   - id: config
     resource: ../../src/adapters/config.rs
@@ -47,6 +47,7 @@ The desktop window reads no variable and no configuration file. It keeps its fil
 | `[recommend]` | `min_purchases` | `3` | Purchases needed before an item is recommended. |
 | `[recommend]` | `lapsed_after_gaps` | `3` | An item not bought for more than this many usual gaps is lapsed. |
 | `[import]` | `senders` | `["service@freshdirect.com"]` | The exact From addresses that are FreshDirect's. |
+| `[import]` | `weee_senders` | `["noreply@sayweee.com"]` | The exact From addresses that are Weee's, the second grocer ([ADR 0041](/decisions/0041-receipts-of-weee-and-a-next-order-for-each-grocer.md)). `qm import` stores the record of a mail of these addresses; no parser reads it yet, and `qm fetch` and the fetch of the window do not search Gmail for them yet. |
 | `[import.restaurant_senders]` | `seamless` | `["orders@eat.seamless.com"]` | The exact From addresses of Seamless order mail. |
 | `[import.restaurant_senders]` | `grubhub` | `["orders@eat.grubhub.com", "no-reply@grubhub.com"]` | The same for Grubhub. |
 | `[import.restaurant_senders]` | `toast` | `["no-reply@toasttab.com"]` | The same for Toast. |

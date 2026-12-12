@@ -1302,6 +1302,7 @@ async fn a_write_that_fails_late_in_the_transaction_leaves_nothing_of_it() {
             anomaly_count: 0,
         },
         order: Some(OrderWrite {
+            grocer: Grocer::FIRST,
             receipt: &receipt,
             reconciled: true,
             sender_check: SenderCheck::Verified,
@@ -1593,6 +1594,7 @@ async fn a_merge_makes_two_names_one_product_and_can_be_taken_apart() {
     ] {
         let alias = store
             .resolve_alias(&AliasRequest {
+                grocer: Grocer::FIRST,
                 normalized: &normalize(raw_name),
                 raw_name,
                 sold_by: SoldBy::Each,
@@ -1693,6 +1695,7 @@ async fn a_move_to_a_product_that_is_not_there_changes_nothing() {
     for raw_name in ["Oat Milk - (1 qt)", "Milk, Oat - (1 qt)"] {
         let normalized = normalize(raw_name);
         let request = AliasRequest {
+            grocer: Grocer::FIRST,
             normalized: &normalized,
             raw_name,
             sold_by: SoldBy::Each,
@@ -3936,4 +3939,59 @@ async fn a_receipt_gets_only_an_order_list_of_its_own_grocer() {
         .expect("the lists");
     assert_eq!(waiting.len(), 1);
     assert_eq!(waiting[0].grocer, Grocer::Freshdirect);
+}
+
+/// ADR 0041, R3: a name and a size at another grocer are another alias and another product.
+#[tokio::test]
+async fn the_same_name_at_two_grocers_is_two_aliases_with_a_product_of_each_grocer() {
+    use qrtrmastr::application::ports::{AliasRequest, Catalog};
+    use qrtrmastr::domain::identity::normalize;
+    use qrtrmastr::domain::states::SoldBy;
+    let store = SqliteStore::in_memory().await.expect("open");
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let normalized = normalize("Jasmine Rice - (2 lb)");
+    let alias_at = |grocer: Grocer| {
+        let store = store.clone();
+        let normalized = normalized.clone();
+        async move {
+            store
+                .resolve_alias(&AliasRequest {
+                    grocer,
+                    normalized: &normalized,
+                    raw_name: "Jasmine Rice - (2 lb)",
+                    sold_by: SoldBy::Each,
+                    department: None,
+                    product_url_path: None,
+                })
+                .await
+                .expect("alias")
+        }
+    };
+    let first = alias_at(Grocer::Freshdirect).await;
+    let other = alias_at(Grocer::Weee).await;
+    assert_ne!(first, other);
+    assert_eq!(alias_at(Grocer::Freshdirect).await, first);
+    assert_eq!(alias_at(Grocer::Weee).await, other);
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "select a.grocer, p.grocer from product_aliases a join products p on p.id = a.product_id \
+         order by a.id",
+    )
+    .fetch_all(store.pool())
+    .await
+    .expect("the rows");
+    assert_eq!(
+        rows,
+        [
+            ("freshdirect".to_owned(), "freshdirect".to_owned()),
+            ("weee".to_owned(), "weee".to_owned())
+        ]
+    );
+    assert_eq!(
+        store
+            .product_labels(Grocer::Weee)
+            .await
+            .expect("labels")
+            .len(),
+        1
+    );
 }

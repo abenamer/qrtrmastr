@@ -158,7 +158,7 @@ pub enum Command {
         /// A Takeout mailbox, archive or folder to read.
         #[arg(long, value_name = "PATH")]
         takeout: PathBuf,
-        /// The platform: seamless, grubhub, doordash, toast, square, clover or freshdirect.
+        /// The platform: seamless, grubhub, doordash, toast, square, clover, freshdirect or weee.
         #[arg(long, value_name = "PLATFORM")]
         platform: Platform,
         /// The kind of mail: receipt, placed, updated or unknown.

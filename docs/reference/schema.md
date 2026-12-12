@@ -24,6 +24,9 @@ sources:
   - id: grocers
     resource: ../../migrations-sqlite/0007_grocers.sql
     title: The grocer of each order, product, alias, addition and order list
+  - id: weee-platform
+    resource: ../../migrations-sqlite/0008_weee_platform.sql
+    title: The platform Weee, and an alias of one grocer
   - id: values
     resource: ../../src/adapters/sqlite/values.rs
     title: How a value of the domain is a value of a column
@@ -38,11 +41,11 @@ The store is one SQLite file ([ADR 0032](/decisions/0032-the-store-is-one-sqlite
 
 | Table or view | Purpose | Key |
 | --- | --- | --- |
-| `raw_messages` | One imported mail: its key, platform, kind, date, DKIM result and source hash, with its parse state and version. No column holds a subject or a body ([ADR 0021](/decisions/0021-store-the-extracted-items-and-not-the-mail.md)). | `message_key` unique; `source_sha256` unique |
+| `raw_messages` | One imported mail: its key, platform, kind, date, DKIM result and source hash, with its parse state and version. The platform is one of the eight of `Platform`; `weee` is there from the migration `0008_weee_platform.sql`. No column holds a subject or a body ([ADR 0021](/decisions/0021-store-the-extracted-items-and-not-the-mail.md)). | `message_key` unique; `source_sha256` unique |
 | `parse_attempts` | One row per parser run over a message: parser, version, outcome, error, anomaly count. | identity |
 | `grocery_orders` | One order as the receipt states it, with its totals and whether it reconciled. | `order_number` |
 | `products` | One product identity: display name, size, sold by each or weight, department. | identity |
-| `product_aliases` | One normalized name and size pointing at a product. `home_product_id` is the product that the import made for the alias; `product_id` differs from it while the alias is merged into another item (ADR 0023). | identity; `(name_norm, size_norm)` unique |
+| `product_aliases` | One normalized name and size pointing at a product. `home_product_id` is the product that the import made for the alias; `product_id` differs from it while the alias is merged into another item (ADR 0023). | identity; `(grocer, name_norm, size_norm)` unique, from the migration `0008_weee_platform.sql`: the same name and size at the other grocer is another alias with a product of its own |
 | `grocery_order_lines` | One line of one order, with the quantity cell verbatim, weight, prices, flags, and the alias it matched. | identity; `(order_number, line_no)` unique |
 | `order_line_anomalies` | A receipt row no rule classified: its place and the reason, and no cell of the row. | identity |
 | `restaurant_orders` | One restaurant order as the receipt states it: the platform, the restaurant, the day, the subtotal of the dishes, the total, and whether the dishes sum to the subtotal (ADR 0024). | identity; `receipt_raw_message_id` unique; `(platform, order_ref)` unique where the number is there |
@@ -65,6 +68,8 @@ The store is one SQLite file ([ADR 0032](/decisions/0032-the-store-is-one-sqlite
 | `purchases` (view) | Lines joined through alias and product to their order's delivery date. What the recommendation reads. | — |
 
 Each row of `grocery_orders`, `products`, `product_aliases`, `list_additions` and `order_lists` has a column `grocer` (`Grocer`: `freshdirect` or `weee`), from the migration `0007_grocers.sql` ([ADR 0041](/decisions/0041-receipts-of-weee-and-a-next-order-for-each-grocer.md)). A row of before that migration is of `freshdirect`. A next order reads the rows of one grocer: the view `purchases` is read with the grocer of its order, and an event of `leave_out_events` is of the grocer of its product. The days of `days_away` are of the household and of each grocer.
+
+SQLite cannot change a check or a unique rule of a table. The migration `0008_weee_platform.sql` makes `raw_messages` and `product_aliases` again: a new table, each row copied with its identifier, the old table dropped, the new one renamed, and the indexes and the view `purchases` made again. Other tables refer to the two tables, and SQLite refuses to drop such a table while it enforces the references. So the program switches the enforcement off on the connection that runs the migrations, checks each reference after them with `pragma foreign_key_check`, and switches the enforcement on again. It counts the references that point at no row before and after the migrations: when the migrations made one, the run fails. One that was there before does not stop the program. Because the enforcement is off while a migration runs, no migration can count on a delete that follows a reference. The tests of `tests/sqlite.rs` run the migration over rows that refer to the two tables, and show that it fails without the switch.
 
 ## How a value is stored
 
