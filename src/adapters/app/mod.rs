@@ -58,7 +58,8 @@ use crate::domain::recipe_page::{
 };
 use crate::domain::recommend::{Thresholds, days_between};
 use crate::domain::states::{
-    AddReason, LeaveOutReason, ListOrigin, NotBoughtAnswer, Platform, SetAside, SoldBy, SyncKind,
+    AddReason, Grocer, LeaveOutReason, ListOrigin, NotBoughtAnswer, Platform, SetAside, SoldBy,
+    SyncKind,
 };
 use crate::domain::usage::SyncLine;
 
@@ -1556,7 +1557,7 @@ impl App {
                 saved_on: list.saved_on.to_string(),
             });
         let mut differences = Vec::new();
-        for open in self.store.open_differences().await? {
+        for open in self.store.open_differences(Grocer::FIRST).await? {
             // The whole list, for the modal "See the list" (ADR 0040).
             let list = self.store.order_list(open.list).await?;
             differences.push(DifferencesView::of(&open, list.as_ref(), &report));
@@ -1625,7 +1626,8 @@ impl App {
             .into_iter()
             .map(|row| order_line(&report, row))
             .collect::<Result<Vec<_>, _>>()?;
-        let list = NewOrderList::new(today, lines).map_err(|_| AppError::NothingTicked)?;
+        let list =
+            NewOrderList::new(Grocer::FIRST, today, lines).map_err(|_| AppError::NothingTicked)?;
         ReadyToOrder::new(self.store.clone())
             .save(&list)
             .await?
@@ -1719,7 +1721,7 @@ impl App {
         line_no: i64,
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
-        let open = self.store.open_differences().await?;
+        let open = self.store.open_differences(Grocer::FIRST).await?;
         let text = open
             .iter()
             .filter(|differences| differences.list.get() == list)

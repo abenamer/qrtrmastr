@@ -28,8 +28,8 @@ use crate::domain::receipt::Receipt;
 use crate::domain::recipe_page::{DishName, ItemName, KeptRecipe, PageAddress, PageRecipe};
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
-    AddReason, BoughtBy, MessageKind, NotBoughtAnswer, OrderListState, ParseOutcome, ParseState,
-    Platform, SenderCheck, SetAside, SoldBy, SyncKind,
+    AddReason, BoughtBy, Grocer, MessageKind, NotBoughtAnswer, OrderListState, ParseOutcome,
+    ParseState, Platform, SenderCheck, SetAside, SoldBy, SyncKind,
 };
 use crate::domain::swap::Swap;
 
@@ -403,23 +403,24 @@ pub trait GroceryStore {
     /// - [`StoreError::Database`] when the connection or a statement fails. Nothing is
     ///   written then: the attempt, the order and the transition are one transaction.
     async fn finish_parse(&self, finish: &ParseFinish<'_>) -> Result<(), StoreError>;
-    /// Every purchase of the history, from the `purchases` view: one for each line of each
-    /// stored order, read through its alias to a product. In no promised order.
+    /// Every purchase at `grocer`, from the `purchases` view: one for each line of each
+    /// stored order of that grocer, read through its alias to a product. In no promised
+    /// order. No purchase of another grocer is in it (ADR 0041).
     ///
     /// # Errors
     ///
     /// - [`StoreError::Database`] when the connection or the statement fails.
     /// - [`StoreError::InvalidRow`] when the product, the order number, the billed quantity
     ///   or the price of a row is not a value that the domain accepts.
-    async fn purchases(&self) -> Result<Vec<Purchase>, StoreError>;
-    /// The delivery date of each stored order, earliest first. Two orders delivered on one
+    async fn purchases(&self, grocer: Grocer) -> Result<Vec<Purchase>, StoreError>;
+    /// The delivery date of each stored order of `grocer`, earliest first. Two orders delivered on one
     /// day give that day twice, so the length is the number of orders. Empty when no order
     /// is stored.
     ///
     /// # Errors
     ///
     /// - [`StoreError::Database`] when the connection or the statement fails.
-    async fn delivery_dates(&self) -> Result<Vec<Date>, StoreError>;
+    async fn delivery_dates(&self, grocer: Grocer) -> Result<Vec<Date>, StoreError>;
     /// The products that the user muted (`product_preferences.muted`). The recommendation
     /// leaves them out of every list.
     ///
@@ -482,8 +483,10 @@ pub struct NewAddition<'a> {
     /// Why the user adds the item.
     pub reason: AddReason,
     /// The day the item was added; the caller supplies it. The addition is open until an
-    /// order is delivered after this day.
+    /// order of its grocer is delivered after this day.
     pub added_on: Date,
+    /// The grocer whose next order the addition is for.
+    pub grocer: Grocer,
 }
 
 /// The user's own additions to the next order (ADR 0011).
@@ -507,7 +510,7 @@ pub trait ShoppingList {
     /// - [`StoreError::Database`] when the connection or the statement fails.
     /// - [`StoreError::InvalidRow`] when a stored identity, item text or reason is not a
     ///   value that the domain accepts.
-    async fn open_additions(&self) -> Result<Vec<Addition>, StoreError>;
+    async fn open_additions(&self, grocer: Grocer) -> Result<Vec<Addition>, StoreError>;
     /// `false` when no addition has this id.
     ///
     /// # Errors
@@ -556,7 +559,7 @@ pub trait LeaveOuts {
     /// - [`StoreError::Database`] when the connection or the statement fails.
     /// - [`StoreError::InvalidRow`] when a stored identity, kind, reason or day is not a
     ///   value that the domain accepts.
-    async fn open_leave_outs(&self) -> Result<Vec<LeaveOutEvent>, StoreError>;
+    async fn open_leave_outs(&self, grocer: Grocer) -> Result<Vec<LeaveOutEvent>, StoreError>;
     /// Stores the days away and returns the number of the row.
     ///
     /// # Errors
@@ -618,7 +621,7 @@ pub trait Catalog {
     /// - [`StoreError::Database`] when the connection or the statement fails.
     /// - [`StoreError::InvalidRow`] when a stored identity is not positive, or a stored
     ///   `sold_by` is not a value that the domain knows.
-    async fn product_labels(&self) -> Result<Vec<ProductLabel>, StoreError>;
+    async fn product_labels(&self, grocer: Grocer) -> Result<Vec<ProductLabel>, StoreError>;
     /// Every alias, with what the merge page shows of it, in the order of their numbers.
     ///
     /// # Errors
@@ -1006,7 +1009,8 @@ pub trait OrderLists {
     ///
     /// - [`StoreError::Database`] when the connection or a statement fails.
     /// - [`StoreError::InvalidRow`] when a stored value is not one that the domain accepts.
-    async fn waiting_order_lists(&self) -> Result<Vec<StoredOrderList>, StoreError>;
+    async fn waiting_order_lists(&self, grocer: Grocer)
+    -> Result<Vec<StoredOrderList>, StoreError>;
     /// Puts the list `id` in the state `to` when it waits. `false` when the list does not
     /// wait or is not there: nothing changes then. A list leaves the state `waiting` one
     /// time; the caller takes `to` from a transition of [`OrderListState`].
@@ -1073,6 +1077,8 @@ pub trait Usage {
 pub struct UnpairedOrder {
     /// The order.
     pub order_number: OrderNumber,
+    /// The grocer of the order. Only an order list of this grocer is compared with it.
+    pub grocer: Grocer,
     /// The day of its delivery.
     pub delivered_on: Date,
 }
@@ -1137,14 +1143,15 @@ pub trait Comparisons {
     /// - [`StoreError::Database`] when the connection or a statement fails. No order of
     ///   the call is marked then.
     async fn record_without_list(&self, orders: &[OrderNumber]) -> Result<(), StoreError>;
-    /// The compared order lists that have lines that were not bought and that the person
-    /// did not put away, the oldest first, each with those lines and their latest answers.
+    /// The compared order lists of `grocer` that have lines that were not bought and that
+    /// the person did not put away, the oldest first, each with those lines and their
+    /// latest answers.
     ///
     /// # Errors
     ///
     /// - [`StoreError::Database`] when the connection or a statement fails.
     /// - [`StoreError::InvalidRow`] when a stored value is not one that the domain accepts.
-    async fn open_differences(&self) -> Result<Vec<OpenDifferences>, StoreError>;
+    async fn open_differences(&self, grocer: Grocer) -> Result<Vec<OpenDifferences>, StoreError>;
     /// Stores an answer for a line that was not bought, with the time of the call. The
     /// earlier answers of the line are kept. `false` when the list has no such line that
     /// was not bought: nothing is stored then.

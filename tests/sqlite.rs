@@ -3,8 +3,8 @@
 use qrtrmastr::adapters::sqlite::SqliteStore;
 use qrtrmastr::application::migrate::Migrate;
 use qrtrmastr::domain::states::{
-    AddReason, BoughtBy, KeyKind, LeaveOutEventKind, LeaveOutReason, ListOrigin, MessageKind,
-    NotBoughtAnswer, OrderListState, ParseState, Platform, SetAside, SoldBy, SyncKind,
+    AddReason, BoughtBy, Grocer, KeyKind, LeaveOutEventKind, LeaveOutReason, ListOrigin,
+    MessageKind, NotBoughtAnswer, OrderListState, ParseState, Platform, SetAside, SoldBy, SyncKind,
 };
 
 async fn migrated() -> SqliteStore {
@@ -25,7 +25,8 @@ async fn migrating_twice_applies_everything_once() {
             "3 leave out events",
             "4 order lists",
             "5 order list set aside",
-            "6 order list still coming"
+            "6 order list still coming",
+            "7 grocers"
         ],
         "{:?}",
         first.applied
@@ -33,7 +34,7 @@ async fn migrating_twice_applies_everything_once() {
     assert_eq!(first.already_applied, 0);
     let second = Migrate::new(store).run().await.expect("second run");
     assert!(second.applied.is_empty());
-    assert_eq!(second.already_applied, 6);
+    assert_eq!(second.already_applied, 7);
 }
 
 #[tokio::test]
@@ -246,7 +247,7 @@ async fn a_file_is_made_and_keeps_its_rows_when_it_is_opened_again() {
     }
     let again = SqliteStore::open(&path).await.expect("open again");
     let report = Migrate::new(again.clone()).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 6));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 7));
     let (swaps,): (i64,) = sqlx::query_as("select count(*) from home_swaps")
         .fetch_one(again.pool())
         .await
@@ -382,7 +383,7 @@ async fn a_copy_of_the_file_is_a_backup_that_opens_with_each_row() {
     assert_eq!(store.swaps().await.expect("swaps"), [rice, oil]);
     // The backup has its schema: a migration run on it applies nothing.
     let report = Migrate::new(restored).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 6));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 7));
 }
 
 #[tokio::test]
@@ -536,4 +537,118 @@ async fn the_lists_of_an_order_list_are_the_values_of_the_domain() {
     .execute(pool)
     .await;
     assert!(too_long.is_err());
+}
+
+#[tokio::test]
+async fn each_thing_takes_each_grocer_of_the_domain_and_no_other_text() {
+    let store = migrated().await;
+    let pool = store.pool();
+    for (id, grocer) in (1_i64..).zip(Grocer::ALL) {
+        sqlx::query(
+            "insert into products (id, display_name, sold_by, created_at, grocer) \
+             values (?1, 'Milk', 'each', 't', ?2)",
+        )
+        .bind(id)
+        .bind(grocer.as_str())
+        .execute(pool)
+        .await
+        .expect("a product of a grocer of the domain");
+        sqlx::query(
+            "insert into list_additions (item_text, reason, added_on, created_at, grocer) \
+             values ('milk', 'recipe', '2026-03-03', 't', ?1)",
+        )
+        .bind(grocer.as_str())
+        .execute(pool)
+        .await
+        .expect("an addition of a grocer of the domain");
+        sqlx::query(
+            "insert into order_lists (saved_on, saved_at, state, grocer) \
+             values ('2026-03-03', 't', 'waiting', ?1)",
+        )
+        .bind(grocer.as_str())
+        .execute(pool)
+        .await
+        .expect("an order list of a grocer of the domain");
+    }
+    for statement in [
+        "insert into products (display_name, sold_by, created_at, grocer) values ('Milk', 'each', 't', 'corner')",
+        "insert into list_additions (item_text, reason, added_on, created_at, grocer) values ('milk', 'recipe', '2026-03-03', 't', 'corner')",
+        "insert into order_lists (saved_on, saved_at, state, grocer) values ('2026-03-03', 't', 'waiting', 'corner')",
+        "update product_aliases set grocer = 'corner'",
+        "update grocery_orders set grocer = 'corner'",
+    ] {
+        // The two updates change no row in an empty table and so pass; the inserts fail.
+        let result = sqlx::query(statement).execute(pool).await;
+        assert_eq!(
+            result.is_err(),
+            statement.starts_with("insert"),
+            "{statement}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_rows_of_before_the_grocers_are_of_freshdirect_and_keep_each_other_value() {
+    // The schema as it was before the migration of the grocers, with one row in each table
+    // that the migration changes.
+    let store = SqliteStore::in_memory().await.expect("open");
+    let pool = store.pool();
+    for text in [
+        include_str!("../migrations-sqlite/0001_schema.sql"),
+        include_str!("../migrations-sqlite/0002_kept_recipes.sql"),
+        include_str!("../migrations-sqlite/0003_leave_out_events.sql"),
+        include_str!("../migrations-sqlite/0004_order_lists.sql"),
+        include_str!("../migrations-sqlite/0005_order_list_set_aside.sql"),
+        include_str!("../migrations-sqlite/0006_order_list_still_coming.sql"),
+    ] {
+        sqlx::raw_sql(text)
+            .execute(pool)
+            .await
+            .expect("a migration of before");
+    }
+    for statement in [
+        "insert into raw_messages (id, platform, message_key, key_kind, received_at, kind, dkim_pass, source_sha256, parse_state, imported_at) \
+         values (1, 'freshdirect', 'k', 'message_id', 't', 'receipt', 1, x'00', 'parsed', 't')",
+        "insert into products (id, display_name, size_text, sold_by, created_at) values (1, 'Milk', '1 qt', 'each', 't')",
+        "insert into product_aliases (id, name_norm, size_norm, product_id, home_product_id, source, first_seen_raw_name) \
+         values (1, 'milk', '1 qt', 1, 1, 'auto', 'Milk (1 qt)')",
+        "insert into grocery_orders (order_number, delivery_date, receipt_raw_message_id, parser_name, parser_version, \
+         subtotal_cents, total_cents, reconciled, parsed_at) values ('12345678901', '2026-03-03', 1, 'p', 1, 399, 399, 1, 't')",
+        "insert into list_additions (id, item_text, reason, added_on, created_at) values (1, 'miso', 'recipe', '2026-03-04', 't')",
+        "insert into order_lists (id, saved_on, saved_at, state) values (1, '2026-03-05', 't', 'waiting')",
+    ] {
+        sqlx::query(statement).execute(pool).await.expect(statement);
+    }
+
+    sqlx::raw_sql(include_str!("../migrations-sqlite/0007_grocers.sql"))
+        .execute(pool)
+        .await
+        .expect("the migration of the grocers");
+
+    for (table, rest) in [
+        ("products", "display_name || '/' || size_text"),
+        ("product_aliases", "name_norm || '/' || first_seen_raw_name"),
+        (
+            "grocery_orders",
+            "order_number || '/' || delivery_date || '/' || total_cents",
+        ),
+        ("list_additions", "item_text || '/' || added_on"),
+        ("order_lists", "saved_on || '/' || state"),
+    ] {
+        let rows: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "select grocer, {rest} from {table}"
+        )))
+        .fetch_all(pool)
+        .await
+        .expect("the rows");
+        assert_eq!(rows.len(), 1, "{table}");
+        assert_eq!(rows[0].0, "freshdirect", "{table}");
+        assert!(!rows[0].1.is_empty(), "{table}");
+    }
+    let (kept,): (String,) =
+        sqlx::query_as("select display_name || '/' || size_text from products")
+            .fetch_one(pool)
+            .await
+            .expect("the product");
+    assert_eq!(kept, "Milk/1 qt");
 }

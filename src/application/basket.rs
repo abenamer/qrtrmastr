@@ -11,6 +11,7 @@ use crate::domain::eaten::most_eaten;
 use crate::domain::ids::{OrderNumber, ProductId};
 use crate::domain::money::{Money, Quantity};
 use crate::domain::recipe::{Recipe, RecipeBook};
+use crate::domain::states::Grocer;
 
 /// Makes the baskets from the recipes, the home swaps, the grocery orders and, for the price
 /// of a dish that is ordered, the restaurant orders.
@@ -52,7 +53,7 @@ async fn bought_products<S: GroceryStore + Catalog>(
     let mut facts: BTreeMap<ProductId, (Date, Money, Quantity, BTreeSet<OrderNumber>)> =
         BTreeMap::new();
     let mut all_orders = BTreeSet::new();
-    for purchase in store.purchases().await? {
+    for purchase in store.purchases(Grocer::FIRST).await? {
         let (last, price, quantity, orders) = facts.entry(purchase.product).or_insert_with(|| {
             (
                 purchase.delivery_date,
@@ -71,7 +72,7 @@ async fn bought_products<S: GroceryStore + Catalog>(
         orders.insert(purchase.order_number);
     }
     let bought = store
-        .product_labels()
+        .product_labels(Grocer::FIRST)
         .await?
         .into_iter()
         .filter_map(|label| {

@@ -3087,3 +3087,58 @@ async fn a_waiting_order_has_its_lines_in_their_order_and_can_be_marked_as_never
         [("not-ordered".to_owned(), None)]
     );
 }
+
+// ---- The grocer of each thing (ADR 0041).
+
+#[tokio::test]
+async fn an_order_of_another_grocer_leaves_each_screen_of_freshdirect_as_it_was() {
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let day = jiff::civil::date(2026, 3, 25);
+    app.add_to_next_order("miso", "recipe", jiff::civil::date(2026, 3, 10))
+        .await
+        .expect("an addition");
+    app.leave_out_of_next_order(milk, jiff::civil::date(2026, 3, 10))
+        .await
+        .expect("a tick off");
+    let next_order = app.next_order(day).await.expect("the screen");
+    let groceries = app.groceries(day).await.expect("the screen");
+
+    // An order of Weee, delivered after each order of FreshDirect, as its parser will
+    // store it: the order, its product and its alias are of the grocer `weee`.
+    let store = SqliteStore::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    for statement in [
+        "insert into products (id, display_name, size_text, sold_by, created_at, grocer) \
+         values (900, 'Scallions', '1 bunch', 'each', 't', 'weee')",
+        "insert into product_aliases \
+           (id, name_norm, size_norm, product_id, home_product_id, source, first_seen_raw_name, grocer) \
+         values (900, 'scallions', '1 bunch', 900, 900, 'auto', 'Scallions (1 bunch)', 'weee')",
+        "insert into grocery_orders \
+           (order_number, delivery_date, receipt_raw_message_id, parser_name, parser_version, \
+            subtotal_cents, total_cents, reconciled, parsed_at, grocer) \
+         values ('98765432101', '2026-03-20', (select min(id) from raw_messages), 'weee', 1, \
+                 199, 199, 1, 't', 'weee')",
+        "insert into grocery_order_lines \
+           (order_number, line_no, raw_name, alias_id, final_price_cents, billed_qty_thousandths) \
+         values ('98765432101', 1, 'Scallions (1 bunch)', 900, 199, 1000)",
+    ] {
+        sqlx::query(statement)
+            .execute(store.pool())
+            .await
+            .expect(statement);
+    }
+
+    // Each screen of FreshDirect is equal to the one of before (R4, R6): no product and no
+    // order of Weee is in it, and the delivery of Weee closes no addition and no answer.
+    assert_eq!(app.next_order(day).await.expect("the screen"), next_order);
+    assert_eq!(app.groceries(day).await.expect("the screen"), groceries);
+    // The product of another grocer is no row of the next order: the page cannot tick it.
+    let error = app
+        .ready_to_order(&[ticked("essentials", 900)], day)
+        .await
+        .expect_err("no row of FreshDirect");
+    assert!(matches!(error, AppError::NoRow), "{error:?}");
+}

@@ -159,13 +159,22 @@ The parser of Weee is a parser version, and the habit rule for a second grocer i
 
 One step is one pull request, apart from step 3. A step that changes a screen gives an installer, and the maintainer tries it before the step is merged.
 
-1. **The grocer of each thing.** R1, R2, R4, R5, R6, R7, R18. Each order, product and order list gets its grocer, each thing of today is of FreshDirect, and each screen and each command asks for the things of one grocer. Nothing that a person sees changes. This step is before each other one, so that no Weee order is stored without its grocer.
+1. **The grocer of each thing.** Done on 2026-12-12. R1, R2, R4, R5, R6, R7, R18. The migration `0007_grocers.sql` adds the grocer to the orders, the products, the aliases, the additions and the order lists, with FreshDirect for each row of before; it adds columns and rebuilds no table. Each query of a next order takes a grocer: the purchases, the days of the deliveries, the products, the additions, the events of the question "Why?", and the order lists. A use case reads the first grocer, FreshDirect, when its caller names no other, so each command and each screen is as before; step 6 names the grocer of a tab. The pairing gives an order only a list of its grocer. Two things of the Decision are not in this step and are of a later one: one name and size at two grocers as two products (R3) needs the key of the aliases with the grocer in it, which is a table that must be made again, and step 2 makes a table again for the list of the platforms, so both are there; and a number of an order of Weee in a form of its own (risk 6) is of step 5, with the parser. Each order, product and order list gets its grocer, each thing of today is of FreshDirect, and each screen and each command asks for the things of one grocer. Nothing that a person sees changes. This step is before each other one, so that no Weee order is stored without its grocer.
 2. **Weee as a platform.** R8, R9, R17. The sender and the words of the subject, and no parser: a mail of Weee is stored as a record that is not read yet.
 3. **The layout.** The maintainer runs `qm outline --takeout <his export> --platform weee` and gives the session what it prints: letters and digits are masked. No pull request. When the layout does not hold a thing of R10, the session asks him.
 4. **The mock-up and the maintainer's answer to it.** The two screens with their tabs. Nothing of a screen is built before his answer.
 5. **The parser of Weee.** R3, R10, R11, R12, with its fuzz target and the first Runs table. The orders of Weee are stored with their grocer; no screen shows them yet, and the screens of FreshDirect are as before.
 6. **The tabs.** R13, R14, R15, with the second Runs table.
 7. **The fetch from Gmail.** R16, with the heavier review of ADR 0034.
+
+## What a later step must do before an order of Weee is stored
+
+The review of step 1 read each query of the program and found no place where the two grocers mix today, because each row is of FreshDirect and nothing writes another grocer. It named the places that mix them when an order of Weee is there. Each one is of a step of this record, and that step is not done without it:
+
+* **Step 2: the key of an alias has the grocer.** The import finds an alias by the name and the size and writes no grocer. A line of Weee with a name and a size of FreshDirect would get the product of FreshDirect. The alias gets the key grocer, name and size, which needs the table made again, and the import gives and writes the grocer of the receipt.
+* **Step 2 or 5: a merge is of one grocer.** The merge page lists the aliases of each grocer, and a move can point an alias of one grocer at a product of the other. Until the open question below has an answer, the program refuses such a move and suggests none.
+* **Step 5: the number of an order has the form of its grocer.** The type of an order number takes the form of FreshDirect only. One number of Weee in another form would make the read of the orders with no pairing fail, and the pairing of FreshDirect would stop with no word, because a pairing that fails does not make an import fail.
+* **Step 5: the name of a product is of its grocer.** The latest name of a product is read from the lines of each grocer.
 
 ## Open questions
 

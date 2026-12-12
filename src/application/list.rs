@@ -6,7 +6,7 @@ use jiff::civil::Date;
 use super::ports::{Catalog, NewAddition, ProductLabel, ShoppingList, StoreError};
 use crate::domain::ids::AdditionId;
 use crate::domain::list::{ItemText, the_one_product};
-use crate::domain::states::AddReason;
+use crate::domain::states::{AddReason, Grocer};
 
 /// What `qm add` stored: the addition and the product its text named, if exactly one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,12 +27,24 @@ pub struct Added {
 /// find the product that the text of an addition names.
 pub struct ManageList<S: ShoppingList + Catalog> {
     store: S,
+    grocer: Grocer,
 }
 
 impl<S: ShoppingList + Catalog> ManageList<S> {
     /// Builds the use case over the store that holds the additions and the catalog.
     pub fn new(store: S) -> Self {
-        Self { store }
+        Self {
+            store,
+            grocer: Grocer::FIRST,
+        }
+    }
+
+    /// The same use case for the next order of `grocer`. Without it an addition is for the
+    /// next order of [`Grocer::FIRST`].
+    #[must_use]
+    pub fn for_grocer(mut self, grocer: Grocer) -> Self {
+        self.grocer = grocer;
+        self
     }
 
     /// Stores one addition. `today` is supplied by the caller.
@@ -49,7 +61,7 @@ impl<S: ShoppingList + Catalog> ManageList<S> {
         reason: AddReason,
         today: Date,
     ) -> Result<Added, StoreError> {
-        let labels = self.store.product_labels().await?;
+        let labels = self.store.product_labels(self.grocer).await?;
         let product = the_one_product(
             &item,
             labels.iter().map(|l| (l.id, l.display_name.as_str())),
@@ -61,6 +73,7 @@ impl<S: ShoppingList + Catalog> ManageList<S> {
                 product,
                 reason,
                 added_on: today,
+                grocer: self.grocer,
             })
             .await?;
         Ok(Added {
