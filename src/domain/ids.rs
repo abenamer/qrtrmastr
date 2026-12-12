@@ -5,7 +5,7 @@ use std::fmt;
 
 use thiserror::Error;
 
-use super::states::KeyKind;
+use super::states::{Grocer, KeyKind};
 
 /// Why a raw value is not an identifier.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -14,6 +14,10 @@ pub enum IdError {
     /// surrounding whitespace.
     #[error("an order number is 11 or 13 ASCII digits, not {0:?}")]
     OrderNumber(String),
+    /// The text is not an order number of Weee: 8 to 10 ASCII digits. Holds the text that
+    /// was refused, without its surrounding whitespace.
+    #[error("an order number of Weee is 8 to 10 ASCII digits, not {0:?}")]
+    WeeeOrderNumber(String),
     /// A `Message-ID` header value holds nothing between its whitespace and angle brackets,
     /// or the text of a stored or typed `Message-ID` key is empty.
     #[error("a message key must not be empty")]
@@ -45,7 +49,8 @@ pub enum IdError {
     },
 }
 
-/// A FreshDirect order number: eleven digits until August 2026, thirteen after. Text, never a
+/// The number of a grocery order. Of FreshDirect: eleven digits until August 2026, thirteen
+/// after. Of Weee: eight to ten digits. Text, never a
 /// number, because nobody adds order numbers and a leading zero must survive.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct OrderNumber(String);
@@ -64,6 +69,31 @@ impl OrderNumber {
             Ok(Self(trimmed.to_owned()))
         } else {
             Err(IdError::OrderNumber(trimmed.to_owned()))
+        }
+    }
+
+    /// Accepts an order number in the form of its grocer (ADR 0041). The forms of the two
+    /// grocers have no length in common, so one text is the number of one grocer only, and
+    /// the number alone stays the key of an order.
+    ///
+    /// # Errors
+    ///
+    /// - [`IdError::OrderNumber`] when the grocer is FreshDirect and the text is not 11 or
+    ///   13 ASCII digits.
+    /// - [`IdError::WeeeOrderNumber`] when the grocer is Weee and the text is not 8 to 10
+    ///   ASCII digits. The mails of 2021 to 2026 print 8 or 9.
+    pub fn parse_for(grocer: Grocer, raw: &str) -> Result<Self, IdError> {
+        match grocer {
+            Grocer::Freshdirect => Self::parse(raw),
+            Grocer::Weee => {
+                let trimmed = raw.trim();
+                let all_digits = trimmed.bytes().all(|b| b.is_ascii_digit());
+                if all_digits && matches!(trimmed.len(), 8..=10) {
+                    Ok(Self(trimmed.to_owned()))
+                } else {
+                    Err(IdError::WeeeOrderNumber(trimmed.to_owned()))
+                }
+            }
         }
     }
 
@@ -486,5 +516,26 @@ mod tests {
             })
         );
         assert!(RawMessageId::new(-1).is_err());
+    }
+
+    #[test]
+    fn an_order_number_has_the_form_of_its_grocer() {
+        for digits in ["12345678", "123456789", "1234567890"] {
+            let number = OrderNumber::parse_for(Grocer::Weee, digits).expect("of Weee");
+            assert_eq!(number.as_str(), digits);
+            // No number of Weee is a number of FreshDirect.
+            assert!(OrderNumber::parse_for(Grocer::Freshdirect, digits).is_err());
+        }
+        for refused in ["", "1234567", "12345678901", "1234567a", "12 345678"] {
+            assert_eq!(
+                OrderNumber::parse_for(Grocer::Weee, refused),
+                Err(IdError::WeeeOrderNumber(refused.to_owned())),
+                "{refused}"
+            );
+        }
+        for digits in ["12345678901", "1234567890123"] {
+            assert!(OrderNumber::parse_for(Grocer::Freshdirect, digits).is_ok());
+            assert!(OrderNumber::parse_for(Grocer::Weee, digits).is_err());
+        }
     }
 }

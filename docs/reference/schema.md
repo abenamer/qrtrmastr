@@ -27,6 +27,9 @@ sources:
   - id: weee-platform
     resource: ../../migrations-sqlite/0008_weee_platform.sql
     title: The platform Weee, and an alias of one grocer
+  - id: order-discount
+    resource: ../../migrations-sqlite/0009_order_discount.sql
+    title: The discount of an order
   - id: values
     resource: ../../src/adapters/sqlite/values.rs
     title: How a value of the domain is a value of a column
@@ -43,7 +46,7 @@ The store is one SQLite file ([ADR 0032](/decisions/0032-the-store-is-one-sqlite
 | --- | --- | --- |
 | `raw_messages` | One imported mail: its key, platform, kind, date, DKIM result and source hash, with its parse state and version. The platform is one of the eight of `Platform`; `weee` is there from the migration `0008_weee_platform.sql`. No column holds a subject or a body ([ADR 0021](/decisions/0021-store-the-extracted-items-and-not-the-mail.md)). | `message_key` unique; `source_sha256` unique |
 | `parse_attempts` | One row per parser run over a message: parser, version, outcome, error, anomaly count. | identity |
-| `grocery_orders` | One order as the receipt states it, with its totals and whether it reconciled. | `order_number` |
+| `grocery_orders` | One order as the receipt states it, with its totals and whether it reconciled. `discount_cents` is what the receipt takes off the order, such as a coupon of Weee, from the migration `0009_order_discount.sql`; null when the receipt prints none. The number has the form of its grocer: 11 or 13 digits of FreshDirect, 8 to 10 digits of Weee, so one number is of one grocer. | `order_number` |
 | `products` | One product identity: display name, size, sold by each or weight, department. | identity |
 | `product_aliases` | One normalized name and size pointing at a product. `home_product_id` is the product that the import made for the alias; `product_id` differs from it while the alias is merged into another item (ADR 0023). | identity; `(grocer, name_norm, size_norm)` unique, from the migration `0008_weee_platform.sql`: the same name and size at the other grocer is another alias with a product of its own |
 | `grocery_order_lines` | One line of one order, with the quantity cell verbatim, weight, prices, flags, and the alias it matched. | identity; `(order_number, line_no)` unique |

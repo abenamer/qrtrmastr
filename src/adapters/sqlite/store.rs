@@ -220,19 +220,36 @@ impl GroceryStore for SqliteStore {
             .execute(&mut *tx)
             .await
             .map_err(|e| database_error("delete anomalies", e))?;
-            sqlx::query("delete from grocery_orders where order_number = ?1")
+            // The order of an earlier attempt is written again in its place, and its lines
+            // are made again. The row is not deleted: a pairing with an order list refers
+            // to it, and the store refuses to delete a row that another row refers to.
+            sqlx::query("delete from grocery_order_lines where order_number = ?1")
                 .bind(number)
                 .execute(&mut *tx)
                 .await
-                .map_err(|e| database_error("delete order", e))?;
+                .map_err(|e| database_error("delete the lines of the order", e))?;
             sqlx::query(
                 "insert into grocery_orders \
                    (order_number, delivery_date, delivery_window, receipt_raw_message_id, \
                     parser_name, parser_version, subtotal_cents, tax_cents, bottle_deposit_cents, \
                     delivery_fee_cents, service_fee_cents, tip_cents, total_cents, reconciled, \
-                    sender_check, parsed_at, grocer) \
+                    sender_check, parsed_at, grocer, discount_cents) \
                  values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
-                         ?17)",
+                         ?17, ?18) \
+                 on conflict (order_number) do update set \
+                    delivery_date = excluded.delivery_date, \
+                    delivery_window = excluded.delivery_window, \
+                    receipt_raw_message_id = excluded.receipt_raw_message_id, \
+                    parser_name = excluded.parser_name, \
+                    parser_version = excluded.parser_version, \
+                    subtotal_cents = excluded.subtotal_cents, tax_cents = excluded.tax_cents, \
+                    bottle_deposit_cents = excluded.bottle_deposit_cents, \
+                    delivery_fee_cents = excluded.delivery_fee_cents, \
+                    service_fee_cents = excluded.service_fee_cents, \
+                    tip_cents = excluded.tip_cents, total_cents = excluded.total_cents, \
+                    reconciled = excluded.reconciled, sender_check = excluded.sender_check, \
+                    parsed_at = excluded.parsed_at, grocer = excluded.grocer, \
+                    discount_cents = excluded.discount_cents",
             )
             .bind(number)
             .bind(date_text(receipt.delivery_date))
@@ -251,6 +268,7 @@ impl GroceryStore for SqliteStore {
             .bind(order.sender_check.as_str())
             .bind(now_text())
             .bind(order.grocer.as_str())
+            .bind(optional_cents(receipt.totals.discount)?)
             .execute(&mut *tx)
             .await
             .map_err(|e| database_error("insert order", e))?;
@@ -349,7 +367,7 @@ impl GroceryStore for SqliteStore {
             .map(|(id, order_number, delivery_date, billed, price)| {
                 Ok(Purchase {
                     product: ProductId::new(id).map_err(|e| invalid_row("purchases", id, &e))?,
-                    order_number: OrderNumber::parse(&order_number)
+                    order_number: OrderNumber::parse_for(grocer, &order_number)
                         .map_err(|e| invalid_row("purchases", id, &e))?,
                     delivery_date: date("purchases", id, &delivery_date)?,
                     quantity: quantity("purchases", id, billed)?,
@@ -788,12 +806,13 @@ impl Comparisons for SqliteStore {
         .map_err(|e| database_error("list the orders with no pairing", e))?;
         rows.into_iter()
             .map(|(number, day, grocer)| {
+                let grocer = grocer
+                    .parse::<Grocer>()
+                    .map_err(|e| invalid_row("grocery_orders", 0, &e))?;
                 Ok(UnpairedOrder {
-                    order_number: OrderNumber::parse(&number)
+                    order_number: OrderNumber::parse_for(grocer, &number)
                         .map_err(|e| invalid_row("grocery_orders", 0, &e))?,
-                    grocer: grocer
-                        .parse::<Grocer>()
-                        .map_err(|e| invalid_row("grocery_orders", 0, &e))?,
+                    grocer,
                     delivered_on: date("grocery_orders", 0, &day)?,
                 })
             })
@@ -1597,6 +1616,7 @@ impl Catalog for SqliteStore {
              join products h on h.id = a.home_product_id \
              left join grocery_order_lines l on l.alias_id = a.id \
              left join grocery_orders o on o.order_number = l.order_number \
+             where a.grocer = 'freshdirect' \
              group by a.id, h.sold_by order by a.id",
         )
         .fetch_all(&self.pool)
@@ -1631,6 +1651,23 @@ impl Catalog for SqliteStore {
     async fn move_aliases(&self, moves: &[Move]) -> Result<(), StoreError> {
         let mut tx = self.begin().await?;
         for change in moves {
+            // An alias moves to a product of its own grocer only (ADR 0041).
+            let other_grocer: Option<(i64,)> = sqlx::query_as(
+                "select 1 from product_aliases a join products p on p.id = ?2 \
+                  where a.id = ?1 and a.grocer <> p.grocer",
+            )
+            .bind(change.alias.get())
+            .bind(change.to.get())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| database_error("compare the grocers of a move", e))?;
+            if other_grocer.is_some() {
+                return Err(StoreError::InvalidRow {
+                    table: "product_aliases",
+                    id: change.alias.get(),
+                    reason: "the product of the move is of another grocer".to_owned(),
+                });
+            }
             let done = sqlx::query("update product_aliases set product_id = ?2 where id = ?1")
                 .bind(change.alias.get())
                 .bind(change.to.get())

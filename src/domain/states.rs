@@ -76,7 +76,7 @@ text_enum!(
         Clover => "clover",
         /// DoorDash, a restaurant platform. Its mail is stored and not parsed yet.
         Doordash => "doordash",
-        /// Weee, the second grocer (ADR 0041). Its mail is stored and not parsed yet.
+        /// Weee, the second grocer (ADR 0041). A parser of its own reads its order mail.
         Weee => "weee",
     }
 );

@@ -3142,3 +3142,170 @@ async fn an_order_of_another_grocer_leaves_each_screen_of_freshdirect_as_it_was(
         .expect_err("no row of FreshDirect");
     assert!(matches!(error, AppError::NoRow), "{error:?}");
 }
+
+/// ADR 0041, R3, R10, R12: the order mail of Weee is read into an order of Weee with its
+/// products, a mail that comes two times is one order, and the lists of FreshDirect do not
+/// change.
+#[tokio::test]
+async fn an_order_mail_of_weee_is_an_order_of_weee_and_not_of_freshdirect() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let export = folder.path().join("All mail");
+    let weee = ["noreply", "sayweee.com"].join("@");
+    let mail = |id: &str| {
+        format!(
+            "From sender@mail.example Tue Mar  3 06:15:00 2026\n\
+             From: Weee! <{weee}>\nSubject: Order Confirmation Notification\n\
+             Date: Sun, 1 Mar 2026 10:00:00 -0500\nMessage-ID: <{id}@mail.example>\n\
+             Content-Type: text/html; charset=utf-8\n\n\
+             <html><body><div>Order number #123456789</div><div>Order date 2026-03-01</div>\
+             <div>Delivery date 2026-03-04</div><div>Items</div>\
+             <table><tr><th>Ordered items</th><th>Quantity</th><th>Price</th></tr>\
+             <tr><td>Jasmine Rice 5lb</td><td>1</td><td>$8.99</td></tr>\
+             <tr><td>Pork and Chive Dumplings, Frozen 1lb</td><td>2</td><td>$4.49</td></tr>\
+             <tr><td>Subtotal</td><td>$17.97</td></tr><tr><td>Coupon</td><td>-$1.00</td></tr>\
+             <tr><td>Tips</td><td>$3.00</td></tr><tr><td>Amount paid</td><td>$19.97</td></tr>\
+             </table></body></html>\n\n"
+        )
+    };
+    let grocery = format!(
+        "From sender@mail.example Tue Mar  3 06:15:00 2026\n{}\n",
+        grocery_mail()
+    );
+    // The same mail two times, as a Takeout export and Gmail both hold it.
+    std::fs::write(&export, [grocery, mail("w1"), mail("w1")].concat()).expect("the export");
+    let database = folder.path().join("qm.sqlite");
+    let app = App::open(&database).await.expect("open");
+    let before = app.import_takeout(&export).await.expect("the import");
+    let view = serde_json::to_value(&before).expect("json");
+    assert_eq!(view["grocery_orders"], 2, "{view}");
+    assert_eq!(view["grocery_unread"], 0, "{view}");
+
+    let store = SqliteStore::open(&database).await.expect("the store");
+    let orders: Vec<(String, String, String, Option<i64>, i64, i64)> = sqlx::query_as(
+        "select order_number, grocer, delivery_date, discount_cents, total_cents, reconciled \
+         from grocery_orders where grocer = 'weee'",
+    )
+    .fetch_all(store.pool())
+    .await
+    .expect("the orders");
+    assert_eq!(
+        orders,
+        [(
+            "123456789".to_owned(),
+            "weee".to_owned(),
+            "2026-03-04".to_owned(),
+            Some(100),
+            1997,
+            1
+        )]
+    );
+    let products: Vec<(String, String, String, String)> = sqlx::query_as(
+        "select p.display_name, p.size_text, p.grocer, a.grocer from grocery_order_lines l \
+         join product_aliases a on a.id = l.alias_id join products p on p.id = a.product_id \
+         where l.order_number = '123456789' order by l.line_no",
+    )
+    .fetch_all(store.pool())
+    .await
+    .expect("the products");
+    assert_eq!(
+        products,
+        [
+            (
+                "Jasmine Rice".to_owned(),
+                "5lb".to_owned(),
+                "weee".to_owned(),
+                "weee".to_owned()
+            ),
+            (
+                "Pork and Chive Dumplings, Frozen".to_owned(),
+                "1lb".to_owned(),
+                "weee".to_owned(),
+                "weee".to_owned()
+            ),
+        ]
+    );
+    // No product of Weee is of FreshDirect, and the other way.
+    let (mixed,): (i64,) = sqlx::query_as(
+        "select count(*) from grocery_order_lines l join grocery_orders o on o.order_number = l.order_number \
+         join product_aliases a on a.id = l.alias_id join products p on p.id = a.product_id \
+         where o.grocer <> p.grocer or a.grocer <> p.grocer",
+    )
+    .fetch_one(store.pool())
+    .await
+    .expect("the count");
+    assert_eq!(mixed, 0);
+    // The screens are of FreshDirect: no name of Weee is on them.
+    let day = jiff::civil::date(2026, 3, 5);
+    let next =
+        serde_json::to_string(&app.next_order(day).await.expect("next order")).expect("json");
+    let home = serde_json::to_string(&app.groceries(day).await.expect("home")).expect("json");
+    for screen in [&next, &home] {
+        assert!(!screen.contains("Jasmine"), "{screen}");
+        assert!(!screen.contains("Dumplings"), "{screen}");
+    }
+    // The positive control: the screen of the products holds a product of FreshDirect.
+    let (of_freshdirect,): (String,) = sqlx::query_as(
+        "select display_name from products where grocer = 'freshdirect' order by id limit 1",
+    )
+    .fetch_one(store.pool())
+    .await
+    .expect("a product of FreshDirect");
+    assert!(home.contains(&of_freshdirect), "{home}");
+
+    // A second import reads the mail again and stores nothing new.
+    let again = app
+        .import_takeout(&export)
+        .await
+        .expect("the second import");
+    assert_eq!(
+        serde_json::to_value(&again).expect("json")["new_messages"],
+        0
+    );
+    let (count,): (i64,) =
+        sqlx::query_as("select count(*) from grocery_orders where grocer = 'weee'")
+            .fetch_one(store.pool())
+            .await
+            .expect("the count");
+    assert_eq!(count, 1);
+}
+
+/// An order that does not reconcile is read again by each import that has its mail. The
+/// order has a pairing by then, and a row that refers to the order must not stop the import.
+#[tokio::test]
+async fn an_order_that_does_not_reconcile_is_read_again_by_a_later_import() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let export = folder.path().join("All mail");
+    let weee = ["noreply", "sayweee.com"].join("@");
+    // The subtotal is not the sum of the lines.
+    let mail = format!(
+        "From sender@mail.example Tue Mar  3 06:15:00 2026\n\
+         From: Weee! <{weee}>\nSubject: Order Confirmation Notification\n\
+         Date: Sun, 1 Mar 2026 10:00:00 -0500\nMessage-ID: <w9@mail.example>\n\
+         Content-Type: text/html; charset=utf-8\n\n\
+         <html><body><div>Order number #123456789</div><div>Delivery date 2026-03-04</div>\
+         <div>Items</div><div>Jasmine Rice 5lb</div><div>1 $8.99</div>\
+         <div>Subtotal $20.00</div><div>Amount paid $20.00</div></body></html>\n\n"
+    );
+    std::fs::write(&export, mail).expect("the export");
+    let database = folder.path().join("qm.sqlite");
+    let app = App::open(&database).await.expect("open");
+    app.import_takeout(&export).await.expect("the first import");
+    let store = SqliteStore::open(&database).await.expect("the store");
+    let state = || async {
+        let row: (i64, i64, i64) = sqlx::query_as(
+            "select (select count(*) from grocery_orders where reconciled = 0 and grocer = 'weee'), \
+                    (select count(*) from receipt_pairings), \
+                    (select count(*) from grocery_order_lines)",
+        )
+        .fetch_one(store.pool())
+        .await
+        .expect("the counts");
+        row
+    };
+    // One order that does not reconcile, with its pairing and its line.
+    assert_eq!(state().await, (1, 1, 1));
+    for _ in 0..2 {
+        app.import_takeout(&export).await.expect("a later import");
+        assert_eq!(state().await, (1, 1, 1));
+    }
+}

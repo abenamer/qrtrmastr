@@ -576,6 +576,7 @@ impl ReceiptParser for FreshDirect2026 {
             delivery_fee: footers.delivery_fee,
             service_fee: footers.service_fee,
             tip: footers.tip,
+            discount: None,
             total: footers.total.ok_or(ParseError::NoTotal)?,
         };
 

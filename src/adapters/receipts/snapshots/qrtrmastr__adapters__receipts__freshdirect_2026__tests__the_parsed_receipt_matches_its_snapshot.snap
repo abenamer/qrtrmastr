@@ -272,6 +272,7 @@ Receipt {
                 6.00 USD,
             ),
         ),
+        discount: None,
         total: Money(
             62.50 USD,
         ),

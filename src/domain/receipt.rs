@@ -231,6 +231,9 @@ pub struct Totals {
     pub service_fee: Option<Money>,
     /// The tip.
     pub tip: Option<Money>,
+    /// What the receipt takes off the order, such as a coupon, as an amount above zero;
+    /// `None` when it prints none. Only a receipt of Weee has one today (ADR 0041).
+    pub discount: Option<Money>,
     /// The order total as the receipt prints it: what the order cost.
     pub total: Money,
 }
@@ -301,7 +304,7 @@ fn within_tolerance(one: Money, other: Money) -> Result<bool, MoneyError> {
 }
 
 /// Checks the receipt against itself: the lines sum to the subtotal, the subtotal and its
-/// additions sum to the total, and each priced line is unit price times billed quantity. A line
+/// additions without its discount sum to the total, and each priced line is unit price times billed quantity. A line
 /// with an options price or a special-price flag is exempt from the last check, because the
 /// receipt does not print enough to recompute it.
 ///
@@ -334,6 +337,7 @@ pub fn reconcile(receipt: &Receipt) -> Result<Reconciliation, MoneyError> {
         receipt.totals.delivery_fee,
         receipt.totals.service_fee,
         receipt.totals.tip,
+        receipt.totals.discount,
     ];
     for amount in of_the_lines.chain(of_the_totals).flatten() {
         zero.checked_add(amount)?;
@@ -356,6 +360,10 @@ pub fn reconcile(receipt: &Receipt) -> Result<Reconciliation, MoneyError> {
         .iter()
         .flatten()
         .try_fold(receipt.totals.subtotal, |sum, add| sum.checked_add(*add))?;
+    let expected_total = match receipt.totals.discount {
+        Some(discount) => expected_total.checked_sub(discount)?,
+        None => expected_total,
+    };
     let total_matches = within_tolerance(expected_total, receipt.totals.total)?;
 
     let mut line_issues = Vec::new();
@@ -479,6 +487,7 @@ mod tests {
                 delivery_fee: Some(Money::from_cents(599)),
                 service_fee: None,
                 tip: Some(Money::from_cents(500)),
+                discount: None,
                 total: Money::from_cents(total),
             },
         }
@@ -697,5 +706,20 @@ mod tests {
             item.final_price = euros(1000);
         }
         assert_eq!(reconcile(&whole), mismatch(euro, Currency::USD));
+    }
+
+    #[test]
+    fn a_discount_comes_off_the_total() {
+        // $10.00 of lines, $1.00 tax, $5.99 delivery, $5.00 tip: $21.99. A coupon of $2.50
+        // makes the total $19.49.
+        let lines = vec![line(1, "2", Some((500, PricePer::Each)), None, 1000)];
+        let mut with_coupon = receipt(lines, 1000, 1949);
+        assert!(!reconcile(&with_coupon).expect("amounts").total_matches);
+        with_coupon.totals.discount = Some(Money::from_cents(250));
+        let check = reconcile(&with_coupon).expect("amounts");
+        assert!(check.total_matches && check.reconciled());
+        // A cent more than the tolerance of the check is a mismatch again.
+        with_coupon.totals.discount = Some(Money::from_cents(252));
+        assert!(!reconcile(&with_coupon).expect("amounts").total_matches);
     }
 }
