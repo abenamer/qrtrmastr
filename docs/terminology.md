@@ -4,7 +4,7 @@ title: Project terminology
 description: Project-specific technical terms used in this bundle and in the code.
 tags: [terminology, ste]
 generated: { by: "process:claude-code", at: "2026-11-13T18:00:00Z" }
-updated: 2026-12-10
+updated: 2026-12-12
 sources:
   - id: reas-terms
     resource: https://github.com/abenamer/reas/blob/main/standard/terminology.md
@@ -31,6 +31,7 @@ These are project-specific technical terms. They are not a reproduction of the A
 | Failure path | One sentence for a consequential component: the defect, what it travels through, and the party that it reaches. |
 | Fuzz target | A small program in `fuzz/fuzz_targets/` that calls one reader of outside bytes with bytes that a fuzzer makes, and that fails on a stop and on a property that does not hold. [ADR 0017](/decisions/0017-fuzz-targets-with-cargo-fuzz-and-a-budget-for-each-stage.md). |
 | Gap rule | `qm due --gap`: an item is overdue when more days than its usual gap have passed since its last purchase, and due soon when the next order would pass the gap. |
+| Grocer | Not built yet; of [ADR 0041](/decisions/0041-receipts-of-weee-and-a-next-order-for-each-grocer.md): a shop whose receipts give grocery orders: FreshDirect, and Weee. Each grocery order, product and order list belongs to one grocer. A restaurant platform is no grocer. |
 | Habit rule | The default rule of `qm due`: products ranked by how many of the latest 20 orders hold them, then of the latest 50. |
 | Home (of an alias) | The product that the import made for an alias, in `product_aliases.home_product_id`. An alias that is not merged points at its home. |
 | Basket | The list of what to buy to cook a dish at home: the things of its recipe after the home swaps, each with the product of that kind that the household bought last, and the things of the pantry apart. It has no amounts ([ADR 0030](/decisions/0030-the-basket-of-a-dish.md)). |
