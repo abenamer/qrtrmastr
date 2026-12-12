@@ -26,7 +26,8 @@ async fn migrating_twice_applies_everything_once() {
             "4 order lists",
             "5 order list set aside",
             "6 order list still coming",
-            "7 grocers"
+            "7 grocers",
+            "8 weee platform"
         ],
         "{:?}",
         first.applied
@@ -34,7 +35,7 @@ async fn migrating_twice_applies_everything_once() {
     assert_eq!(first.already_applied, 0);
     let second = Migrate::new(store).run().await.expect("second run");
     assert!(second.applied.is_empty());
-    assert_eq!(second.already_applied, 7);
+    assert_eq!(second.already_applied, 8);
 }
 
 #[tokio::test]
@@ -247,7 +248,7 @@ async fn a_file_is_made_and_keeps_its_rows_when_it_is_opened_again() {
     }
     let again = SqliteStore::open(&path).await.expect("open again");
     let report = Migrate::new(again.clone()).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 7));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 8));
     let (swaps,): (i64,) = sqlx::query_as("select count(*) from home_swaps")
         .fetch_one(again.pool())
         .await
@@ -383,7 +384,7 @@ async fn a_copy_of_the_file_is_a_backup_that_opens_with_each_row() {
     assert_eq!(store.swaps().await.expect("swaps"), [rice, oil]);
     // The backup has its schema: a migration run on it applies nothing.
     let report = Migrate::new(restored).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 7));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 8));
 }
 
 #[tokio::test]
@@ -651,4 +652,325 @@ async fn the_rows_of_before_the_grocers_are_of_freshdirect_and_keep_each_other_v
             .await
             .expect("the product");
     assert_eq!(kept, "Milk/1 qt");
+}
+
+/// Each column of a message, in the order of the table.
+type MessageRow = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    String,
+    i64,
+    String,
+    Vec<u8>,
+    String,
+    i64,
+    String,
+);
+
+/// The schema as it was before migration 0008, with rows that refer to the two tables that
+/// the migration makes again.
+async fn before_the_tables_are_made_again() -> SqliteStore {
+    let store = SqliteStore::in_memory().await.expect("open");
+    let pool = store.pool();
+    for text in [
+        include_str!("../migrations-sqlite/0001_schema.sql"),
+        include_str!("../migrations-sqlite/0002_kept_recipes.sql"),
+        include_str!("../migrations-sqlite/0003_leave_out_events.sql"),
+        include_str!("../migrations-sqlite/0004_order_lists.sql"),
+        include_str!("../migrations-sqlite/0005_order_list_set_aside.sql"),
+        include_str!("../migrations-sqlite/0006_order_list_still_coming.sql"),
+        include_str!("../migrations-sqlite/0007_grocers.sql"),
+    ] {
+        sqlx::raw_sql(text)
+            .execute(pool)
+            .await
+            .expect("a migration of before");
+    }
+    for statement in [
+        "insert into raw_messages (id, platform, message_key, key_kind, received_at, kind, dkim_pass, order_number, source_sha256, parse_state, version, imported_at) \
+         values (7, 'freshdirect', 'k', 'message_id', 't1', 'receipt', 1, '12345678901', x'0a', 'parsed', 3, 't2')",
+        "insert into products (id, display_name, size_text, sold_by, created_at) values (4, 'Milk', '1 qt', 'each', 't')",
+        "insert into products (id, display_name, size_text, sold_by, created_at) values (5, 'Whole Milk', '1 qt', 'each', 't')",
+        "insert into product_aliases (id, name_norm, size_norm, product_url_path, product_id, home_product_id, source, first_seen_raw_name) \
+         values (9, 'milk', '1 qt', '/pdp/milk', 5, 4, 'manual', 'Milk (1 qt)')",
+        "insert into grocery_orders (order_number, delivery_date, receipt_raw_message_id, parser_name, parser_version, \
+         subtotal_cents, total_cents, reconciled, parsed_at) values ('12345678901', '2026-03-03', 7, 'p', 1, 399, 399, 1, 't')",
+        "insert into grocery_order_lines (order_number, line_no, raw_name, alias_id, final_price_cents, billed_qty_thousandths) \
+         values ('12345678901', 1, 'Milk (1 qt)', 9, 399, 1000)",
+    ] {
+        sqlx::query(statement).execute(pool).await.expect(statement);
+    }
+    store
+}
+
+#[tokio::test]
+async fn the_two_tables_are_made_again_with_each_row_and_each_reference() {
+    let store = before_the_tables_are_made_again().await;
+    let pool = store.pool();
+    // As the program runs a migration: the references are not enforced, and are checked
+    // after it.
+    let mut connection = pool.acquire().await.expect("a connection");
+    for statement in ["pragma foreign_keys = off", "begin"] {
+        sqlx::query(statement)
+            .execute(&mut *connection)
+            .await
+            .expect(statement);
+    }
+    sqlx::raw_sql(include_str!("../migrations-sqlite/0008_weee_platform.sql"))
+        .execute(&mut *connection)
+        .await
+        .expect("the migration");
+    sqlx::query("commit")
+        .execute(&mut *connection)
+        .await
+        .expect("commit");
+    let broken = sqlx::query("pragma foreign_key_check")
+        .fetch_all(&mut *connection)
+        .await
+        .expect("the check");
+    assert!(broken.is_empty());
+    sqlx::query("pragma foreign_keys = on")
+        .execute(&mut *connection)
+        .await
+        .expect("on");
+    drop(connection);
+
+    let message: MessageRow =
+        sqlx::query_as("select id, platform, message_key, key_kind, received_at, kind, dkim_pass, order_number, source_sha256, parse_state, version, imported_at from raw_messages")
+            .fetch_one(pool)
+            .await
+            .expect("the message");
+    assert_eq!(
+        message,
+        (
+            7,
+            "freshdirect".to_owned(),
+            "k".to_owned(),
+            "message_id".to_owned(),
+            "t1".to_owned(),
+            "receipt".to_owned(),
+            1,
+            "12345678901".to_owned(),
+            vec![0x0a],
+            "parsed".to_owned(),
+            3,
+            "t2".to_owned()
+        )
+    );
+    let alias: (i64, String, String, String, i64, i64, String, String, String) = sqlx::query_as(
+        "select id, name_norm, size_norm, product_url_path, product_id, home_product_id, source, first_seen_raw_name, grocer from product_aliases",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("the alias");
+    assert_eq!(
+        alias,
+        (
+            9,
+            "milk".to_owned(),
+            "1 qt".to_owned(),
+            "/pdp/milk".to_owned(),
+            5,
+            4,
+            "manual".to_owned(),
+            "Milk (1 qt)".to_owned(),
+            "freshdirect".to_owned()
+        )
+    );
+    // The view reads the new tables.
+    let bought: (i64, String) = sqlx::query_as("select product_id, raw_name from purchases")
+        .fetch_one(pool)
+        .await
+        .expect("the view");
+    assert_eq!(bought, (5, "Milk (1 qt)".to_owned()));
+    // The indexes are there again.
+    let (indexes,): (i64,) = sqlx::query_as(
+        "select count(*) from sqlite_master where type = 'index' and name in \
+         ('raw_messages_state_received_idx', 'raw_messages_order_number_idx', 'product_aliases_product_idx')",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("the indexes");
+    assert_eq!(indexes, 3);
+
+    // The references are enforced against the new tables.
+    let line_without_alias = sqlx::query(
+        "insert into grocery_order_lines (order_number, line_no, raw_name, alias_id, final_price_cents, billed_qty_thousandths) \
+         values ('12345678901', 2, 'x', 999, 1, 1000)",
+    )
+    .execute(pool)
+    .await;
+    assert!(line_without_alias.is_err());
+    let alias_in_use = sqlx::query("delete from product_aliases where id = 9")
+        .execute(pool)
+        .await;
+    assert!(alias_in_use.is_err());
+    let message_in_use = sqlx::query("delete from raw_messages where id = 7")
+        .execute(pool)
+        .await;
+    assert!(message_in_use.is_err());
+
+    // What the migration is for: a message of Weee, and the same name at the other grocer.
+    sqlx::query(
+        "insert into raw_messages (platform, message_key, key_kind, received_at, kind, dkim_pass, source_sha256, imported_at) \
+         values ('weee', 'w', 'message_id', 't', 'receipt', 1, x'0b', 't')",
+    )
+    .execute(pool)
+    .await
+    .expect("a message of Weee");
+    let other_platform = sqlx::query(
+        "insert into raw_messages (platform, message_key, key_kind, received_at, kind, dkim_pass, source_sha256, imported_at) \
+         values ('other', 'o', 'message_id', 't', 'receipt', 1, x'0c', 't')",
+    )
+    .execute(pool)
+    .await;
+    assert!(other_platform.is_err());
+    let alias_of = |grocer: &'static str| {
+        sqlx::query(
+            "insert into product_aliases (name_norm, size_norm, product_id, home_product_id, source, first_seen_raw_name, grocer) \
+             values ('milk', '1 qt', 4, 4, 'auto', 'Milk', ?1)",
+        )
+        .bind(grocer)
+        .execute(pool)
+    };
+    alias_of("weee")
+        .await
+        .expect("the name at the other grocer");
+    assert!(alias_of("weee").await.is_err());
+    assert!(alias_of("freshdirect").await.is_err());
+}
+
+#[tokio::test]
+async fn the_tables_cannot_be_made_again_while_the_references_are_enforced() {
+    // The control of the test above: without the switch, SQLite refuses the migration.
+    let store = before_the_tables_are_made_again().await;
+    let result = sqlx::raw_sql(concat!(
+        "begin;",
+        include_str!("../migrations-sqlite/0008_weee_platform.sql"),
+        "commit;"
+    ))
+    .execute(store.pool())
+    .await;
+    let error = result.expect_err("refused").to_string();
+    assert!(error.contains("FOREIGN KEY constraint failed"), "{error}");
+}
+
+/// A database file at version 7 with its table of migrations, as an installed version of
+/// before left it: the first seven migrations, applied by a migrator of their own.
+async fn a_file_at_version_seven(folder: &std::path::Path) -> SqliteStore {
+    let seven = folder.join("seven");
+    std::fs::create_dir(&seven).expect("a folder");
+    for entry in std::fs::read_dir("migrations-sqlite").expect("the migrations") {
+        let entry = entry.expect("an entry");
+        let name = entry.file_name();
+        if name.to_string_lossy().as_ref() < "0008" {
+            std::fs::copy(entry.path(), seven.join(&name)).expect("a copy");
+        }
+    }
+    let store = SqliteStore::open(&folder.join("qm.sqlite"))
+        .await
+        .expect("open");
+    let migrator = sqlx::migrate::Migrator::new(seven.as_path())
+        .await
+        .expect("the seven migrations");
+    migrator.run(store.pool()).await.expect("version seven");
+    for statement in [
+        "insert into raw_messages (id, platform, message_key, key_kind, received_at, kind, dkim_pass, source_sha256, parse_state, imported_at) \
+         values (7, 'freshdirect', 'k', 'message_id', 't', 'receipt', 1, x'0a', 'parsed', 't')",
+        "insert into products (id, display_name, size_text, sold_by, created_at) values (4, 'Milk', '1 qt', 'each', 't')",
+        "insert into product_aliases (id, name_norm, size_norm, product_id, home_product_id, source, first_seen_raw_name) \
+         values (9, 'milk', '1 qt', 4, 4, 'auto', 'Milk (1 qt)')",
+        "insert into grocery_orders (order_number, delivery_date, receipt_raw_message_id, parser_name, parser_version, \
+         subtotal_cents, total_cents, reconciled, parsed_at) values ('12345678901', '2026-03-03', 7, 'p', 1, 399, 399, 1, 't')",
+        "insert into grocery_order_lines (order_number, line_no, raw_name, alias_id, final_price_cents, billed_qty_thousandths) \
+         values ('12345678901', 1, 'Milk (1 qt)', 9, 399, 1000)",
+    ] {
+        sqlx::query(statement)
+            .execute(store.pool())
+            .await
+            .expect(statement);
+    }
+    store
+}
+
+#[tokio::test]
+async fn the_program_brings_a_file_of_version_seven_with_rows_to_the_newest_version() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let store = a_file_at_version_seven(folder.path()).await;
+    let report = Migrate::new(store.clone()).run().await.expect("the run");
+    assert_eq!(
+        (report.applied.as_slice(), report.already_applied),
+        (["8 weee platform".to_owned()].as_slice(), 7)
+    );
+    let pool = store.pool();
+    let bought: Vec<(i64, String)> = sqlx::query_as("select product_id, raw_name from purchases")
+        .fetch_all(pool)
+        .await
+        .expect("the view");
+    assert_eq!(bought, [(4, "Milk (1 qt)".to_owned())]);
+    let (messages,): (i64,) = sqlx::query_as("select count(*) from raw_messages where id = 7")
+        .fetch_one(pool)
+        .await
+        .expect("the message");
+    assert_eq!(messages, 1);
+    // Each connection of the pool enforces the references, also the one that ran the
+    // migrations: the statement runs more times than the pool has connections.
+    for _ in 0..8 {
+        let (enforced,): (i64,) = sqlx::query_as("pragma foreign_keys")
+            .fetch_one(pool)
+            .await
+            .expect("the switch");
+        assert_eq!(enforced, 1);
+        let in_use = sqlx::query("delete from product_aliases where id = 9")
+            .execute(pool)
+            .await;
+        assert!(in_use.is_err());
+    }
+    let again = Migrate::new(store).run().await.expect("the second run");
+    assert_eq!((again.applied.len(), again.already_applied), (0, 8));
+}
+
+#[tokio::test]
+async fn a_reference_that_was_broken_before_does_not_stop_the_program() {
+    // A row that refers to no message, made while nothing enforced the references. The
+    // migrations did not make it, so they are applied and each later start works.
+    let folder = tempfile::tempdir().expect("a folder");
+    let store = a_file_at_version_seven(folder.path()).await;
+    let mut connection = store.pool().acquire().await.expect("a connection");
+    for statement in [
+        "pragma foreign_keys = off",
+        "insert into parse_attempts (raw_message_id, parser_name, parser_version, outcome, attempted_at) \
+         values (999, 'p', 1, 'failed', 't')",
+        "pragma foreign_keys = on",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *connection)
+            .await
+            .expect(statement);
+    }
+    drop(connection);
+    let report = Migrate::new(store.clone()).run().await.expect("the run");
+    assert_eq!(report.applied, ["8 weee platform"]);
+    let again = Migrate::new(store).run().await.expect("the second run");
+    assert_eq!(again.already_applied, 8);
+}
+
+#[tokio::test]
+async fn the_references_are_enforced_after_the_migrations() {
+    let store = migrated().await;
+    let (enforced,): (i64,) = sqlx::query_as("pragma foreign_keys")
+        .fetch_one(store.pool())
+        .await
+        .expect("the switch");
+    assert_eq!(enforced, 1);
+    let line_without_order = sqlx::query(
+        "insert into grocery_order_lines (order_number, line_no, raw_name, alias_id, final_price_cents, billed_qty_thousandths) \
+         values ('none', 1, 'x', 1, 1, 1000)",
+    )
+    .execute(store.pool())
+    .await;
+    assert!(line_without_order.is_err());
 }

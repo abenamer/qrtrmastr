@@ -240,13 +240,13 @@ async fn the_commands_reach_a_database_and_each_rule_of_due_prints_its_own_repor
     let first = run(&["migrate"]).await.expect("the task");
     assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
     assert!(
-        stdout(&first).ends_with("7 applied now, 0 already applied\n"),
+        stdout(&first).ends_with("8 applied now, 0 already applied\n"),
         "{}",
         stdout(&first)
     );
-    assert_eq!(stdout(&first).lines().count(), 8);
+    assert_eq!(stdout(&first).lines().count(), 9);
     let second = run(&["migrate"]).await.expect("the task");
-    assert_eq!(stdout(&second), "0 applied now, 7 already applied\n");
+    assert_eq!(stdout(&second), "0 applied now, 8 already applied\n");
 
     // The default is the habit rule; each of the two flags gives its own rule.
     let habit = run(&["due", "--as-of", "2026-03-27"])
@@ -351,4 +351,89 @@ async fn the_recipes_of_the_commands_are_the_kept_ones_and_a_new_database_has_no
     let basket = run(&["basket", "fried rice"]).await.expect("the task");
     assert_eq!(basket.status.code(), Some(0), "{}", stderr(&basket));
     assert!(stdout(&basket).contains("egg"), "{}", stdout(&basket));
+}
+
+/// ADR 0041, R17: the layouts of the mail of Weee, with each letter and digit masked.
+#[test]
+fn an_outline_of_the_mail_of_weee_prints_its_layout_and_makes_no_database() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mail = |from: &str, subject: &str, id: &str, dish: &str| {
+        format!(
+            "From sender@mail.example Tue Mar  3 06:15:00 2026\nFrom: {from}\nSubject: {subject}\n\
+             Date: Tue, 3 Mar 2026 06:15:00 -0500\nMessage-ID: <{id}@mail.example>\n\
+             Content-Type: text/html; charset=utf-8\n\n\
+             <html><body><table><tr><td>{dish}</td><td>$4.50</td></tr>\
+             <tr><td>Subtotal</td><td>$4.50</td></tr></table></body></html>\n\n"
+        )
+    };
+    let weee = ["noreply", "sayweee.com"].join("@");
+    let export = dir.path().join("All mail");
+    std::fs::write(
+        &export,
+        [
+            mail(
+                &weee,
+                "Order Confirmation Notification",
+                "w1",
+                "Jasmine Rice",
+            ),
+            mail(&weee, "Fresh deals this week", "w2", "Offer"),
+            mail(
+                "Someone <someone@example.org>",
+                "Order Confirmation Notification",
+                "o1",
+                "Other",
+            ),
+        ]
+        .concat(),
+    )
+    .expect("the export");
+    let export = export.to_str().expect("text");
+
+    let output = qm(
+        dir.path(),
+        &[],
+        &["outline", "--takeout", export, "--platform", "weee"],
+    );
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let text = stdout(&output);
+    assert!(
+        text.starts_with("messages read 3, of this platform and kind 1,"),
+        "{text}"
+    );
+    assert!(text.contains("1 layout(s)"), "{text}");
+    assert!(text.contains("Subtotal"), "{text}");
+    for word in ["Jasmine", "Rice", "4.50", "Offer", "Other"] {
+        assert!(!text.contains(word), "{word}");
+    }
+    // The other mail of the sender is of the kind "unknown" (R9).
+    let unknown = qm(
+        dir.path(),
+        &[],
+        &[
+            "outline",
+            "--takeout",
+            export,
+            "--platform",
+            "weee",
+            "--kind",
+            "unknown",
+        ],
+    );
+    assert!(
+        stdout(&unknown).starts_with("messages read 3, of this platform and kind 1,"),
+        "{}",
+        stdout(&unknown)
+    );
+    // The command stores nothing: it makes no database file.
+    let files: Vec<_> = std::fs::read_dir(dir.path())
+        .expect("the directory")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    assert!(
+        !files
+            .iter()
+            .any(|name| name.to_string_lossy().contains("sqlite")),
+        "{files:?}"
+    );
 }

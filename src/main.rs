@@ -283,13 +283,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
                     })
                     .transpose()?,
             };
-            let senders: Vec<String> = settings
-                .file
-                .import
-                .sender_platforms()
-                .into_iter()
-                .map(|(sender, _)| sender)
-                .collect();
+            let senders: Vec<String> = settings.file.import.fetched_senders();
             let endpoints = Endpoints::default();
             let agent = gmail::agent(true);
             // The HTTP client blocks; keep it off the executor (REAS-RUST-007).

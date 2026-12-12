@@ -22,6 +22,9 @@ static RECEIPT_FROM: LazyLock<Regex> = LazyLock::new(|| fixed(r"(?i)^\s*receipt 
 static RECEIPT_WORD: LazyLock<Regex> = LazyLock::new(|| fixed(r"(?i)\breceipt\b"));
 static DD_PLACED: LazyLock<Regex> = LazyLock::new(|| fixed(r"(?i)^\s*order confirmation for\b"));
 static DD_RECEIPT: LazyLock<Regex> = LazyLock::new(|| fixed(r"(?i)^\s*final receipt\b"));
+/// Weee: the one mail of an order has these words in its subject (ADR 0041, R8).
+static WEEE_RECEIPT: LazyLock<Regex> =
+    LazyLock::new(|| fixed(r"(?i)\border\s+confirmation\s+notification\b"));
 static DD_UPDATED: LazyLock<Regex> = LazyLock::new(|| fixed(r"(?i)^\s*adjustment\b"));
 
 fn receipt_or_unknown(is_receipt: bool) -> MessageKind {
@@ -52,6 +55,7 @@ pub fn kind_from_subject(platform: Platform, subject: &str) -> MessageKind {
         }
         Platform::Square => receipt_or_unknown(RECEIPT_FROM.is_match(subject)),
         Platform::Toast | Platform::Clover => receipt_or_unknown(RECEIPT_WORD.is_match(subject)),
+        Platform::Weee => receipt_or_unknown(WEEE_RECEIPT.is_match(subject)),
         Platform::Doordash => {
             if DD_RECEIPT.is_match(subject) {
                 MessageKind::Receipt
@@ -181,6 +185,23 @@ mod tests {
     )]
     #[case(Platform::Doordash, "Adjustment to your order", MessageKind::Updated)]
     #[case(Platform::Doordash, "50% off your next order", MessageKind::Unknown)]
+    #[case(
+        Platform::Weee,
+        "Order Confirmation Notification",
+        MessageKind::Receipt
+    )]
+    #[case(
+        Platform::Weee,
+        "Weee! order confirmation  notification #1",
+        MessageKind::Receipt
+    )]
+    #[case(Platform::Weee, "Your order is on its way", MessageKind::Unknown)]
+    #[case(Platform::Weee, "Order confirmation", MessageKind::Unknown)]
+    #[case(
+        Platform::Freshdirect,
+        "Order confirmation notification",
+        MessageKind::Unknown
+    )]
     fn subjects_classify(
         #[case] platform: Platform,
         #[case] subject: &str,

@@ -236,7 +236,7 @@ impl MealParsing for MealParsers {
             // the user for the shop before it stores a receipt (ADR 0026).
             Platform::Square => super::square::parse_page(html),
             // A Clover receipt names the shop and the total and no item (ADR 0025).
-            Platform::Freshdirect | Platform::Clover | Platform::Doordash => {
+            Platform::Freshdirect | Platform::Clover | Platform::Doordash | Platform::Weee => {
                 MealAttempt::Unsupported
             }
         }

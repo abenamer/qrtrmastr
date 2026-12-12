@@ -1424,11 +1424,7 @@ impl App {
                     reason: "the day of the newest stored message is out of range",
                 })?,
         };
-        let senders: Vec<String> = ImportConfig::default()
-            .sender_platforms()
-            .into_iter()
-            .map(|(sender, _)| sender)
-            .collect();
+        let senders: Vec<String> = ImportConfig::default().fetched_senders();
         let agent = gmail::agent(self.https_only);
         // The HTTP client blocks; keep it off the executor (REAS-RUST-007).
         let access = {

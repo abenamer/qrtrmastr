@@ -107,6 +107,8 @@ impl RecommendConfig {
 pub struct ImportConfig {
     /// The exact From addresses that are FreshDirect's.
     pub senders: Vec<String>,
+    /// The exact From addresses that are Weee's, the second grocer (ADR 0041).
+    pub weee_senders: Vec<String>,
     /// The exact From addresses of each restaurant platform's order mail (ADR 0007). A table in
     /// the file replaces the whole default. Mail from any other address is counted, not stored.
     #[serde(deserialize_with = "restaurant_senders")]
@@ -151,6 +153,7 @@ impl Default for ImportConfig {
         };
         Self {
             senders: vec!["service@freshdirect.com".to_owned()],
+            weee_senders: vec!["noreply@sayweee.com".to_owned()],
             restaurant_senders: BTreeMap::from([
                 restaurant(Platform::Seamless, &["orders@eat.seamless.com"]),
                 restaurant(
@@ -177,7 +180,22 @@ impl ImportConfig {
             .restaurant_senders
             .iter()
             .flat_map(|(platform, addresses)| addresses.iter().map(|a| (a.clone(), *platform)));
-        grocer.chain(restaurants).collect()
+        let weee = self
+            .weee_senders
+            .iter()
+            .map(|address| (address.clone(), Platform::Weee));
+        grocer.chain(weee).chain(restaurants).collect()
+    }
+
+    /// The sender addresses that the fetch from Gmail searches for. The mail of Weee is
+    /// not among them: the fetch reads it only when its statement of the risk names the
+    /// two grocers (ADR 0041, R16).
+    pub fn fetched_senders(&self) -> Vec<String> {
+        self.sender_platforms()
+            .into_iter()
+            .filter(|(_, platform)| *platform != Platform::Weee)
+            .map(|(sender, _)| sender)
+            .collect()
     }
 }
 
@@ -320,6 +338,22 @@ mod tests {
     }
 
     #[test]
+    fn the_mail_of_weee_is_a_platform_of_the_import_and_no_sender_of_the_fetch() {
+        let import = ImportConfig::default();
+        let weee = ("noreply@sayweee.com".to_owned(), Platform::Weee);
+        assert!(import.sender_platforms().contains(&weee));
+        // The fetch from Gmail does not search for it (ADR 0041, R16 is a later step), and
+        // it searches for each other sender.
+        let fetched = import.fetched_senders();
+        assert!(!fetched.contains(&weee.0));
+        assert_eq!(
+            fetched.len().checked_add(1),
+            Some(import.sender_platforms().len())
+        );
+        assert!(fetched.contains(&"service@freshdirect.com".to_owned()));
+    }
+
+    #[test]
     fn a_restaurant_senders_table_replaces_the_default_and_refuses_an_unknown_platform() {
         let parsed: FileConfig = toml::from_str(
             "[import.restaurant_senders]\nsquare = [\"receipts@messaging.squareup.com\"]\n",
@@ -329,6 +363,7 @@ mod tests {
             parsed.import.sender_platforms(),
             vec![
                 ("service@freshdirect.com".to_owned(), Platform::Freshdirect),
+                ("noreply@sayweee.com".to_owned(), Platform::Weee),
                 (
                     "receipts@messaging.squareup.com".to_owned(),
                     Platform::Square
