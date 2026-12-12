@@ -4,7 +4,7 @@ title: Import
 description: How a mail export becomes stored messages and parsed orders, what each message state means, and why nothing is dropped.
 tags: [import, parsing, states]
 generated: { by: "process:claude-code", at: "2026-11-13T21:00:00Z" }
-updated: 2026-11-29
+updated: 2026-12-12
 sources:
   - id: import
     resource: ../../src/application/import.rs
@@ -22,7 +22,7 @@ sources:
 
 # Import
 
-`qm import` has two halves. The first reads the export and stores each message of a platform once: FreshDirect and six restaurant platforms ([ADR 0007](/decisions/0007-restaurant-mail-is-stored-at-import-and-parsed-later.md)). The second parses every stored FreshDirect receipt that waits, and then every receipt of Seamless, Grubhub and Toast that waits ([ADR 0024](/decisions/0024-the-dishes-of-a-seamless-receipt.md), [ADR 0025](/decisions/0025-toast-receipts-and-what-square-and-clover-hold.md)). A receipt of Square is read too, and it is stored only when you have said that its shop sells food ([ADR 0026](/decisions/0026-the-user-says-which-shops-of-square-sell-food.md)): `qm shops` asks about each shop that waits, and the next import stores the receipts of the shops with food. No parser reads the mail of Clover and DoorDash.
+`qm import` has two halves. The first reads the export and stores each message of a platform once: FreshDirect, six restaurant platforms ([ADR 0007](/decisions/0007-restaurant-mail-is-stored-at-import-and-parsed-later.md)) and Weee, the second grocer ([ADR 0041](/decisions/0041-receipts-of-weee-and-a-next-order-for-each-grocer.md)). A mail of Weee whose subject has the words "order confirmation notification" is a receipt, and another mail of Weee is of the kind `unknown`. The record of a mail of Weee is stored and no parser reads it yet; the fetch from Gmail does not search for the mail of Weee yet. The second parses every stored FreshDirect receipt that waits, and then every receipt of Seamless, Grubhub and Toast that waits ([ADR 0024](/decisions/0024-the-dishes-of-a-seamless-receipt.md), [ADR 0025](/decisions/0025-toast-receipts-and-what-square-and-clover-hold.md)). A receipt of Square is read too, and it is stored only when you have said that its shop sells food ([ADR 0026](/decisions/0026-the-user-says-which-shops-of-square-sell-food.md)): `qm shops` asks about each shop that waits, and the next import stores the receipts of the shops with food. No parser reads the mail of Clover and DoorDash.
 
 New mail arrives in one of two ways, and both end in the same steps. `qm import` reads a Takeout export: the way to load the history. `qm fetch` reads the Gmail API with read-only access: the way new receipts arrive ([ADR 0013](/decisions/0013-new-receipts-are-fetched-from-the-gmail-api.md)). Both hand the use case the raw bytes of a message; the sender rule, the redaction, the key and the parse do not know which source it came from, and a message that both deliver is stored once.
 

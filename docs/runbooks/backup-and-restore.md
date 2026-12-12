@@ -4,7 +4,7 @@ title: Back up the database and restore it
 description: How to take a backup of the database file, where to keep it, how to restore it, and what to do with a PostgreSQL database of an earlier version.
 tags: [runbook, database, backup, operations]
 generated: { by: "process:claude-code", at: "2026-11-30T23:40:00Z" }
-updated: 2026-11-30
+updated: 2026-12-12
 sources:
   - id: store
     resource: ../../src/adapters/sqlite/mod.rs
@@ -23,6 +23,8 @@ sources:
 # Back up the database and restore it
 
 The database of `qm` is one file: `qm.sqlite` ([ADR 0032](/decisions/0032-the-store-is-one-sqlite-file.md)). It is in your state folder, `~/.local/state/qrtrmastr` on Linux, unless `QM_STATE_DIR` or `QM_DATABASE` names another place. It is a file of your machine and not a volume of Docker: no command of Docker removes it.
+
+The desktop window has a database of its own, with the same name, in the data folder of the application: `%APPDATA%\\app.qrtrmastr.desktop\\qm.sqlite` on Windows and `~/Library/Application Support/app.qrtrmastr.desktop/qm.sqlite` on macOS. Close the window before you copy the file or put a backup in its place. The steps below are the same for it, with that path. Take a backup before you install a version whose changelog says that it makes tables again.
 
 What a loss costs: the orders can be imported again from a Takeout export and from Gmail, for as long as the mail is there. What you typed is only in the database: the names that you merged, the shops that you named as food or not, your home swaps, and your additions to the next order.
 

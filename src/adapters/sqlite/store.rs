@@ -230,8 +230,9 @@ impl GroceryStore for SqliteStore {
                    (order_number, delivery_date, delivery_window, receipt_raw_message_id, \
                     parser_name, parser_version, subtotal_cents, tax_cents, bottle_deposit_cents, \
                     delivery_fee_cents, service_fee_cents, tip_cents, total_cents, reconciled, \
-                    sender_check, parsed_at) \
-                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    sender_check, parsed_at, grocer) \
+                 values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, \
+                         ?17)",
             )
             .bind(number)
             .bind(date_text(receipt.delivery_date))
@@ -249,6 +250,7 @@ impl GroceryStore for SqliteStore {
             .bind(order.reconciled)
             .bind(order.sender_check.as_str())
             .bind(now_text())
+            .bind(order.grocer.as_str())
             .execute(&mut *tx)
             .await
             .map_err(|e| database_error("insert order", e))?;
@@ -1495,10 +1497,12 @@ impl Catalog for SqliteStore {
         // the same alias between the look and the insert.
         let mut tx = self.begin().await?;
         let existing: Option<(i64,)> = sqlx::query_as(
-            "select id from product_aliases where name_norm = ?1 and size_norm = ?2",
+            "select id from product_aliases \
+             where grocer = ?3 and name_norm = ?1 and size_norm = ?2",
         )
         .bind(name_norm)
         .bind(size_norm)
+        .bind(request.grocer.as_str())
         .fetch_optional(&mut *tx)
         .await
         .map_err(|e| database_error("find alias", e))?;
@@ -1506,28 +1510,31 @@ impl Catalog for SqliteStore {
             return AliasId::new(id).map_err(|e| invalid_row("product_aliases", id, &e));
         }
         let (product_id,): (i64,) = sqlx::query_as(
-            "insert into products (display_name, size_text, sold_by, department, created_at) \
-             values (?1, ?2, ?3, ?4, ?5) returning id",
+            "insert into products \
+               (display_name, size_text, sold_by, department, created_at, grocer) \
+             values (?1, ?2, ?3, ?4, ?5, ?6) returning id",
         )
         .bind(&request.normalized.display_name)
         .bind(&request.normalized.size_text)
         .bind(request.sold_by.as_str())
         .bind(request.department)
         .bind(now_text())
+        .bind(request.grocer.as_str())
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| database_error("insert product", e))?;
         let (id,): (i64,) = sqlx::query_as(
             "insert into product_aliases \
                (name_norm, size_norm, product_url_path, product_id, home_product_id, source, \
-                first_seen_raw_name) \
-             values (?1, ?2, ?3, ?4, ?4, 'auto', ?5) returning id",
+                first_seen_raw_name, grocer) \
+             values (?1, ?2, ?3, ?4, ?4, 'auto', ?5, ?6) returning id",
         )
         .bind(name_norm)
         .bind(size_norm)
         .bind(request.product_url_path)
         .bind(product_id)
         .bind(request.raw_name)
+        .bind(request.grocer.as_str())
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| database_error("insert alias", e))?;

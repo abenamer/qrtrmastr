@@ -76,8 +76,27 @@ text_enum!(
         Clover => "clover",
         /// DoorDash, a restaurant platform. Its mail is stored and not parsed yet.
         Doordash => "doordash",
+        /// Weee, the second grocer (ADR 0041). Its mail is stored and not parsed yet.
+        Weee => "weee",
     }
 );
+
+impl Platform {
+    /// The grocer whose mail the platform sends; `None` for a restaurant platform.
+    #[must_use]
+    pub const fn grocer(self) -> Option<Grocer> {
+        match self {
+            Self::Freshdirect => Some(Grocer::Freshdirect),
+            Self::Weee => Some(Grocer::Weee),
+            Self::Seamless
+            | Self::Grubhub
+            | Self::Toast
+            | Self::Square
+            | Self::Clover
+            | Self::Doordash => None,
+        }
+    }
+}
 
 text_enum!(
     /// Which of a platform's mails this is. `Unknown` is stored, never skipped.

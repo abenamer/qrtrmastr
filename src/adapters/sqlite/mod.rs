@@ -111,13 +111,65 @@ async fn applied_migrations(pool: &SqlitePool) -> Result<Vec<(i64, String)>, Sto
     .map_err(|source| database_error("list applied migrations", source))
 }
 
+/// How many rows refer to a row that is not there.
+async fn broken_references(connection: &mut sqlx::SqliteConnection) -> Result<usize, StoreError> {
+    sqlx::query("pragma foreign_key_check")
+        .fetch_all(connection)
+        .await
+        .map(|rows| rows.len())
+        .map_err(|source| database_error("check the references", source))
+}
+
 impl SchemaStore for SqliteStore {
     async fn migrate(&self) -> Result<MigrationReport, StoreError> {
         let before = applied_migrations(&self.pool).await?;
-        MIGRATOR
-            .run(&self.pool)
+        // A migration that makes a table again (0008) drops a table that other tables
+        // refer to, and SQLite refuses that while it enforces the references. The switch
+        // works only outside a transaction, so it is set on the one connection that runs
+        // the migrations, before they start. So no migration can count on a delete that
+        // follows a reference. The references that point at no row are counted before and
+        // after: a run that made one is an error. One that was there before is not: the
+        // migrations are applied by then, and to refuse would refuse each later start.
+        let mut connection = self
+            .pool
+            .acquire()
             .await
-            .map_err(|error| StoreError::Migration(error.to_string()))?;
+            .map_err(|source| database_error("take a connection for the migrations", source))?;
+        let broken_before = broken_references(&mut connection).await?;
+        sqlx::query("pragma foreign_keys = off")
+            .execute(&mut *connection)
+            .await
+            .map_err(|source| database_error("switch the references off", source))?;
+        let ran = MIGRATOR.run(&mut *connection).await;
+        let broken_after = broken_references(&mut connection).await;
+        // The connection goes back to the pool only when it enforces the references again.
+        let enforced = match sqlx::query("pragma foreign_keys = on")
+            .execute(&mut *connection)
+            .await
+        {
+            Ok(_) => sqlx::query_as::<_, (i64,)>("pragma foreign_keys")
+                .fetch_one(&mut *connection)
+                .await
+                .map(|(on,)| on == 1),
+            Err(error) => Err(error),
+        };
+        if !matches!(enforced, Ok(true)) {
+            // Closed, not given back: a connection that does not enforce the references
+            // must not serve a later statement.
+            let _closed = connection.close().await;
+            return Err(StoreError::Migration(
+                "the references could not be enforced again after the migrations".to_owned(),
+            ));
+        }
+        drop(connection);
+        ran.map_err(|error| StoreError::Migration(error.to_string()))?;
+        let broken_after = broken_after?;
+        if broken_after > broken_before {
+            return Err(StoreError::Migration(format!(
+                "{broken_after} rows refer to a row that is not there after the migrations; \
+                 {broken_before} did before them"
+            )));
+        }
         let after = applied_migrations(&self.pool).await?;
         let applied = after
             .iter()
