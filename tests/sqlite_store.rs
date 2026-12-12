@@ -1566,7 +1566,10 @@ async fn a_text_with_the_characters_of_sql_is_stored_and_read_back_as_that_text(
     let stored: Vec<&str> = stored.iter().map(|(text,)| text.as_str()).collect();
     assert_eq!(stored, [hostile, plain]);
 
-    let open = store.open_additions().await.expect("open additions");
+    let open = store
+        .open_additions(Grocer::FIRST)
+        .await
+        .expect("open additions");
     let read_back: Vec<&str> = open.iter().map(|a| a.item.as_str()).collect();
     assert_eq!(read_back, [hostile, plain]);
 }
@@ -2828,7 +2831,10 @@ async fn a_tick_off_and_its_reason_are_stored_and_read_back_in_their_order() {
         .await
         .expect("the reason");
 
-    let events = store.open_leave_outs().await.expect("the events");
+    let events = store
+        .open_leave_outs(Grocer::FIRST)
+        .await
+        .expect("the events");
     assert_eq!(events.len(), 2);
     assert_eq!((events[0].id, events[0].happened), (off, Happened::TickOff));
     assert_eq!(
@@ -2902,7 +2908,10 @@ async fn a_tick_that_is_put_back_keeps_each_event_and_marks_the_earlier_ones_of_
         .expect("the tick back");
 
     // No event is deleted (R6): the four of milk and the one of eggs.
-    let events = store.open_leave_outs().await.expect("the events");
+    let events = store
+        .open_leave_outs(Grocer::FIRST)
+        .await
+        .expect("the events");
     assert_eq!(events.len(), 5);
     let of_milk: Vec<_> = events.iter().filter(|e| e.product == milk).collect();
     assert_eq!(
@@ -2934,7 +2943,10 @@ async fn a_tick_that_is_put_back_keeps_each_event_and_marks_the_earlier_ones_of_
         .record_leave_out(&at_the_tick(milk, Happened::TickOff, 11))
         .await
         .expect("the second tick off");
-    let events = store.open_leave_outs().await.expect("the events");
+    let events = store
+        .open_leave_outs(Grocer::FIRST)
+        .await
+        .expect("the events");
     assert_eq!(standing_answer(&events, milk), Some(Answer::NoReasonGiven));
 }
 
@@ -2973,7 +2985,10 @@ async fn an_event_of_before_the_latest_order_is_kept_and_is_no_event_of_the_next
         .await
         .expect("the new answer");
 
-    let open = store.open_leave_outs().await.expect("the events");
+    let open = store
+        .open_leave_outs(Grocer::FIRST)
+        .await
+        .expect("the events");
     assert_eq!(open.iter().map(|e| e.id).collect::<Vec<_>>(), [new]);
 
     // A tick that is put back takes back the answer of the next order and not the old one.
@@ -3109,10 +3124,11 @@ async fn the_next_days_away_are_the_ones_that_hold_the_day_or_start_first_after_
 
 use qrtrmastr::application::ports::{OrderLists, Usage};
 use qrtrmastr::domain::order_list::{NewOrderList, OrderLine};
-use qrtrmastr::domain::states::{ListOrigin, OrderListState, SyncKind};
+use qrtrmastr::domain::states::{Grocer, ListOrigin, OrderListState, SyncKind};
 
 fn a_list(day: i8, lines: Vec<OrderLine>) -> NewOrderList {
-    NewOrderList::new(jiff::civil::date(2026, 12, day), lines).expect("a list with a line")
+    NewOrderList::new(Grocer::FIRST, jiff::civil::date(2026, 12, day), lines)
+        .expect("a list with a line")
 }
 
 #[tokio::test]
@@ -3143,7 +3159,10 @@ async fn an_order_list_is_stored_with_its_lines_and_waits_for_its_receipt() {
     assert_eq!(stored.state, OrderListState::Waiting);
     assert_eq!(stored.lines, lines);
     assert_eq!(
-        store.waiting_order_lists().await.expect("the lists"),
+        store
+            .waiting_order_lists(Grocer::FIRST)
+            .await
+            .expect("the lists"),
         [stored]
     );
 }
@@ -3164,7 +3183,10 @@ async fn an_order_list_leaves_the_state_waiting_one_time_and_no_list_is_deleted(
         .await
         .expect("stored");
     let waiting = |store: SqliteStore| async move {
-        let lists = store.waiting_order_lists().await.expect("the lists");
+        let lists = store
+            .waiting_order_lists(Grocer::FIRST)
+            .await
+            .expect("the lists");
         lists.iter().map(|list| list.id).collect::<Vec<_>>()
     };
     assert_eq!(waiting(store.clone()).await, [sooner, later]);
@@ -3312,7 +3334,11 @@ async fn a_list_that_waits_is_set_aside_one_time_and_keeps_waiting() {
     assert!(!list.holds_the_screen());
     // It still waits for its receipt.
     assert_eq!(
-        store.waiting_order_lists().await.expect("the lists").len(),
+        store
+            .waiting_order_lists(Grocer::FIRST)
+            .await
+            .expect("the lists")
+            .len(),
         1
     );
 
@@ -3383,7 +3409,10 @@ async fn a_receipt_gets_the_list_that_waits_and_each_line_is_compared_with_it() 
         OrderLine::new("miso", "1", None, ListOrigin::Additions).expect("a line"),
     ];
     let list = store
-        .add_order_list(&NewOrderList::new(jiff::civil::date(2026, 3, 5), lines).expect("a list"))
+        .add_order_list(
+            &NewOrderList::new(Grocer::FIRST, jiff::civil::date(2026, 3, 5), lines)
+                .expect("a list"),
+        )
         .await
         .expect("stored");
     an_order(&store, "12345678902", "Tuesday, March 10, 2026", "r2").await;
@@ -3423,7 +3452,7 @@ async fn a_receipt_gets_the_list_that_waits_and_each_line_is_compared_with_it() 
     assert_eq!(stored.state, OrderListState::Received);
     assert!(
         store
-            .waiting_order_lists()
+            .waiting_order_lists(Grocer::FIRST)
             .await
             .expect("the lists")
             .is_empty()
@@ -3471,7 +3500,9 @@ async fn two_receipts_of_one_import_get_the_two_lists_in_the_order_of_their_days
     let store = SqliteStore::from_pool(pool.clone());
     Migrate::new(store.clone()).run().await.expect("migrations");
     let line = || vec![OrderLine::new("miso", "1", None, ListOrigin::Additions).expect("a line")];
-    let on = |day| NewOrderList::new(jiff::civil::date(2026, 3, day), line()).expect("a list");
+    let on = |day| {
+        NewOrderList::new(Grocer::FIRST, jiff::civil::date(2026, 3, day), line()).expect("a list")
+    };
     let first = store.add_order_list(&on(5)).await.expect("stored");
     assert!(
         store
@@ -3548,11 +3579,20 @@ async fn the_lines_that_were_not_bought_are_shown_with_their_latest_answer_until
         OrderLine::new("miso", "1", None, ListOrigin::Additions).expect("a line"),
     ];
     let list = store
-        .add_order_list(&NewOrderList::new(jiff::civil::date(2026, 3, 5), lines).expect("a list"))
+        .add_order_list(
+            &NewOrderList::new(Grocer::FIRST, jiff::civil::date(2026, 3, 5), lines)
+                .expect("a list"),
+        )
         .await
         .expect("stored");
     // Before the receipt is read, nothing is shown and no line takes an answer.
-    assert!(store.open_differences().await.expect("read").is_empty());
+    assert!(
+        store
+            .open_differences(Grocer::FIRST)
+            .await
+            .expect("read")
+            .is_empty()
+    );
     assert!(
         !store
             .answer_not_bought(list, 2, NotBoughtAnswer::Forgot)
@@ -3565,7 +3605,7 @@ async fn the_lines_that_were_not_bought_are_shown_with_their_latest_answer_until
         .await
         .expect("the pairing");
 
-    let open = store.open_differences().await.expect("read");
+    let open = store.open_differences(Grocer::FIRST).await.expect("read");
     assert_eq!(open.len(), 1);
     assert_eq!(
         (open[0].list, open[0].saved_on),
@@ -3607,7 +3647,7 @@ async fn the_lines_that_were_not_bought_are_shown_with_their_latest_answer_until
             .await
             .expect("refused")
     );
-    let open = store.open_differences().await.expect("read");
+    let open = store.open_differences(Grocer::FIRST).await.expect("read");
     assert_eq!(
         open[0].lines[0].answer,
         Some(NotBoughtAnswer::ShopDidNotHaveIt)
@@ -3633,7 +3673,13 @@ async fn the_lines_that_were_not_bought_are_shown_with_their_latest_answer_until
             .await
             .expect("refused")
     );
-    assert!(store.open_differences().await.expect("read").is_empty());
+    assert!(
+        store
+            .open_differences(Grocer::FIRST)
+            .await
+            .expect("read")
+            .is_empty()
+    );
     assert_eq!(
         count(&pool, "select count(*) from order_list_answers").await,
         2
@@ -3664,4 +3710,230 @@ async fn still_coming_is_stored_for_a_list_that_waits_and_for_no_other() {
         .expect("a list that waits");
     assert!(store.move_order_list(id, not_ordered).await.expect("moved"));
     assert!(!store.say_still_coming(id, at).await.expect("refused"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The grocer of each thing (ADR 0041): nothing of one grocer is read for another.
+// ---------------------------------------------------------------------------------------------
+
+/// An order of Weee with one product, written as the parser of Weee will write it: the
+/// order, its product and its alias are of the grocer `weee`.
+async fn a_weee_order(pool: &SqlitePool, number: &str, delivered: &str) -> ProductId {
+    let (product,): (i64,) = sqlx::query_as(
+        "insert into products (display_name, size_text, sold_by, created_at, grocer) \
+         values ('Scallions', '1 bunch', 'each', 't', 'weee') returning id",
+    )
+    .fetch_one(pool)
+    .await
+    .expect("a product of Weee");
+    let (alias,): (i64,) = sqlx::query_as(
+        "insert into product_aliases \
+           (name_norm, size_norm, product_id, home_product_id, source, first_seen_raw_name, grocer) \
+         values ('scallions ' || ?2, '1 bunch', ?1, ?1, 'auto', 'Scallions (1 bunch)', 'weee') \
+         returning id",
+    )
+    .bind(product)
+    .bind(number)
+    .fetch_one(pool)
+    .await
+    .expect("an alias of Weee");
+    sqlx::query(
+        "insert into grocery_orders \
+           (order_number, delivery_date, receipt_raw_message_id, parser_name, parser_version, \
+            subtotal_cents, total_cents, reconciled, parsed_at, grocer) \
+         values (?1, ?2, (select min(id) from raw_messages), 'weee', 1, 199, 199, 1, 't', 'weee')",
+    )
+    .bind(number)
+    .bind(delivered)
+    .execute(pool)
+    .await
+    .expect("an order of Weee");
+    sqlx::query(
+        "insert into grocery_order_lines \
+           (order_number, line_no, raw_name, alias_id, final_price_cents, billed_qty_thousandths) \
+         values (?1, 1, 'Scallions (1 bunch)', ?2, 199, 1000)",
+    )
+    .bind(number)
+    .bind(alias)
+    .execute(pool)
+    .await
+    .expect("a line of the order of Weee");
+    ProductId::new(product).expect("a positive id")
+}
+
+#[tokio::test]
+async fn an_order_of_weee_changes_nothing_that_freshdirect_reads() {
+    use qrtrmastr::application::leave_out::AskWhy;
+    use qrtrmastr::application::list::ManageList;
+    use qrtrmastr::application::ports::Catalog;
+    use qrtrmastr::application::recommend::HabitOptions;
+    use qrtrmastr::domain::list::ItemText;
+    use qrtrmastr::domain::states::AddReason;
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    an_order(&store, "12345678901", "Tuesday, March 3, 2026", "r1").await;
+    let milk = product_named(&pool, "Lactaid").await;
+    let day = |d| jiff::civil::date(2026, 3, d);
+    let options = HabitOptions {
+        extras: 10,
+        remember: 5,
+        seed: 1,
+    };
+    // An addition and an answer of FreshDirect, after its delivery of March 3.
+    ManageList::new(store.clone())
+        .add(
+            ItemText::parse("miso").expect("text"),
+            AddReason::Recipe,
+            day(10),
+        )
+        .await
+        .expect("an addition");
+    AskWhy::new(store.clone())
+        .tick_off(milk, day(10))
+        .await
+        .expect("a tick off");
+    let fresh_direct = Due::new(store.clone(), Thresholds::default());
+    let before = fresh_direct
+        .run_habit(options, day(25))
+        .await
+        .expect("habit");
+    let events_before = store
+        .open_leave_outs(Grocer::FIRST)
+        .await
+        .expect("the events");
+    assert_eq!(before.additions.len(), 1);
+    assert_eq!(events_before.len(), 1);
+
+    // An order of Weee that is delivered later than each order of FreshDirect.
+    let scallions = a_weee_order(&pool, "98765432101", "2026-03-20").await;
+    ManageList::new(store.clone())
+        .for_grocer(Grocer::Weee)
+        .add(
+            ItemText::parse("tofu").expect("text"),
+            AddReason::Recipe,
+            day(21),
+        )
+        .await
+        .expect("an addition of Weee");
+    AskWhy::new(store.clone())
+        .for_grocer(Grocer::Weee)
+        .tick_off(scallions, day(21))
+        .await
+        .expect("a tick off of Weee");
+
+    // The next order of FreshDirect is the one of before (R4, R6): the delivery of Weee
+    // closes no addition and no answer of FreshDirect, and adds no product and no order.
+    let after = fresh_direct
+        .run_habit(options, day(25))
+        .await
+        .expect("habit");
+    assert_eq!(after, before);
+    assert_eq!(
+        store
+            .open_leave_outs(Grocer::FIRST)
+            .await
+            .expect("the events"),
+        events_before
+    );
+    assert_eq!(
+        store.delivery_dates(Grocer::FIRST).await.expect("days"),
+        [day(3)]
+    );
+    let labels = store.product_labels(Grocer::FIRST).await.expect("labels");
+    assert!(labels.iter().all(|label| label.id != scallions));
+
+    // The next order of Weee has the things of Weee and none of FreshDirect.
+    let weee = Due::new(store.clone(), Thresholds::default())
+        .for_grocer(Grocer::Weee)
+        .run_habit(options, day(25))
+        .await
+        .expect("habit");
+    assert_eq!(weee.orders, 1);
+    let named: Vec<_> = weee.essentials.iter().map(|row| row.product.id).collect();
+    assert_eq!(named, [scallions]);
+    let added: Vec<_> = weee
+        .additions
+        .iter()
+        .map(|a| a.item.as_str().to_owned())
+        .collect();
+    assert_eq!(added, ["tofu"]);
+    let events = store
+        .open_leave_outs(Grocer::Weee)
+        .await
+        .expect("the events");
+    assert_eq!(
+        events.iter().map(|e| e.product).collect::<Vec<_>>(),
+        [scallions]
+    );
+    assert_eq!(
+        store.delivery_dates(Grocer::Weee).await.expect("days"),
+        [day(20)]
+    );
+}
+
+#[tokio::test]
+async fn a_receipt_gets_only_an_order_list_of_its_own_grocer() {
+    use qrtrmastr::application::order_list::ReadyToOrder;
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    an_order(&store, "12345678901", "Tuesday, March 3, 2026", "r1").await;
+    let line = || vec![OrderLine::new("miso", "1", None, ListOrigin::Additions).expect("a line")];
+    let day = |d| jiff::civil::date(2026, 3, d);
+    // A list of FreshDirect that is older than the list of Weee: the oldest list that waits.
+    let of_fresh_direct = store
+        .add_order_list(&NewOrderList::new(Grocer::Freshdirect, day(5), line()).expect("a list"))
+        .await
+        .expect("stored");
+    let of_weee = store
+        .add_order_list(&NewOrderList::new(Grocer::Weee, day(6), line()).expect("a list"))
+        .await
+        .expect("stored");
+    // Each list holds the screen of its own grocer only.
+    let holding = |grocer| {
+        let store = store.clone();
+        async move {
+            let lists = ReadyToOrder::new(store).for_grocer(grocer);
+            lists.holding().await.expect("read").map(|list| list.id)
+        }
+    };
+    assert_eq!(holding(Grocer::Freshdirect).await, Some(of_fresh_direct));
+    assert_eq!(holding(Grocer::Weee).await, Some(of_weee));
+
+    a_weee_order(&pool, "98765432101", "2026-03-20").await;
+    let report = PairReceipts::new(store.clone())
+        .run()
+        .await
+        .expect("the pairing");
+
+    // The receipt of Weee gets the list of Weee, not the older list of FreshDirect (R5).
+    assert_eq!(
+        report,
+        PairingReport {
+            compared: 1,
+            without_list: 1
+        }
+    );
+    let pairings: Vec<(String, Option<i64>)> =
+        sqlx::query_as("select order_number, list_id from receipt_pairings order by order_number")
+            .fetch_all(&pool)
+            .await
+            .expect("the pairings");
+    assert_eq!(
+        pairings,
+        [
+            ("12345678901".to_owned(), None),
+            ("98765432101".to_owned(), Some(of_weee.get())),
+        ]
+    );
+    // The list of FreshDirect still waits and still holds its screen; the one of Weee is done.
+    assert_eq!(holding(Grocer::Freshdirect).await, Some(of_fresh_direct));
+    assert_eq!(holding(Grocer::Weee).await, None);
+    let waiting = store
+        .waiting_order_lists(Grocer::Freshdirect)
+        .await
+        .expect("the lists");
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].grocer, Grocer::Freshdirect);
 }

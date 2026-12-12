@@ -331,6 +331,25 @@ impl OrderListState {
 }
 
 text_enum!(
+    /// A shop whose receipts give grocery orders (ADR 0041). Each grocery order, product,
+    /// addition and order list belongs to one grocer, and a next order reads the things of
+    /// one grocer only. A restaurant platform is no grocer.
+    Grocer {
+        /// FreshDirect. Each thing of before the second grocer is of FreshDirect.
+        Freshdirect => "freshdirect",
+        /// Weee, the second grocer.
+        Weee => "weee",
+    }
+);
+
+impl Grocer {
+    /// The grocer of each thing of before ADR 0041, and the one that a use case reads when
+    /// its caller names no other: the commands, and each screen until it has a tab for each
+    /// grocer.
+    pub const FIRST: Grocer = Grocer::Freshdirect;
+}
+
+text_enum!(
     /// Why an order list that waits no longer holds the screen "Next order" (ADR 0039).
     SetAside {
         /// The person used "Change what I ordered": the order is not placed yet, and the

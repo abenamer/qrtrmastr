@@ -4,7 +4,7 @@ title: Database schema
 description: The tables and the view of the store in SQLite, how each kind of value is stored, and the rules for a change of the schema.
 tags: [database, schema, sqlite]
 generated: { by: "process:claude-code", at: "2026-11-30T23:30:00Z" }
-updated: 2026-12-11
+updated: 2026-12-12
 sources:
   - id: schema
     resource: ../../migrations-sqlite/0001_schema.sql
@@ -21,6 +21,9 @@ sources:
   - id: order-list-still-coming
     resource: ../../migrations-sqlite/0006_order_list_still_coming.sql
     title: When the person said that an order is still coming
+  - id: grocers
+    resource: ../../migrations-sqlite/0007_grocers.sql
+    title: The grocer of each order, product, alias, addition and order list
   - id: values
     resource: ../../src/adapters/sqlite/values.rs
     title: How a value of the domain is a value of a column
@@ -60,6 +63,8 @@ The store is one SQLite file ([ADR 0032](/decisions/0032-the-store-is-one-sqlite
 | `window_openings` | Each time the window was opened (ADR 0039); the shell says so when the window opens. No log has the times. | `id` |
 | `syncs` | Each time an import of a Takeout export or a fetch from Gmail of the window ended (`SyncKind`), with the time. The screen "Next order" counts the days from the latest one. An import or a fetch of the command line writes no row. | `id` |
 | `purchases` (view) | Lines joined through alias and product to their order's delivery date. What the recommendation reads. | — |
+
+Each row of `grocery_orders`, `products`, `product_aliases`, `list_additions` and `order_lists` has a column `grocer` (`Grocer`: `freshdirect` or `weee`), from the migration `0007_grocers.sql` ([ADR 0041](/decisions/0041-receipts-of-weee-and-a-next-order-for-each-grocer.md)). A row of before that migration is of `freshdirect`. A next order reads the rows of one grocer: the view `purchases` is read with the grocer of its order, and an event of `leave_out_events` is of the grocer of its product. The days of `days_away` are of the household and of each grocer.
 
 ## How a value is stored
 

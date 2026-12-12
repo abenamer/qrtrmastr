@@ -39,8 +39,8 @@ use crate::domain::order_list::{
 use crate::domain::recipe_page::{DishName, ITEM_RULE_VERSION, ItemName, KeptRecipe, PageAddress};
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
-    AddReason, BoughtBy, KeyKind, LeaveOutEventKind, LeaveOutReason, ListOrigin, MessageKind,
-    NotBoughtAnswer, OrderListState, ParseState, Platform, SetAside, SoldBy, SyncKind,
+    AddReason, BoughtBy, Grocer, KeyKind, LeaveOutEventKind, LeaveOutReason, ListOrigin,
+    MessageKind, NotBoughtAnswer, OrderListState, ParseState, Platform, SetAside, SoldBy, SyncKind,
 };
 use crate::domain::swap::Swap;
 
@@ -330,11 +330,16 @@ impl GroceryStore for SqliteStore {
         tx.commit().await.map_err(|e| database_error("commit", e))
     }
 
-    async fn purchases(&self) -> Result<Vec<Purchase>, StoreError> {
+    async fn purchases(&self, grocer: Grocer) -> Result<Vec<Purchase>, StoreError> {
         let rows: Vec<(i64, String, String, i64, i64)> = sqlx::query_as(
-            "select product_id, order_number, delivery_date, billed_qty_thousandths, \
-                    final_price_cents from purchases",
+            "select u.product_id, u.order_number, u.delivery_date, u.billed_qty_thousandths, \
+                    u.final_price_cents \
+               from purchases u \
+               join grocery_orders o on o.order_number = u.order_number \
+               join products p on p.id = u.product_id \
+              where o.grocer = ?1 and p.grocer = ?1",
         )
+        .bind(grocer.as_str())
         .fetch_all(&self.pool)
         .await
         .map_err(|e| database_error("list purchases", e))?;
@@ -353,12 +358,14 @@ impl GroceryStore for SqliteStore {
             .collect()
     }
 
-    async fn delivery_dates(&self) -> Result<Vec<Date>, StoreError> {
-        let rows: Vec<(String,)> =
-            sqlx::query_as("select delivery_date from grocery_orders order by delivery_date")
-                .fetch_all(&self.pool)
-                .await
-                .map_err(|e| database_error("list delivery dates", e))?;
+    async fn delivery_dates(&self, grocer: Grocer) -> Result<Vec<Date>, StoreError> {
+        let rows: Vec<(String,)> = sqlx::query_as(
+            "select delivery_date from grocery_orders where grocer = ?1 order by delivery_date",
+        )
+        .bind(grocer.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("list delivery dates", e))?;
         rows.iter()
             .map(|(text,)| date("grocery_orders", 0, text))
             .collect()
@@ -379,26 +386,32 @@ impl GroceryStore for SqliteStore {
 impl ShoppingList for SqliteStore {
     async fn add_addition(&self, addition: &NewAddition<'_>) -> Result<AdditionId, StoreError> {
         let (id,): (i64,) = sqlx::query_as(
-            "insert into list_additions (item_text, product_id, reason, added_on, created_at) \
-             values (?1, ?2, ?3, ?4, ?5) returning id",
+            "insert into list_additions \
+               (item_text, product_id, reason, added_on, created_at, grocer) \
+             values (?1, ?2, ?3, ?4, ?5, ?6) returning id",
         )
         .bind(addition.item.as_str())
         .bind(addition.product.map(ProductId::get))
         .bind(addition.reason.as_str())
         .bind(date_text(addition.added_on))
         .bind(now_text())
+        .bind(addition.grocer.as_str())
         .fetch_one(&self.pool)
         .await
         .map_err(|e| database_error("add an addition", e))?;
         AdditionId::new(id).map_err(|e| invalid_row("list_additions", id, &e))
     }
 
-    async fn open_additions(&self) -> Result<Vec<Addition>, StoreError> {
+    async fn open_additions(&self, grocer: Grocer) -> Result<Vec<Addition>, StoreError> {
+        // The next order of a grocer starts with the latest delivery of that grocer.
         let rows: Vec<(i64, String, Option<i64>, String, String)> = sqlx::query_as(
             "select id, item_text, product_id, reason, added_on from list_additions \
-              where added_on >= coalesce((select max(delivery_date) from grocery_orders), added_on) \
+              where grocer = ?1 \
+                and added_on >= coalesce( \
+                      (select max(delivery_date) from grocery_orders where grocer = ?1), added_on) \
               order by added_on, id",
         )
+        .bind(grocer.as_str())
         .fetch_all(&self.pool)
         .await
         .map_err(|e| database_error("list open additions", e))?;
@@ -441,7 +454,10 @@ impl LeaveOuts for SqliteStore {
             sqlx::query(
                 "update leave_out_events set taken_back_at = ?1 \
                   where product_id = ?2 and taken_back_at is null \
-                    and happened_on >= coalesce((select max(delivery_date) from grocery_orders), happened_on)",
+                    and happened_on >= coalesce( \
+                          (select max(o.delivery_date) from grocery_orders o \
+                            where o.grocer = (select p.grocer from products p where p.id = ?2)), \
+                          happened_on)",
             )
             .bind(&now)
             .bind(event.product.get())
@@ -467,13 +483,20 @@ impl LeaveOuts for SqliteStore {
         LeaveOutEventId::new(id).map_err(|e| invalid_row("leave_out_events", id, &e))
     }
 
-    async fn open_leave_outs(&self) -> Result<Vec<LeaveOutEvent>, StoreError> {
+    async fn open_leave_outs(&self, grocer: Grocer) -> Result<Vec<LeaveOutEvent>, StoreError> {
+        // An event is of the grocer of its product, and the next order of a grocer starts
+        // with the latest delivery of that grocer.
         let rows: Vec<(i64, i64, String, Option<String>, String, bool)> = sqlx::query_as(
-            "select id, product_id, kind, reason, happened_on, taken_back_at is not null \
-               from leave_out_events \
-              where happened_on >= coalesce((select max(delivery_date) from grocery_orders), happened_on) \
-              order by id",
+            "select e.id, e.product_id, e.kind, e.reason, e.happened_on, \
+                    e.taken_back_at is not null \
+               from leave_out_events e join products p on p.id = e.product_id \
+              where p.grocer = ?1 \
+                and e.happened_on >= coalesce( \
+                      (select max(delivery_date) from grocery_orders where grocer = ?1), \
+                      e.happened_on) \
+              order by e.id",
         )
+        .bind(grocer.as_str())
         .fetch_all(&self.pool)
         .await
         .map_err(|e| database_error("list the events of the question", e))?;
@@ -574,9 +597,17 @@ fn stored_days_away(
     })
 }
 
-/// One row of `order_lists`: the number, the day, the time, the state, why the list was set
-/// aside, and the time of "still coming".
-type OrderListRow = (i64, String, String, String, Option<String>, Option<String>);
+/// One row of `order_lists`: the number, the grocer, the day, the time, the state, why the
+/// list was set aside, and the time of "still coming".
+type OrderListRow = (
+    i64,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+);
 
 impl SqliteStore {
     /// The lines of the list `id`, in their order.
@@ -605,11 +636,12 @@ impl SqliteStore {
     /// The stored list of one row of `order_lists`, with its lines.
     async fn stored_order_list(
         &self,
-        (id, saved_on, saved_at, state, set_aside, still_coming_at): OrderListRow,
+        (id, grocer, saved_on, saved_at, state, set_aside, still_coming_at): OrderListRow,
     ) -> Result<StoredOrderList, StoreError> {
         let invalid = |e: &dyn std::fmt::Display| invalid_row("order_lists", id, e);
         Ok(StoredOrderList {
             id: OrderListId::new(id).map_err(|e| invalid(&e))?,
+            grocer: grocer.parse::<Grocer>().map_err(|e| invalid(&e))?,
             saved_on: date("order_lists", id, &saved_on)?,
             saved_at: time("order_lists", id, &saved_at)?,
             state: state.parse::<OrderListState>().map_err(|e| invalid(&e))?,
@@ -629,11 +661,13 @@ impl OrderLists for SqliteStore {
     async fn add_order_list(&self, list: &NewOrderList) -> Result<OrderListId, StoreError> {
         let mut tx = self.begin().await?;
         let (id,): (i64,) = sqlx::query_as(
-            "insert into order_lists (saved_on, saved_at, state) values (?1, ?2, ?3) returning id",
+            "insert into order_lists (saved_on, saved_at, state, grocer) \
+             values (?1, ?2, ?3, ?4) returning id",
         )
         .bind(date_text(list.saved_on()))
         .bind(now_text())
         .bind(OrderListState::Waiting.as_str())
+        .bind(list.grocer().as_str())
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| database_error("store an order list", e))?;
@@ -661,8 +695,8 @@ impl OrderLists for SqliteStore {
 
     async fn order_list(&self, id: OrderListId) -> Result<Option<StoredOrderList>, StoreError> {
         let row: Option<OrderListRow> = sqlx::query_as(
-            "select id, saved_on, saved_at, state, set_aside, still_coming_at from order_lists \
-              where id = ?1",
+            "select id, grocer, saved_on, saved_at, state, set_aside, still_coming_at \
+               from order_lists where id = ?1",
         )
         .bind(id.get())
         .fetch_optional(&self.pool)
@@ -674,13 +708,16 @@ impl OrderLists for SqliteStore {
         }
     }
 
-    async fn waiting_order_lists(&self) -> Result<Vec<StoredOrderList>, StoreError> {
+    async fn waiting_order_lists(
+        &self,
+        grocer: Grocer,
+    ) -> Result<Vec<StoredOrderList>, StoreError> {
         let rows: Vec<OrderListRow> = sqlx::query_as(
-            "select id, saved_on, saved_at, state, set_aside, still_coming_at from order_lists \
-              where state = ?1 \
-              order by saved_on, id",
+            "select id, grocer, saved_on, saved_at, state, set_aside, still_coming_at \
+               from order_lists where state = ?1 and grocer = ?2 order by saved_on, id",
         )
         .bind(OrderListState::Waiting.as_str())
+        .bind(grocer.as_str())
         .fetch_all(&self.pool)
         .await
         .map_err(|e| database_error("list the order lists that wait", e))?;
@@ -739,8 +776,8 @@ fn named_product(
 
 impl Comparisons for SqliteStore {
     async fn unpaired_orders(&self) -> Result<Vec<UnpairedOrder>, StoreError> {
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "select o.order_number, o.delivery_date from grocery_orders o \
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "select o.order_number, o.delivery_date, o.grocer from grocery_orders o \
               where not exists (select 1 from receipt_pairings p where p.order_number = o.order_number) \
               order by o.delivery_date, o.order_number",
         )
@@ -748,9 +785,12 @@ impl Comparisons for SqliteStore {
         .await
         .map_err(|e| database_error("list the orders with no pairing", e))?;
         rows.into_iter()
-            .map(|(number, day)| {
+            .map(|(number, day, grocer)| {
                 Ok(UnpairedOrder {
                     order_number: OrderNumber::parse(&number)
+                        .map_err(|e| invalid_row("grocery_orders", 0, &e))?,
+                    grocer: grocer
+                        .parse::<Grocer>()
                         .map_err(|e| invalid_row("grocery_orders", 0, &e))?,
                     delivered_on: date("grocery_orders", 0, &day)?,
                 })
@@ -862,12 +902,13 @@ impl Comparisons for SqliteStore {
             .map_err(|e| database_error("commit the orders with no list", e))
     }
 
-    async fn open_differences(&self) -> Result<Vec<OpenDifferences>, StoreError> {
+    async fn open_differences(&self, grocer: Grocer) -> Result<Vec<OpenDifferences>, StoreError> {
         let lists: Vec<(i64, String)> = sqlx::query_as(
             "select l.id, l.saved_on from receipt_pairings p \
                join order_lists l on l.id = p.list_id \
-              where p.done_at is null order by l.saved_on, l.id",
+              where p.done_at is null and l.grocer = ?1 order by l.saved_on, l.id",
         )
+        .bind(grocer.as_str())
         .fetch_all(&self.pool)
         .await
         .map_err(|e| database_error("list the comparisons that are shown", e))?;
@@ -1494,7 +1535,7 @@ impl Catalog for SqliteStore {
         AliasId::new(id).map_err(|e| invalid_row("product_aliases", id, &e))
     }
 
-    async fn product_labels(&self) -> Result<Vec<ProductLabel>, StoreError> {
+    async fn product_labels(&self, grocer: Grocer) -> Result<Vec<ProductLabel>, StoreError> {
         let rows: Vec<LabelRow> = sqlx::query_as(
             "select p.id, p.display_name, p.size_text, p.sold_by, p.department, \
                         (select l.raw_name from grocery_order_lines l \
@@ -1502,8 +1543,9 @@ impl Catalog for SqliteStore {
                            join grocery_orders o on o.order_number = l.order_number \
                           where a.product_id = p.id \
                           order by o.delivery_date desc, l.line_no limit 1) as latest_raw_name \
-                 from products p order by p.id",
+                 from products p where p.grocer = ?1 order by p.id",
         )
+        .bind(grocer.as_str())
         .fetch_all(&self.pool)
         .await
         .map_err(|e| database_error("list product labels", e))?;

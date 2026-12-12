@@ -9,7 +9,7 @@ use crate::domain::recommend::{
     HabitRecommendation, Recommendation, Reminder, SimpleRecommendation, Status, Thresholds,
     Variant, evaluate, habit, merge_variants, order_cadence, rank, remember, simple,
 };
-use crate::domain::states::SoldBy;
+use crate::domain::states::{Grocer, SoldBy};
 
 /// Which items the list shows beyond the ones that are due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -134,6 +134,7 @@ pub struct HabitReport {
 pub struct Due<S: GroceryStore + Catalog + ShoppingList> {
     store: S,
     thresholds: Thresholds,
+    grocer: Grocer,
 }
 
 impl<S: GroceryStore + Catalog + ShoppingList> Due<S> {
@@ -141,7 +142,20 @@ impl<S: GroceryStore + Catalog + ShoppingList> Due<S> {
     /// `[recommend]` section of the configuration; the habit rule and the simple rule do not
     /// read them.
     pub fn new(store: S, thresholds: Thresholds) -> Self {
-        Self { store, thresholds }
+        Self {
+            store,
+            thresholds,
+            grocer: Grocer::FIRST,
+        }
+    }
+
+    /// The same use case for the orders, the products and the additions of `grocer`. Without
+    /// it the use case reads the ones of [`Grocer::FIRST`]. A report has nothing of another
+    /// grocer (ADR 0041).
+    #[must_use]
+    pub fn for_grocer(mut self, grocer: Grocer) -> Self {
+        self.grocer = grocer;
+        self
     }
 
     /// The gap rule. `as_of` is supplied by the caller; the domain never reads the clock.
@@ -153,10 +167,10 @@ impl<S: GroceryStore + Catalog + ShoppingList> Due<S> {
     /// - [`StoreError::InvalidRow`] when a stored purchase, muted product or product label is
     ///   not a value that the domain accepts.
     pub async fn run(&self, as_of: Date, options: DueOptions) -> Result<DueReport, StoreError> {
-        let purchases = self.store.purchases().await?;
-        let dates = self.store.delivery_dates().await?;
+        let purchases = self.store.purchases(self.grocer).await?;
+        let dates = self.store.delivery_dates(self.grocer).await?;
         let muted = self.store.muted_products().await?;
-        let labels = self.store.product_labels().await?;
+        let labels = self.store.product_labels(self.grocer).await?;
         let cadence = order_cadence(&dates);
         let mut recommendations =
             evaluate(&purchases, as_of, cadence.unwrap_or(7), self.thresholds);
@@ -206,10 +220,10 @@ impl<S: GroceryStore + Catalog + ShoppingList> Due<S> {
         options: HabitOptions,
         as_of: Date,
     ) -> Result<HabitReport, StoreError> {
-        let purchases = self.store.purchases().await?;
-        let dates = self.store.delivery_dates().await?;
+        let purchases = self.store.purchases(self.grocer).await?;
+        let dates = self.store.delivery_dates(self.grocer).await?;
         let muted = self.store.muted_products().await?;
-        let labels = self.store.product_labels().await?;
+        let labels = self.store.product_labels(self.grocer).await?;
         let variants: Vec<Variant<'_>> = labels
             .iter()
             .map(|label| Variant {
@@ -252,7 +266,7 @@ impl<S: GroceryStore + Catalog + ShoppingList> Due<S> {
             extras: extras.into_iter().take(options.extras).collect(),
             remember,
             seed: options.seed,
-            additions: self.store.open_additions().await?,
+            additions: self.store.open_additions(self.grocer).await?,
             stocked,
         })
     }
@@ -266,10 +280,10 @@ impl<S: GroceryStore + Catalog + ShoppingList> Due<S> {
     /// - [`StoreError::InvalidRow`] when a stored purchase, muted product or product label is
     ///   not a value that the domain accepts.
     pub async fn run_simple(&self) -> Result<SimpleReport, StoreError> {
-        let purchases = self.store.purchases().await?;
-        let dates = self.store.delivery_dates().await?;
+        let purchases = self.store.purchases(self.grocer).await?;
+        let dates = self.store.delivery_dates(self.grocer).await?;
         let muted = self.store.muted_products().await?;
-        let labels = self.store.product_labels().await?;
+        let labels = self.store.product_labels(self.grocer).await?;
         let rows = simple(&purchases)
             .into_iter()
             .filter(|r| !muted.contains(&r.product))

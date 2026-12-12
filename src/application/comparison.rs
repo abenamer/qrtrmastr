@@ -41,7 +41,8 @@ impl<S: Comparisons + OrderLists> PairReceipts<S> {
         // order of the store, and one transaction for each would be slow.
         let mut without_list = Vec::new();
         for order in self.store.unpaired_orders().await? {
-            let waiting = self.store.waiting_order_lists().await?;
+            // Only an order list of the grocer of the order is compared with it (ADR 0041).
+            let waiting = self.store.waiting_order_lists(order.grocer).await?;
             let list: Option<&StoredOrderList> = waiting.iter().find(|list| {
                 list.set_aside != Some(SetAside::Changing) && list.saved_on <= order.delivered_on
             });

@@ -7,7 +7,7 @@ use thiserror::Error;
 
 use super::basket::is_the_thing;
 use super::ids::{OrderListId, ProductId};
-use super::states::{BoughtBy, ListOrigin, NotBoughtAnswer, OrderListState, SetAside};
+use super::states::{BoughtBy, Grocer, ListOrigin, NotBoughtAnswer, OrderListState, SetAside};
 
 /// The longest text of a line; the check constraint `order_list_lines_line_text_check`
 /// states the same.
@@ -109,21 +109,32 @@ pub struct NoLine;
 /// An order list to store: the day and the ticked rows, in the order of the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewOrderList {
+    grocer: Grocer,
     saved_on: Date,
     lines: Vec<OrderLine>,
 }
 
 impl NewOrderList {
-    /// The list of `saved_on` with `lines`. The caller supplies the day.
+    /// The list of `saved_on` with `lines`, for an order at `grocer`. The caller supplies
+    /// the day.
     ///
     /// # Errors
     ///
     /// [`NoLine`] when `lines` is empty.
-    pub fn new(saved_on: Date, lines: Vec<OrderLine>) -> Result<Self, NoLine> {
+    pub fn new(grocer: Grocer, saved_on: Date, lines: Vec<OrderLine>) -> Result<Self, NoLine> {
         if lines.is_empty() {
             return Err(NoLine);
         }
-        Ok(Self { saved_on, lines })
+        Ok(Self {
+            grocer,
+            saved_on,
+            lines,
+        })
+    }
+
+    /// The grocer that the order is for.
+    pub fn grocer(&self) -> Grocer {
+        self.grocer
     }
 
     /// The day on which the person said "I'm ready to order".
@@ -142,6 +153,8 @@ impl NewOrderList {
 pub struct StoredOrderList {
     /// The number of the list. A later list has a larger number.
     pub id: OrderListId,
+    /// The grocer that the order is for. Only a receipt of this grocer gets the list.
+    pub grocer: Grocer,
     /// The day on which the person said "I'm ready to order".
     pub saved_on: Date,
     /// The time at which the list was stored.
@@ -322,7 +335,8 @@ mod tests {
         )
         .expect("a line");
         let miso = OrderLine::new("miso", "1", None, ListOrigin::Additions).expect("a line");
-        let list = NewOrderList::new(date(2026, 12, 10), vec![milk.clone(), miso]).expect("a list");
+        let list = NewOrderList::new(Grocer::FIRST, date(2026, 12, 10), vec![milk.clone(), miso])
+            .expect("a list");
 
         assert_eq!(list.saved_on(), date(2026, 12, 10));
         assert_eq!(list.lines().len(), 2);
@@ -368,7 +382,7 @@ mod tests {
     #[test]
     fn a_list_with_no_line_is_refused() {
         assert_eq!(
-            NewOrderList::new(date(2026, 12, 10), Vec::new()),
+            NewOrderList::new(Grocer::FIRST, date(2026, 12, 10), Vec::new()),
             Err(NoLine)
         );
     }
@@ -479,6 +493,7 @@ mod tests {
         let at = |text: &str| text.parse::<Timestamp>().expect("a time");
         let list = StoredOrderList {
             id: OrderListId::new(1).expect("id"),
+            grocer: Grocer::FIRST,
             saved_on: date(2026, 12, 3),
             saved_at: at("2026-12-03T15:00:00Z"),
             state: OrderListState::Waiting,

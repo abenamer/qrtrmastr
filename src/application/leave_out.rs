@@ -9,7 +9,7 @@ use crate::domain::ids::ProductId;
 use crate::domain::leave_out::{
     Answer, DaysAway, Happened, LeaveOutEvent, StoredDaysAway, standing_answer,
 };
-use crate::domain::states::LeaveOutReason;
+use crate::domain::states::{Grocer, LeaveOutReason};
 
 /// What the store holds for the question as of a day.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,12 +52,25 @@ impl WhyState {
 #[derive(Debug, Clone)]
 pub struct AskWhy<S> {
     store: S,
+    grocer: Grocer,
 }
 
 impl<S: LeaveOuts> AskWhy<S> {
     /// Builds the use case over the store that holds the events.
     pub fn new(store: S) -> Self {
-        Self { store }
+        Self {
+            store,
+            grocer: Grocer::FIRST,
+        }
+    }
+
+    /// The same use case for the next order of `grocer`. Without it the events are the ones
+    /// of the products of [`Grocer::FIRST`]. The days away are of the household, and so of
+    /// each grocer.
+    #[must_use]
+    pub fn for_grocer(mut self, grocer: Grocer) -> Self {
+        self.grocer = grocer;
+        self
     }
 
     /// The events of the next order and the days away, as of `today`.
@@ -67,7 +80,7 @@ impl<S: LeaveOuts> AskWhy<S> {
     /// [`StoreError`] when the store fails or holds a row that the domain refuses.
     pub async fn state(&self, today: Date) -> Result<WhyState, StoreError> {
         Ok(WhyState {
-            events: self.store.open_leave_outs().await?,
+            events: self.store.open_leave_outs(self.grocer).await?,
             away: self.store.next_days_away(today).await?,
             as_of: today,
         })
