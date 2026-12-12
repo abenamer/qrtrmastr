@@ -4,6 +4,7 @@
 //! the concrete adapter is visible where it is constructed, in `src/main.rs`.
 
 pub mod basket;
+pub mod comparison;
 pub mod eaten;
 pub mod import;
 pub mod leave_out;

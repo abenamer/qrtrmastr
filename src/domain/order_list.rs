@@ -5,8 +5,9 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use thiserror::Error;
 
+use super::basket::is_the_thing;
 use super::ids::{OrderListId, ProductId};
-use super::states::{ListOrigin, OrderListState, SetAside};
+use super::states::{BoughtBy, ListOrigin, OrderListState, SetAside};
 
 /// The longest text of a line; the check constraint `order_list_lines_line_text_check`
 /// states the same.
@@ -162,6 +163,98 @@ impl StoredOrderList {
     }
 }
 
+/// A product as a comparison knows it: its number, its name without the size, and its size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedProduct {
+    /// The product.
+    pub id: ProductId,
+    /// The stored name of the product, without its size.
+    pub name: String,
+    /// The size as the receipt printed it; `None` when it printed none.
+    pub size: Option<String>,
+}
+
+impl NamedProduct {
+    /// The name with the size, as a line of a receipt has it.
+    fn full_name(&self) -> String {
+        match &self.size {
+            Some(size) => format!("{} ({size})", self.name),
+            None => self.name.clone(),
+        }
+    }
+}
+
+/// One line of an order list for the comparison with a receipt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComparedLine<'a> {
+    /// The text of the line.
+    pub text: &'a str,
+    /// The product of the line with its name; `None` for a line that the person typed and
+    /// that names no one product.
+    pub product: Option<&'a NamedProduct>,
+}
+
+/// What the comparison of an order list with its receipt found (ADR 0039).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comparison {
+    /// For each line, in the order of the lines: how the receipt has it, or `None` for a
+    /// line that was not bought.
+    pub bought: Vec<Option<BoughtBy>>,
+    /// The products of the receipt that no line names, in the order of the receipt.
+    pub unlisted: Vec<ProductId>,
+}
+
+/// Compares the lines of an order list with the products of its receipt. A line is bought
+/// when the receipt has its product (R19); or a product with the same name and another size
+/// (R20), when no other line names that product; or, for a line with no product, a product whose name the words of the line name
+/// (R21). The rules are a first form: the record says that real receipts must judge them.
+///
+/// A product of the receipt is unlisted when no line is bought by it. Two lines can be
+/// bought by one product of the receipt: the receipt does not say for which line it is.
+pub fn compare(lines: &[ComparedLine<'_>], receipt: &[NamedProduct]) -> Comparison {
+    let mut listed: Vec<ProductId> = Vec::new();
+    // A product that a line names is the purchase of that line, and of no line of another
+    // size: two sizes are two items.
+    let named: Vec<ProductId> = lines
+        .iter()
+        .filter_map(|line| line.product.map(|product| product.id))
+        .collect();
+    let bought = lines
+        .iter()
+        .map(|line| {
+            let (by, product) = match line.product {
+                Some(wanted) => {
+                    if let Some(same) = receipt.iter().find(|bought| bought.id == wanted.id) {
+                        (BoughtBy::Product, same)
+                    } else {
+                        let other = receipt.iter().find(|bought| {
+                            bought.name.eq_ignore_ascii_case(&wanted.name)
+                                && bought.size != wanted.size
+                                && !named.contains(&bought.id)
+                        })?;
+                        (BoughtBy::AnotherSize, other)
+                    }
+                }
+                None => {
+                    let named = receipt
+                        .iter()
+                        .find(|bought| is_the_thing(line.text, &bought.full_name()))?;
+                    (BoughtBy::Words, named)
+                }
+            };
+            listed.push(product.id);
+            Some(by)
+        })
+        .collect();
+    let mut unlisted: Vec<ProductId> = Vec::new();
+    for product in receipt {
+        if !listed.contains(&product.id) && !unlisted.contains(&product.id) {
+            unlisted.push(product.id);
+        }
+    }
+    Comparison { bought, unlisted }
+}
+
 #[cfg(test)]
 mod tests {
     use jiff::civil::date;
@@ -245,5 +338,88 @@ mod tests {
             assert_eq!(end.not_ordered(), Err(NotWaiting(end)));
             assert_eq!(end.replace(), Err(NotWaiting(end)));
         }
+    }
+
+    fn named(id: i64, name: &str, size: Option<&str>) -> NamedProduct {
+        NamedProduct {
+            id: ProductId::new(id).expect("product"),
+            name: name.to_owned(),
+            size: size.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_line_is_bought_by_its_product_by_another_size_or_by_its_words() {
+        let milk = named(1, "Whole Milk", Some("1/2 gallon"));
+        let eggs = named(2, "Organic Large Brown Eggs", Some("12 Count"));
+        let bananas = named(3, "Bananas", None);
+        let lines = [
+            ComparedLine {
+                text: "Whole Milk (1/2 gallon)",
+                product: Some(&milk),
+            },
+            ComparedLine {
+                text: "Organic Large Brown Eggs (12 Count)",
+                product: Some(&eggs),
+            },
+            ComparedLine {
+                text: "Bananas",
+                product: Some(&bananas),
+            },
+            ComparedLine {
+                text: "seltzer",
+                product: None,
+            },
+            ComparedLine {
+                text: "miso",
+                product: None,
+            },
+        ];
+        let receipt = [
+            // The product of the line, another size of the eggs, and what "seltzer" names.
+            named(1, "Whole Milk", Some("1/2 gallon")),
+            named(9, "Organic Large Brown Eggs", Some("18 Count")),
+            named(10, "Lime Seltzer", Some("6 pk, 12 fl oz")),
+            // On no line of the list.
+            named(11, "Beefsteak Tomatoes, Large", None),
+        ];
+
+        let found = compare(&lines, &receipt);
+
+        assert_eq!(
+            found.bought,
+            [
+                Some(BoughtBy::Product),
+                Some(BoughtBy::AnotherSize),
+                None,
+                Some(BoughtBy::Words),
+                None,
+            ]
+        );
+        assert_eq!(found.unlisted, [ProductId::new(11).expect("product")]);
+    }
+
+    #[test]
+    fn two_sizes_on_one_list_are_two_items_and_one_purchase_buys_one_of_them() {
+        let half = named(1, "Whole Milk", Some("1/2 gallon"));
+        let gallon = named(2, "Whole Milk", Some("1 gallon"));
+        let lines = [
+            ComparedLine {
+                text: "Whole Milk (1/2 gallon)",
+                product: Some(&half),
+            },
+            ComparedLine {
+                text: "Whole Milk (1 gallon)",
+                product: Some(&gallon),
+            },
+        ];
+        // The receipt has the gallon only: the line of the half gallon was not bought.
+        let found = compare(&lines, &[named(2, "Whole Milk", Some("1 gallon"))]);
+        assert_eq!(found.bought, [None, Some(BoughtBy::Product)]);
+        assert!(found.unlisted.is_empty());
+        // With no receipt product, no line is bought and nothing is unlisted.
+        let nothing = compare(&lines, &[]);
+        assert_eq!(nothing.bought, [None, None]);
+        assert!(nothing.unlisted.is_empty());
     }
 }

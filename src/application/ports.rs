@@ -16,19 +16,20 @@ use crate::domain::eaten::DishLine;
 use crate::domain::identity::Normalized;
 pub use crate::domain::ids::AliasId;
 use crate::domain::ids::{
-    AdditionId, DaysAwayId, LeaveOutEventId, MessageKey, OrderListId, ProductId, RawMessageId,
+    AdditionId, DaysAwayId, LeaveOutEventId, MessageKey, OrderListId, OrderNumber, ProductId,
+    RawMessageId,
 };
 use crate::domain::leave_out::{DaysAway, Happened, LeaveOutEvent, StoredDaysAway};
 use crate::domain::list::{Addition, ItemText};
 use crate::domain::meal::{MealName, MealReceipt};
 use crate::domain::merge::{AliasFacts, Move};
-use crate::domain::order_list::{NewOrderList, StoredOrderList};
+use crate::domain::order_list::{NamedProduct, NewOrderList, StoredOrderList};
 use crate::domain::receipt::Receipt;
 use crate::domain::recipe_page::{DishName, ItemName, KeptRecipe, PageAddress, PageRecipe};
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
-    AddReason, MessageKind, OrderListState, ParseOutcome, ParseState, Platform, SenderCheck,
-    SetAside, SoldBy, SyncKind,
+    AddReason, BoughtBy, MessageKind, OrderListState, ParseOutcome, ParseState, Platform,
+    SenderCheck, SetAside, SoldBy, SyncKind,
 };
 use crate::domain::swap::Swap;
 
@@ -1065,4 +1066,75 @@ pub trait Usage {
     /// - [`StoreError::Database`] when the connection or the statement fails.
     /// - [`StoreError::InvalidRow`] when a stored time is no time.
     async fn last_sync(&self) -> Result<Option<Timestamp>, StoreError>;
+}
+
+/// A grocery order that no order list was compared with yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnpairedOrder {
+    /// The order.
+    pub order_number: OrderNumber,
+    /// The day of its delivery.
+    pub delivered_on: Date,
+}
+
+/// The result of one comparison to store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewPairing<'a> {
+    /// The grocery order whose receipt was read.
+    pub order_number: &'a OrderNumber,
+    /// The order list that the receipt was compared with, and for each of its lines, in
+    /// their order, how the receipt has it. `None` for an order with no list.
+    pub list: Option<(OrderListId, &'a [Option<BoughtBy>])>,
+    /// The products of the receipt that no line of the list names.
+    pub unlisted: &'a [ProductId],
+}
+
+/// The comparison of an order list with its receipt (ADR 0039).
+#[expect(
+    async_fn_in_trait,
+    reason = "a native async fn in a port (REAS-ARCH-006); each use case runs on the task of the composition root, so no caller needs the future to be Send"
+)]
+pub trait Comparisons {
+    /// The grocery orders that were compared with no order list yet, in the order of their
+    /// delivery dates.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored order number or day is not a value that
+    ///   the domain accepts.
+    async fn unpaired_orders(&self) -> Result<Vec<UnpairedOrder>, StoreError>;
+    /// The products that the receipt of an order has, each one time.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored identity is not positive.
+    async fn products_of_order(&self, order: &OrderNumber)
+    -> Result<Vec<NamedProduct>, StoreError>;
+    /// The names of the products `ids`. A product that the store does not hold is left out.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored identity is not positive.
+    async fn named_products(&self, ids: &[ProductId]) -> Result<Vec<NamedProduct>, StoreError>;
+    /// Stores one comparison in one transaction: which list the order was compared with,
+    /// how the receipt has each line, the products that no line names, and the state
+    /// `received` of the list. `false` when the list does not wait any more: nothing is
+    /// stored then.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or a statement fails, such as for an
+    ///   order that has a pairing already. Nothing of the comparison is stored.
+    async fn record_pairing(&self, pairing: &NewPairing<'_>) -> Result<bool, StoreError>;
+    /// Marks each of `orders` as an order with no list, in one transaction. On the first
+    /// run this is each order that the store has.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or a statement fails. No order of
+    ///   the call is marked then.
+    async fn record_without_list(&self, orders: &[OrderNumber]) -> Result<(), StoreError>;
 }

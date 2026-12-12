@@ -2728,3 +2728,46 @@ async fn a_list_of_no_row_or_of_a_row_that_is_not_on_the_screen_is_refused_and_n
         None
     );
 }
+
+// ---- The receipt of an order list (ADR 0039).
+
+#[tokio::test]
+async fn an_import_gives_each_new_order_its_pairing_and_an_order_with_no_list_is_marked() {
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let store = SqliteStore::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    let pairings = || async {
+        let rows: Vec<(String, Option<i64>)> = sqlx::query_as(
+            "select order_number, list_id from receipt_pairings order by order_number",
+        )
+        .fetch_all(store.pool())
+        .await
+        .expect("the pairings");
+        rows
+    };
+    // The order of the export was placed with no order list (R14).
+    let first = pairings().await;
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].1, None);
+
+    // A list that is stored after the delivery of that order is not its list: it waits,
+    // and a second import of the same export changes nothing.
+    let day = jiff::civil::date(2026, 3, 10);
+    app.ready_to_order(&[ticked("essentials", milk)], day)
+        .await
+        .expect("the list");
+    app.import_takeout(&folder.path().join("All mail"))
+        .await
+        .expect("the import");
+    assert_eq!(pairings().await, first);
+    assert!(
+        app.next_order(day)
+            .await
+            .expect("the screen")
+            .order_list
+            .is_some()
+    );
+}
