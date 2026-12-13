@@ -7,6 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::domain::pattern::fixed;
+use crate::domain::states::Grocer;
 use unicode_normalization::UnicodeNormalization;
 
 /// The normalized identity of one receipt name.
@@ -99,7 +100,87 @@ pub fn normalize_size(size: &str) -> String {
     tidy(&units)
 }
 
-/// Splits a receipt name into its normalized identity.
+/// The units and the words of a size at the end of a name of Weee.
+const WEEE_UNITS: &str = r"fl\.?oz|oz|lbs?|kg|g|ml|l|gal|qt|pt|ct|count|dozen|doz|pk|packs?|pcs?|pieces?|each|ea|bags?|bottles?|cans?|boxes|box|sheets?|servings?";
+/// A number of a size, or a range of two, with or without its unit: "15lb", "230-240g",
+/// "250ml*6", and "12" of "12 oz".
+static WEEE_SIZE_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    fixed(&format!(
+        r"(?i)^\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?(?:{WEEE_UNITS})?(?:[*x]\d+)?$"
+    ))
+});
+/// A number of a size with its unit in the same word: "15lb", "6pk".
+static WEEE_SIZE_WITH_UNIT: LazyLock<Regex> = LazyLock::new(|| {
+    fixed(&format!(
+        r"(?i)^\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?(?:{WEEE_UNITS})(?:[*x]\d+)?$"
+    ))
+});
+/// A word of a size that stands alone after its number: "oz" of "12 oz", "packs" of "4 packs".
+static WEEE_SIZE_WORD: LazyLock<Regex> =
+    LazyLock::new(|| fixed(&format!(r"(?i)^(?:{WEEE_UNITS}|fl)(?:[*x]\d+)?$")));
+static PACKS: LazyLock<Regex> = LazyLock::new(|| fixed(r"(?i)\bpacks\b"));
+
+/// Splits a name of a receipt of Weee, which prints the size at the end of the name with no
+/// sign between: "Jasmine Rice 15lb", "Chrysanthemum Tea 6pk 1each". The size is the longest
+/// run of words at the end that holds only numbers and words of a size, and that starts with
+/// a number that has a unit, in its own word or in the next one. A number without a unit is
+/// a part of the name: "Vitamin B 12 60ct" has the size "60ct". A name without such an end
+/// has no size.
+fn normalize_weee(raw_name: &str) -> Normalized {
+    let raw = MULTI_SPACE.replace_all(raw_name.trim(), " ").into_owned();
+    let words: Vec<&str> = raw.split(' ').collect();
+    // The first word of the name is never a part of the size: a name is not only a size.
+    let mut start = words.len();
+    for (index, word) in words.iter().enumerate().skip(1).rev() {
+        if WEEE_SIZE_TOKEN.is_match(word) {
+            start = index;
+        } else if !WEEE_SIZE_WORD.is_match(word) {
+            break;
+        }
+    }
+    // The run starts at its first number that has a unit.
+    let has_unit = |index: usize| {
+        let word = words.get(index).copied().unwrap_or("");
+        let next = index
+            .checked_add(1)
+            .and_then(|after| words.get(after))
+            .copied()
+            .unwrap_or("");
+        WEEE_SIZE_WITH_UNIT.is_match(word)
+            || (WEEE_SIZE_TOKEN.is_match(word) && WEEE_SIZE_WORD.is_match(next))
+    };
+    let start = (start..words.len())
+        .find(|index| has_unit(*index))
+        .unwrap_or(words.len());
+    let name_part = words.get(..start).unwrap_or(&words).join(" ");
+    let size = words.get(start..).unwrap_or(&[]).join(" ");
+    let size_text = (!size.is_empty()).then_some(size);
+    let display_name = TRAILING_PUNCT.replace(name_part.trim(), "").into_owned();
+    let name_norm = tidy(&display_name);
+    // "packs" and "pack" are one unit. The rule of the units of FreshDirect reads "packs"
+    // as "pks", and it stays as it is: the keys of the stored aliases come from it.
+    let size_norm = size_text
+        .as_deref()
+        .map(|size| normalize_size(&PACKS.replace_all(size, "pack")))
+        .unwrap_or_default();
+    Normalized {
+        name_norm,
+        size_norm,
+        display_name,
+        size_text,
+    }
+}
+
+/// Splits the name of a receipt of `grocer` into its normalized identity: each grocer
+/// prints the size in its own way (ADR 0041).
+pub fn normalize_for(grocer: Grocer, raw_name: &str) -> Normalized {
+    match grocer {
+        Grocer::Freshdirect => normalize(raw_name),
+        Grocer::Weee => normalize_weee(raw_name),
+    }
+}
+
+/// Splits a receipt name of FreshDirect into its normalized identity.
 pub fn normalize(raw_name: &str) -> Normalized {
     let raw = MULTI_SPACE.replace_all(raw_name.trim(), " ").into_owned();
     let (name_part, size_text) = match SIZE_SUFFIX.captures(&raw) {
@@ -250,5 +331,104 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[rstest]
+    #[case("Jasmine Rice 15lb", "jasmine rice", "15 lb", Some("15lb"))]
+    #[case(
+        "Pork and Chicken Gyoza, Frozen 24.7oz",
+        "pork and chicken gyoza, frozen",
+        "24.7 oz",
+        Some("24.7oz")
+    )]
+    #[case(
+        "Chrysanthemum Tea 6pk 1each",
+        "chrysanthemum tea",
+        "6 pk 1 ea",
+        Some("6pk 1each")
+    )]
+    #[case(
+        "Double Fromage Cheesecake 230-240g",
+        "double fromage cheesecake",
+        "230-240 g",
+        Some("230-240g")
+    )]
+    #[case(
+        "TanTan Ramen, Sesame Flavor Frozen 2pk 13.9oz",
+        "tantan ramen, sesame flavor frozen",
+        "2 pk 13.9 oz",
+        Some("2pk 13.9oz")
+    )]
+    #[case("Lemon Tea 250ml*6", "lemon tea", "250 ml*6", Some("250ml*6"))]
+    #[case(
+        "Oolong Tea 12 oz*4 pack",
+        "oolong tea",
+        "12 oz*4 pk",
+        Some("12 oz*4 pack")
+    )]
+    #[case(
+        "Cooked Gyoza with Pork & Napa Cabbage 450g",
+        "cooked gyoza with pork & napa cabbage",
+        "450 g",
+        Some("450g")
+    )]
+    #[case(
+        "Lemon Tea 250 ml*6 packs",
+        "lemon tea",
+        "250 ml*6 pk",
+        Some("250 ml*6 packs")
+    )]
+    #[case(
+        "Lemon Tea 250 ml*6 pack",
+        "lemon tea",
+        "250 ml*6 pk",
+        Some("250 ml*6 pack")
+    )]
+    #[case("Vitamin B 12 60ct", "vitamin b 12", "60 ct", Some("60ct"))]
+    #[case("Aged Tea 2015", "aged tea 2015", "", None)]
+    #[case(
+        "Fresh Eggs 20 count 1 box",
+        "fresh eggs",
+        "20 ct 1 box",
+        Some("20 count 1 box")
+    )]
+    #[case("Seven Spice Blend", "seven spice blend", "", None)]
+    #[case("Soda 7 Flavor", "soda 7 flavor", "", None)]
+    #[case("500g", "500g", "", None)]
+    fn a_name_of_weee_ends_with_its_size(
+        #[case] raw: &str,
+        #[case] name: &str,
+        #[case] size: &str,
+        #[case] size_text: Option<&str>,
+    ) {
+        let n = normalize_for(Grocer::Weee, raw);
+        assert_eq!(
+            (
+                n.name_norm.as_str(),
+                n.size_norm.as_str(),
+                n.size_text.as_deref()
+            ),
+            (name, size, size_text)
+        );
+    }
+
+    #[test]
+    fn two_sizes_of_one_name_of_weee_are_two_identities_and_each_grocer_has_its_rule() {
+        let small = normalize_for(Grocer::Weee, "Pork Gyoza 8.46oz");
+        let large = normalize_for(Grocer::Weee, "Pork Gyoza 24.7oz");
+        assert_eq!(small.name_norm, large.name_norm);
+        assert_ne!(small.size_norm, large.size_norm);
+        // The rule of FreshDirect reads no size at the end of such a name, and the rule of
+        // Weee reads none in the parentheses of FreshDirect.
+        assert_eq!(
+            normalize_for(Grocer::Freshdirect, "Pork Gyoza 8.46oz").size_norm,
+            ""
+        );
+        let in_parentheses = normalize_for(Grocer::Weee, "Milk - (1 qt)");
+        assert_eq!(in_parentheses.size_norm, "");
+        assert_eq!(
+            normalize_for(Grocer::Freshdirect, "Milk - (1 qt)").size_norm,
+            "1 qt"
+        );
     }
 }

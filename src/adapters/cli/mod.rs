@@ -330,9 +330,18 @@ pub fn render_import(import: &ImportReport, parse: &ParseReport) -> String {
     for m in &import.malformed {
         out.push_str(&format!("malformed: {}\n", terminal_text(m)));
     }
+    out.push_str(&render_receipts("freshdirect", parse));
+    out
+}
+
+/// The counts of the parse step for the receipts of one grocer, as a line for the terminal
+/// when the step read a receipt, and the line about the receipts that no parser has read yet.
+/// `grocer` is the stored text of the platform, such as `weee`.
+pub fn render_receipts(grocer: &str, parse: &ParseReport) -> String {
+    let mut out = String::new();
     if parse.attempts() > 0 || parse.conflicts > 0 {
         out.push_str(&format!(
-            "freshdirect receipts parsed {}, partial {}, failed {}, unsupported {}, anomalies {}",
+            "{grocer} receipts parsed {}, partial {}, failed {}, unsupported {}, anomalies {}",
             parse.parsed, parse.partial, parse.failed, parse.unsupported, parse.anomalies
         ));
         if parse.conflicts > 0 {
@@ -340,7 +349,7 @@ pub fn render_import(import: &ImportReport, parse: &ParseReport) -> String {
         }
         out.push('\n');
     }
-    out.push_str(&never_read_line("freshdirect", parse.never_read));
+    out.push_str(&never_read_line(grocer, parse.never_read));
     out
 }
 

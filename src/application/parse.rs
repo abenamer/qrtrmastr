@@ -6,7 +6,7 @@ use super::ports::{
     AliasRequest, AttemptRecord, Catalog, GroceryStore, OrderWrite, ParseAttempt, ParseFinish,
     ParserTag, PendingMessage, RawMessageStore, ReceiptParsing, ReceivedPages, StoreError,
 };
-use crate::domain::identity::{ALIAS_KEY_MAX_BYTES, normalize};
+use crate::domain::identity::{ALIAS_KEY_MAX_BYTES, normalize_for};
 use crate::domain::receipt::{Anomaly, Receipt, reconcile};
 use crate::domain::states::{Grocer, MessageKind, ParseOutcome, ParseState, Platform, SenderCheck};
 
@@ -267,7 +267,7 @@ where
                 if receipt
                     .lines
                     .iter()
-                    .any(|line| !normalize(&line.raw_name).fits_an_alias())
+                    .any(|line| !normalize_for(grocer, &line.raw_name).fits_an_alias())
                 {
                     count(&mut report.failed);
                     return self
@@ -323,7 +323,7 @@ where
     ) -> Result<Vec<super::ports::AliasId>, StoreError> {
         let mut ids = Vec::with_capacity(receipt.lines.len());
         for line in &receipt.lines {
-            let normalized = normalize(&line.raw_name);
+            let normalized = normalize_for(grocer, &line.raw_name);
             let request = AliasRequest {
                 grocer,
                 normalized: &normalized,

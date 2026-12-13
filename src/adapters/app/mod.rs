@@ -24,6 +24,7 @@ use crate::adapters::mail::gmail::{
 use crate::adapters::mail::takeout::TakeoutExport;
 use crate::adapters::receipts::registry::Registry;
 use crate::adapters::receipts::seamless::MealParsers;
+use crate::adapters::receipts::weee::WeeeReceipts;
 use crate::adapters::recipe_page::RecipeSite;
 use crate::adapters::sqlite::SqliteStore;
 use crate::application::basket::{FillBasket, WhatWeBuy};
@@ -1258,6 +1259,7 @@ impl App {
         let import = ImportMail::new(source, reader, self.store.clone())
             .keeping_pages_of(&[
                 Platform::Freshdirect,
+                Platform::Weee,
                 Platform::Seamless,
                 Platform::Grubhub,
                 Platform::Toast,
@@ -1269,12 +1271,24 @@ impl App {
         let groceries = ParsePending::new(self.store.clone(), Registry::default())
             .run(Platform::Freshdirect, &import.pages)
             .await?;
+        // The receipts of Weee have a parser of their own (ADR 0041).
+        let weee = ParsePending::new(self.store.clone(), WeeeReceipts)
+            .run(Platform::Weee, &import.pages)
+            .await?;
         let mut view = ImportView {
             read: import.read,
             new_messages: import.inserted,
             already_known: import.already_known,
-            grocery_orders: groceries.parsed.saturating_add(groceries.partial),
-            grocery_unread: groceries.failed.saturating_add(groceries.unsupported),
+            grocery_orders: groceries
+                .parsed
+                .saturating_add(groceries.partial)
+                .saturating_add(weee.parsed)
+                .saturating_add(weee.partial),
+            grocery_unread: groceries
+                .failed
+                .saturating_add(groceries.unsupported)
+                .saturating_add(weee.failed)
+                .saturating_add(weee.unsupported),
             restaurant_orders: 0,
             restaurant_unread: 0,
             waiting_for_a_shop: 0,

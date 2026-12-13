@@ -159,6 +159,35 @@ def seeds() -> dict[str, bytes]:
         "receipt/two-stores-2024": two_stores.encode("utf-8"),
         # A product name above the limit of an alias key: a row that the parser does not read.
         "receipt/name-longer-than-its-limit": basic.replace("Beefsteak Tomatoes, Large", "tomato " * 150).encode("utf-8"),
+        # The parser of the order mail of Weee reads the same page (ADR 0041): a made-up
+        # order in the design with a table, and one in the design with a line for the name
+        # and a line for the quantity and the price, below offers that are no items.
+        "receipt/weee-table-2022": (
+            "<html><body><p>Hi Pat (1234567) ,</p><h2>Order Number # 12345678</h2>"
+            "<table><tr><td>Amount paid</td><td>$19.28</td></tr>"
+            "<tr><td>Order date</td><td>2022-11-15</td></tr>"
+            "<tr><td>Delivery date</td><td>2022-11-17</td></tr>"
+            "<tr><td>Delivery window</td><td>3:00 PM - 9:00 PM</td></tr></table><h2>Items</h2>"
+            "<table><tr><th>Ordered items</th><th>Quantity</th><th>Price</th></tr>"
+            "<tr><td>Jasmine Rice 5lb</td><td>1</td><td>$8.99</td></tr>"
+            "<tr><td>Pork and Chive Dumplings, Frozen 1lb</td><td>2</td><td>$4.49</td></tr>"
+            "<tr><td>Shipping</td><td>$0.00</td></tr><tr><td>Subtotal</td><td>$17.97</td></tr>"
+            "<tr><td>Coupon</td><td>-$1.69</td></tr><tr><td>Tips</td><td>$3.00</td></tr>"
+            "<tr><td>Amount paid</td><td>$19.28</td></tr></table></body></html>"
+        ).encode("utf-8"),
+        "receipt/weee-stacked-2026": (
+            "<html><body><div>Get something for free?</div><div>30% off</div><div>$3.99</div>"
+            "<div>Order number #123456789</div><div>Order date 2026-03-01</div>"
+            "<div>Delivery date 2026-03-03</div>"
+            "<div>Delivery window Tuesday 03:00 PM - 09:00 PM</div>"
+            "<div>Items</div><div>Ordered items</div><div>Qty Price</div>"
+            "<div>Jasmine Rice 5lb</div><div><span>1</span> <span>$8.99</span></div>"
+            "<div>Shoyu Ramen 12.5oz</div><div><span>2</span> <span>$2.99</span></div>"
+            "<div><span>Subtotal</span> <span>$14.97</span></div>"
+            "<div><span>Service fee</span> <span>$1.00</span></div>"
+            "<div><span>Tips</span> <span>$2.00</span></div>"
+            "<div><span>Payment total</span> <span>$17.97</span></div></body></html>"
+        ).encode("utf-8"),
         # The parser of a restaurant receipt reads the same page: a made-up Seamless receipt.
         "receipt/seamless-2026": (
             "<html><body><div>ASAP 6:15 PM - 6:45 PM to 12 Example St, Sampletown, NY</div>"

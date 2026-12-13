@@ -1,5 +1,6 @@
-//! Fuzz target for the receipt parser (REAS-TEST-003): `Registry::parse`, which reads the
-//! stored HTML body of a receipt, and the checks of the domain that read its result; and
+//! Fuzz target for the receipt parsers (REAS-TEST-003): `Registry::parse`, which reads the
+//! HTML body of a receipt of FreshDirect, `WeeeReceipts`, which reads the one of Weee, and
+//! the checks of the domain that read their results; and
 //! `page_outline`, which reads the same page for `qm outline`.
 
 #![no_main]
@@ -10,10 +11,13 @@ use qrtrmastr::adapters::receipts::registry::Registry;
 use qrtrmastr::adapters::receipts::seamless;
 use qrtrmastr::adapters::receipts::square;
 use qrtrmastr::adapters::receipts::toast;
+use qrtrmastr::adapters::receipts::weee::WeeeReceipts;
 use qrtrmastr::application::ports::MealAttempt;
 use qrtrmastr::domain::meal::NAME_MAX_BYTES;
 use qrtrmastr::application::ports::{ParseAttempt, ReceiptParsing};
-use qrtrmastr::domain::identity::normalize;
+use qrtrmastr::domain::identity::{normalize, normalize_for};
+use qrtrmastr::domain::ids::OrderNumber;
+use qrtrmastr::domain::states::Grocer;
 use qrtrmastr::domain::money::MoneyError;
 use qrtrmastr::domain::outline::{CELL_MAX_CHARS, KEPT_WORDS};
 use qrtrmastr::domain::receipt::reconcile;
@@ -100,6 +104,42 @@ fn check_meal(html: &str, parse_page: fn(&str) -> MealAttempt) {
     }
 }
 
+/// Properties of the parser of the order mail of Weee, which reads the same page.
+fn check_weee(html: &str) {
+    let attempt = WeeeReceipts.parse(html);
+    // Property: one text gives one result.
+    assert_eq!(attempt, WeeeReceipts.parse(html));
+    match attempt {
+        ParseAttempt::Unsupported => {}
+        // Property: a failure says what failed.
+        ParseAttempt::Failed { error, .. } => assert!(!error.is_empty()),
+        ParseAttempt::Parsed { receipt, .. } => {
+            // Property: the number of the order has the form of Weee.
+            assert!(OrderNumber::parse_for(Grocer::Weee, receipt.order_number.as_str()).is_ok());
+            // Property: a receipt has item lines, numbered from 1 without a gap, each with a
+            // name, a quantity above zero and a price that is not below zero.
+            assert!(!receipt.lines.is_empty());
+            for (expected, line) in (1..).zip(&receipt.lines) {
+                assert_eq!(line.line_no, expected);
+                assert!(!line.raw_name.is_empty(), "line {expected}");
+                assert!(!line.raw_name.contains('\0'), "line {expected}");
+                assert!(!line.final_price.is_negative(), "line {expected}");
+                // The name is split into a name and a size without a stop.
+                let _ = normalize_for(Grocer::Weee, &line.raw_name).fits_an_alias();
+            }
+            // Property: a discount is an amount above zero or none.
+            assert!(receipt.totals.discount.is_none_or(|off| !off.is_negative()));
+            match reconcile(&receipt) {
+                Ok(reconciliation) => {
+                    let _ = reconciliation.reconciled();
+                }
+                Err(MoneyError::Overflow) => {}
+                Err(error) => panic!("the amounts of a parsed receipt of Weee: {error}"),
+            }
+        }
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let html = String::from_utf8_lossy(data);
     check_outline(&html);
@@ -149,4 +189,5 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     }
+    check_weee(&html);
 });

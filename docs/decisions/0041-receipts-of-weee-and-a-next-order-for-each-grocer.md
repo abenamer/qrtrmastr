@@ -6,6 +6,9 @@ tags: [decision, parser, recommendation, desktop, app]
 generated: { by: "process:claude-code", at: "2026-12-12T17:34:00Z" }
 updated: 2026-12-12
 sources:
+  - id: weee-parser
+    resource: ../../src/adapters/receipts/weee.rs
+    title: The parser of the order mail of Weee
   - id: senders
     resource: ../../src/adapters/config.rs
     title: The sender addresses and the platform of each one
@@ -141,7 +144,10 @@ The parser of Weee is a parser version, and the habit rule for a second grocer i
 
 | Day | Parser and version | Mails of Weee | Orders | That reconcile | Not read |
 | --- | --- | --- | --- | --- | --- |
-| | | | | | |
+| 2026-12-13 | `weee_receipt` 1 | 25 receipts of 117 mails | 25 | 24 | 0 |
+| 2026-12-13, with the check of a coupon on a line | `weee_receipt` 1 | 25 receipts of 117 mails | 25 | 25 | 0 |
+
+The maintainer ran `qm import` over his Takeout export, and the counts are of his store: 25 orders with 172 lines, and 92 mails of another subject that are not read. One order does not reconcile: its lines sum to $106.89 and its subtotal is $108.60, and no row of it was left unread. He then gave the table of that mail: its coupon is $1.71, the gap. Weee prints a coupon in two ways: the prices of the lines as they are before the coupon, or with the coupon taken off a line, and then the lines sum to the subtotal without the coupon. The check of the amounts takes both since that day: the lines sum to the subtotal, or to the subtotal without the discount; the check of the amount paid did not change. The next import of the maintainer read that order again, and it reconciles: the second row. The parser was tested on made-up pages of the three designs before this run. A first form of it read none of the 25 mails: it looked for the words "Order number", and the mail prints "Order details".
 
 | Day | Grocer | Orders | Essentials | Extras |
 | --- | --- | --- | --- | --- |
@@ -161,9 +167,9 @@ One step is one pull request, apart from step 3. A step that changes a screen gi
 
 1. **The grocer of each thing.** Done on 2026-12-12. R1, R2, R4, R5, R6, R7, R18. The migration `0007_grocers.sql` adds the grocer to the orders, the products, the aliases, the additions and the order lists, with FreshDirect for each row of before; it adds columns and rebuilds no table. Each query of a next order takes a grocer: the purchases, the days of the deliveries, the products, the additions, the events of the question "Why?", and the order lists. A use case reads the first grocer, FreshDirect, when its caller names no other, so each command and each screen is as before; step 6 names the grocer of a tab. The pairing gives an order only a list of its grocer. Two things of the Decision are not in this step and are of a later one: one name and size at two grocers as two products (R3) needs the key of the aliases with the grocer in it, which is a table that must be made again, and step 2 makes a table again for the list of the platforms, so both are there; and a number of an order of Weee in a form of its own (risk 6) is of step 5, with the parser. Each order, product and order list gets its grocer, each thing of today is of FreshDirect, and each screen and each command asks for the things of one grocer. Nothing that a person sees changes. This step is before each other one, so that no Weee order is stored without its grocer.
 2. **Weee as a platform.** Done on 2026-12-12. R8, R9, R17. The sender and the words of the subject, and no parser: a mail of Weee is stored as a record that is not read yet. The migration `0008_weee_platform.sql` makes two tables again, each row kept: the messages take the platform `weee`, and the key of an alias is the grocer, the name and the size. The import gives the grocer of the receipt, and writes it on the order, the product and the alias. The program switches the enforcement of the references off while the migrations run, and checks each reference after them ([the schema](/reference/schema.md)). The fetch from Gmail does not search for the mail of Weee before step 7: the sender is left out of its search.
-3. **The layout.** The maintainer runs `qm outline --takeout <his export> --platform weee` and gives the session what it prints: letters and digits are masked. No pull request. When the layout does not hold a thing of R10, the session asks him.
+3. **The layout.** The maintainer runs `qm outline --takeout <his export> --platform weee` and gives the session what it prints: letters and digits are masked. No pull request. When the layout does not hold a thing of R10, the session asks him. Done on 2026-12-12. The maintainer ran the outline over his export: 25 order mails from 2021-01 to 2026-09, in three designs. From 2021-01 to 2021-07, a table of the items with no line "Items" and totals with a colon. From 2021-09 to 2023-05, the line "Items" and a table "Ordered items, Quantity, Price". Since 2023-12, offers of other products first, then the line "Items", and for each item a line with the name and a line with the quantity and the price. Each design prints the number of the order (8 or 9 digits), the day of the order, the day of the delivery, and the totals. Two pictures of his of the second design gave the labels "Shipping", "Tips" and "Coupon", and showed that the price is the price of one piece and that the subtotal, the shipping and the tips without the coupon are the amount paid. The size is the end of the name with no sign before it. He said of the three designs: "learn all of them".
 4. **The mock-up and the maintainer's answer to it.** The two screens with their tabs. Nothing of a screen is built before his answer.
-5. **The parser of Weee.** R3, R10, R11, R12, with its fuzz target and the first Runs table. The orders of Weee are stored with their grocer; no screen shows them yet, and the screens of FreshDirect are as before.
+5. **The parser of Weee.** Done on 2026-12-13, with the first row of the Runs table. R3, R10, R11, R12, with its fuzz target and the first Runs table. The orders of Weee are stored with their grocer; no screen shows them yet, and the screens of FreshDirect are as before. The parser `weee_receipt`, version 1, reads the page as lines of cells and not as the tags of one design, so one parser reads the three designs. An item is a row of three cells, or a line "quantity price" below the line of its name; nothing above the head of the items is an item. A line with an amount below zero is a discount, and the migration `0009_order_discount.sql` adds its column to the orders. The number of an order has the form of its grocer: 11 or 13 digits of FreshDirect, 8 to 10 of Weee, so one number is of one grocer and stays the key of an order. A name of Weee is split into the name and the size at its end by a rule of its own. The page of the merges lists the aliases of FreshDirect, and the store refuses a move to a product of another grocer. The fuzz target `receipt` runs the parser too, with two seeds.
 6. **The tabs.** R13, R14, R15, with the second Runs table.
 7. **The fetch from Gmail.** R16, with the heavier review of ADR 0034.
 
@@ -172,13 +178,13 @@ One step is one pull request, apart from step 3. A step that changes a screen gi
 The review of step 1 read each query of the program and found no place where the two grocers mix today, because each row is of FreshDirect and nothing writes another grocer. It named the places that mix them when an order of Weee is there. Each one is of a step of this record, and that step is not done without it:
 
 * **Step 2, done: the key of an alias has the grocer.** The import finds an alias by the name and the size and writes no grocer. A line of Weee with a name and a size of FreshDirect would get the product of FreshDirect. The alias gets the key grocer, name and size, which needs the table made again, and the import gives and writes the grocer of the receipt.
-* **Step 5: a merge is of one grocer.** Step 2 did not do it: no product of Weee is there before step 5. The merge page lists the aliases of each grocer, and a move can point an alias of one grocer at a product of the other. Until the open question below has an answer, the program refuses such a move and suggests none.
-* **Step 5: the number of an order has the form of its grocer.** The type of an order number takes the form of FreshDirect only. One number of Weee in another form would make the read of the orders with no pairing fail, and the pairing of FreshDirect would stop with no word, because a pairing that fails does not make an import fail.
-* **Step 5: the name of a product is of its grocer.** The latest name of a product is read from the lines of each grocer.
+* **Step 5, done: a merge is of one grocer.** The merge page lists the aliases of each grocer, and a move can point an alias of one grocer at a product of the other. Until the open question below has an answer, the program refuses such a move and suggests none.
+* **Step 5, done: the number of an order has the form of its grocer.** The type of an order number takes the form of FreshDirect only. One number of Weee in another form would make the read of the orders with no pairing fail, and the pairing of FreshDirect would stop with no word, because a pairing that fails does not make an import fail.
+* **Step 5, done: the name of a product is of its grocer.** A product is of one grocer and no alias moves to a product of another grocer, so the lines of a product are of its grocer. The latest name of a product is read from the lines of each grocer.
 
 ## Open questions
 
-* **What a mail of Weee holds.** No one has seen its layout. Step 3 answers it.
+* **What a mail of Weee holds.** Answered on 2026-12-12 by step 3; the steps say what it found. Open: a mail with a tax, which no mail that was seen has, and how a mail prints Weee points that pay a part of an order.
 * **A merge of a product of Weee with one of FreshDirect.** The maintainer joins two names that are one item to him ([ADR 0023](/decisions/0023-merge-receipt-names-on-a-page.md)). The interview did not say if a product of one grocer can be joined with one of the other, and what a tab then suggests. Until it has an answer, a merge is of the products of one grocer.
 * **The look of the tabs.** The mock-up of step 4 answers it.
 

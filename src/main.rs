@@ -16,9 +16,9 @@ use qrtrmastr::adapters::cli::wire::{DueReportJson, HabitReportJson, SimpleRepor
 use qrtrmastr::adapters::cli::{
     Cli, Command, GmailAction, MergeAction, NOTHING_NEW, ShopAnswer, SwapAction, ask_reason,
     ask_shop, json_text, log_line_is_safe, render_added, render_basket, render_due, render_eaten,
-    render_habit, render_import, render_meals, render_outline, render_recipe, render_recipes,
-    render_shop_changed, render_shops, render_simple, render_swaps, render_unread_rows,
-    terminal_lines, terminal_text,
+    render_habit, render_import, render_meals, render_outline, render_receipts, render_recipe,
+    render_recipes, render_shop_changed, render_shops, render_simple, render_swaps,
+    render_unread_rows, terminal_lines, terminal_text,
 };
 use qrtrmastr::adapters::config::{ConfigError, Settings};
 use qrtrmastr::adapters::mail::PlatformMail;
@@ -27,6 +27,7 @@ use qrtrmastr::adapters::mail::takeout::TakeoutExport;
 use qrtrmastr::adapters::receipts::outline::page_outline;
 use qrtrmastr::adapters::receipts::registry::Registry;
 use qrtrmastr::adapters::receipts::seamless::MealParsers;
+use qrtrmastr::adapters::receipts::weee::WeeeReceipts;
 use qrtrmastr::adapters::sqlite::SqliteStore;
 use qrtrmastr::application::basket::FillBasket;
 use qrtrmastr::application::eaten::{EatenOptions, WhatWeEat};
@@ -134,6 +135,7 @@ async fn import_from(
     let import = ImportMail::new(source, reader, store.clone())
         .keeping_pages_of(&[
             Platform::Freshdirect,
+            Platform::Weee,
             Platform::Seamless,
             Platform::Grubhub,
             Platform::Toast,
@@ -146,7 +148,12 @@ async fn import_from(
         .run(Platform::Freshdirect, &import.pages)
         .await?;
     print!("{}", render_import(&import, &parse));
-    let mut nothing_new = import.inserted == 0 && parse.attempts() == 0;
+    // The receipts of Weee have a parser of their own (ADR 0041).
+    let weee = ParsePending::new(store.clone(), WeeeReceipts)
+        .run(Platform::Weee, &import.pages)
+        .await?;
+    print!("{}", render_receipts(Platform::Weee.as_str(), &weee));
+    let mut nothing_new = import.inserted == 0 && parse.attempts() == 0 && weee.attempts() == 0;
     // Seamless and Grubhub have a parser (ADR 0024), and Toast has one (ADR 0025); the
     // receipts of the other restaurant platforms wait.
     let meals = ParseMeals::new(store, MealParsers);

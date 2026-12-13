@@ -8,6 +8,7 @@ pub mod registry;
 pub mod seamless;
 pub mod square;
 pub mod toast;
+pub mod weee;
 
 use scraper::Html;
 

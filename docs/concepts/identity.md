@@ -4,7 +4,7 @@ title: Product identity
 description: How a printed product name becomes a product, why aliases sit between lines and products, and how a mistake is corrected.
 tags: [identity, aliases, normalization]
 generated: { by: "process:claude-code", at: "2026-11-13T21:00:00Z" }
-updated: 2026-11-30
+updated: 2026-12-12
 sources:
   - id: identity
     resource: ../../src/domain/identity.rs
@@ -22,11 +22,13 @@ A receipt names a product with text and a size in parentheses, and nothing else.
 
 The printed name is split into a name and a size. The size is the trailing parenthetical, with or without a dash before it: `Lactaid 100% Lactose-Free Whole Milk, Carton - (1/2 gallon)` has the size `1/2 gallon`.
 
+A receipt of Weee prints the size at the end of the name with no sign before it: `Jasmine Rice 15lb`, `Chrysanthemum Tea 6pk 1each`, `Cheesecake 230-240g`. For a name of Weee the size is the longest run of words at the end that holds only numbers and words of a size, and that starts with a number that has a unit; a number without a unit is a part of the name, as the `12` of `Vitamin B 12 60ct` ([ADR 0041](/decisions/0041-receipts-of-weee-and-a-next-order-for-each-grocer.md)). A name with no such end has no size.
+
 The name becomes `name_norm`: Unicode NFKC, lowercase, one space between words, trailing punctuation removed, every dash variant unified, `approx.` removed. The size becomes `size_norm`: units in one spelling (`8 oz`, `0.5 gal`, `12 ct`, `6 pk, 12 fl oz`), `approx.` removed. Both are pure functions of the printed text; the same text always gives the same pair.
 
 ## Aliases and products
 
-`product_aliases` is unique on `(name_norm, size_norm)` and points at a product. When a line's pair is unseen, the import creates a product with the printed name and size as its display name, and an alias with source `auto`. The import never blocks on identity.
+`product_aliases` is unique on `(grocer, name_norm, size_norm)` and points at a product of that grocer. When a line's pair is unseen, the import creates a product with the printed name and size as its display name, and an alias with source `auto`. The import never blocks on identity.
 
 An order line stores its alias, not its product. The `purchases` view joins through the alias to the product at query time. Merging two products is therefore one update on the alias rows, and it is reversible; order data never changes.
 
@@ -36,7 +38,7 @@ If the receipt links each product, the link path is stored on the alias as `prod
 
 ## Correcting a mistake
 
-Two names of one item each got a product: the store renamed the product, or you changed to a product that you use the same way. `qm merge page` writes a web page with each name, its orders and its dates, and with suggestions: names of one size that hold the same words or share most of them. On the page you say which names are one item to you, and you save the choices to a file. `qm merge apply` applies the file, all of it or nothing ([ADR 0023](/decisions/0023-merge-receipt-names-on-a-page.md)). On the same page you take a name out of an item again.
+Two names of one item each got a product: the store renamed the product, or you changed to a product that you use the same way. `qm merge page` writes a web page with each name, its orders and its dates, and with suggestions: names of one size that hold the same words or share most of them. On the page you say which names are one item to you, and you save the choices to a file. The page lists the names of FreshDirect only, and no name moves to a product of another grocer. `qm merge apply` applies the file, all of it or nothing ([ADR 0023](/decisions/0023-merge-receipt-names-on-a-page.md)). On the same page you take a name out of an item again.
 
 Two sizes are never one item: a maker that sells less under the same name sells another thing. A merge of two products with different prices mixes their prices; the price to use is the latest price paid.
 

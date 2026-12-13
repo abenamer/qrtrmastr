@@ -3809,7 +3809,7 @@ async fn an_order_of_weee_changes_nothing_that_freshdirect_reads() {
     assert_eq!(events_before.len(), 1);
 
     // An order of Weee that is delivered later than each order of FreshDirect.
-    let scallions = a_weee_order(&pool, "98765432101", "2026-03-20").await;
+    let scallions = a_weee_order(&pool, "987654321", "2026-03-20").await;
     ManageList::new(store.clone())
         .for_grocer(Grocer::Weee)
         .add(
@@ -3904,7 +3904,7 @@ async fn a_receipt_gets_only_an_order_list_of_its_own_grocer() {
     assert_eq!(holding(Grocer::Freshdirect).await, Some(of_fresh_direct));
     assert_eq!(holding(Grocer::Weee).await, Some(of_weee));
 
-    a_weee_order(&pool, "98765432101", "2026-03-20").await;
+    a_weee_order(&pool, "987654321", "2026-03-20").await;
     let report = PairReceipts::new(store.clone())
         .run()
         .await
@@ -3927,7 +3927,7 @@ async fn a_receipt_gets_only_an_order_list_of_its_own_grocer() {
         pairings,
         [
             ("12345678901".to_owned(), None),
-            ("98765432101".to_owned(), Some(of_weee.get())),
+            ("987654321".to_owned(), Some(of_weee.get())),
         ]
     );
     // The list of FreshDirect still waits and still holds its screen; the one of Weee is done.
@@ -3994,4 +3994,73 @@ async fn the_same_name_at_two_grocers_is_two_aliases_with_a_product_of_each_groc
             .len(),
         1
     );
+}
+
+/// ADR 0041: the page of the merges lists the aliases of FreshDirect only, and an alias does
+/// not move to a product of the other grocer.
+#[tokio::test]
+async fn a_merge_is_of_the_products_of_one_grocer() {
+    use qrtrmastr::application::ports::{AliasRequest, Catalog, StoreError};
+    use qrtrmastr::domain::identity::normalize_for;
+    use qrtrmastr::domain::merge::Move;
+    use qrtrmastr::domain::states::SoldBy;
+    let store = SqliteStore::in_memory().await.expect("open");
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let mut aliases = Vec::new();
+    for (grocer, raw_name) in [
+        (Grocer::Freshdirect, "Jasmine Rice - (5 lb)"),
+        (Grocer::Freshdirect, "Rice, Jasmine - (5 lb)"),
+        (Grocer::Weee, "Jasmine Rice 5lb"),
+    ] {
+        let alias = store
+            .resolve_alias(&AliasRequest {
+                grocer,
+                normalized: &normalize_for(grocer, raw_name),
+                raw_name,
+                sold_by: SoldBy::Each,
+                department: None,
+                product_url_path: None,
+            })
+            .await
+            .expect("alias");
+        aliases.push(alias);
+    }
+    let overview = store.alias_overviews().await.expect("aliases");
+    assert_eq!(overview.len(), 2);
+    assert!(overview.iter().all(|row| row.facts.alias != aliases[2]));
+    let product_of = |alias: i64| {
+        let pool = store.pool().clone();
+        async move {
+            let (product,): (i64,) =
+                sqlx::query_as("select product_id from product_aliases where id = ?1")
+                    .bind(alias)
+                    .fetch_one(&pool)
+                    .await
+                    .expect("the alias");
+            product
+        }
+    };
+    let of_weee = ProductId::new(product_of(aliases[2].get()).await).expect("id");
+    let of_freshdirect = ProductId::new(product_of(aliases[0].get()).await).expect("id");
+    // To a product of the other grocer: refused, and nothing changes.
+    let refused = store
+        .move_aliases(&[Move {
+            alias: aliases[1],
+            to: of_weee,
+        }])
+        .await;
+    assert!(
+        matches!(refused, Err(StoreError::InvalidRow { .. })),
+        "{refused:?}"
+    );
+    assert_ne!(product_of(aliases[1].get()).await, of_weee.get());
+    // To a product of its own grocer: done.
+    store
+        .move_aliases(&[Move {
+            alias: aliases[1],
+            to: of_freshdirect,
+        }])
+        .await
+        .expect("the move");
+    assert_eq!(product_of(aliases[1].get()).await, of_freshdirect.get());
 }
