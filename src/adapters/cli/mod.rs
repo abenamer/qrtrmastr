@@ -23,7 +23,7 @@ use crate::domain::eaten::{Eaten, OptionCount};
 use crate::domain::meal::MealName;
 use crate::domain::recipe::{Recipe, RecipeBook};
 use crate::domain::recommend::Status;
-use crate::domain::states::{AddReason, MessageKind, Platform};
+use crate::domain::states::{AddReason, Grocer, MessageKind, Platform};
 use crate::domain::swap::{Swap, swap_for, touches};
 
 /// The arguments of one run of `qm`, as `clap` parses them. The help text of the program is
@@ -233,6 +233,10 @@ pub enum Command {
     /// switch from one product to another that you use the same way; `qm due` then counts
     /// them as one. Two sizes are never one item.
     Merge {
+        /// The grocer whose receipt names you merge: freshdirect or weee. A merge is of the
+        /// names of one grocer: `qm merge --grocer weee page > ~/merge-weee.html`.
+        #[arg(long, value_name = "GROCER", default_value = "freshdirect")]
+        grocer: Grocer,
         /// What to do.
         #[command(subcommand)]
         action: MergeAction,
@@ -1968,5 +1972,31 @@ mod tests {
     #[test]
     fn a_width_of_zero_gives_the_mark_alone_and_does_not_stop_the_table() {
         assert_eq!(truncate("milk", 0), "\u{2026}");
+    }
+
+    #[test]
+    fn a_merge_is_of_freshdirect_unless_the_command_names_another_grocer() {
+        // `None` when the arguments are no merge.
+        let grocer_of = |arguments: &[&str]| {
+            let cli = Cli::try_parse_from(arguments).expect("valid arguments");
+            if let Command::Merge { grocer, .. } = cli.command {
+                Some(grocer)
+            } else {
+                None
+            }
+        };
+        assert_eq!(
+            grocer_of(&["qm", "merge", "page"]),
+            Some(Grocer::Freshdirect)
+        );
+        assert_eq!(
+            grocer_of(&["qm", "merge", "--grocer", "weee", "page"]),
+            Some(Grocer::Weee)
+        );
+        assert_eq!(
+            grocer_of(&["qm", "merge", "--grocer", "weee", "apply", "file.json"]),
+            Some(Grocer::Weee)
+        );
+        assert!(Cli::try_parse_from(["qm", "merge", "--grocer", "costco", "page"]).is_err());
     }
 }

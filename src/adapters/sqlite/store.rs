@@ -1593,7 +1593,7 @@ impl Catalog for SqliteStore {
             .collect()
     }
 
-    async fn alias_overviews(&self) -> Result<Vec<AliasOverview>, StoreError> {
+    async fn alias_overviews(&self, grocer: Grocer) -> Result<Vec<AliasOverview>, StoreError> {
         #[derive(sqlx::FromRow)]
         struct AliasRow {
             id: i64,
@@ -1616,9 +1616,10 @@ impl Catalog for SqliteStore {
              join products h on h.id = a.home_product_id \
              left join grocery_order_lines l on l.alias_id = a.id \
              left join grocery_orders o on o.order_number = l.order_number \
-             where a.grocer = 'freshdirect' \
+             where a.grocer = ?1 \
              group by a.id, h.sold_by order by a.id",
         )
+        .bind(grocer.as_str())
         .fetch_all(&self.pool)
         .await
         .map_err(|e| database_error("list aliases", e))?;

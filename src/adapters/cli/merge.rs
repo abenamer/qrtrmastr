@@ -16,6 +16,7 @@ use thiserror::Error;
 use crate::application::merge::MergeOverview;
 use crate::domain::ids::AliasId;
 use crate::domain::merge::Wanted;
+use crate::domain::states::Grocer;
 
 /// The page, with the place of the data marked.
 const TEMPLATE: &str = include_str!("merge_page.html");
@@ -58,6 +59,10 @@ struct SuggestionJson {
 /// The data of the page.
 #[derive(Debug, Serialize)]
 struct PageJson<'a> {
+    /// The command that applies the file that the page saves, for its last note.
+    apply: &'static str,
+    /// The name of the grocer whose names the page shows.
+    grocer: &'static str,
     names: Vec<NameJson<'a>>,
     suggestions: Vec<SuggestionJson>,
 }
@@ -87,8 +92,19 @@ fn for_script(json: &str) -> String {
 ///
 /// [`serde_json::Error`] when the data cannot be written as JSON; the types of this module
 /// give no such case.
-pub fn render_merge_page(overview: &MergeOverview) -> Result<String, serde_json::Error> {
+pub fn render_merge_page(
+    overview: &MergeOverview,
+    grocer: Grocer,
+) -> Result<String, serde_json::Error> {
+    // The texts are of the program, one pair for each grocer; no text of the page comes
+    // from the command line.
+    let (name, apply) = match grocer {
+        Grocer::Freshdirect => ("FreshDirect", "qm merge apply qm-merges.json"),
+        Grocer::Weee => ("Weee", "qm merge --grocer weee apply qm-merges.json"),
+    };
     let page = PageJson {
+        apply,
+        grocer: name,
         names: overview
             .aliases
             .iter()
@@ -224,7 +240,7 @@ mod tests {
 
     #[test]
     fn the_page_holds_the_names_and_the_suggestions_as_data() {
-        let page = render_merge_page(&overview("Oat Milk - (1 qt)")).unwrap();
+        let page = render_merge_page(&overview("Oat Milk - (1 qt)"), Grocer::FIRST).unwrap();
         assert!(!page.contains(DATA_MARK));
         assert!(page.contains(
             r#"{"id":1,"item":1,"name":"Oat Milk - (1 qt)","size":"1 qt","by":"each","orders":3,"first":"2026-01-02","last":null}"#
@@ -237,7 +253,7 @@ mod tests {
     #[test]
     fn a_name_cannot_end_the_script_or_start_markup() {
         let hostile = "</script><img src=x onerror=alert(1)> & <!-- \u{2028}\u{2029} \"q\" \\";
-        let page = render_merge_page(&overview(hostile)).unwrap();
+        let page = render_merge_page(&overview(hostile), Grocer::FIRST).unwrap();
         // The control: the template has one script element, and so has the page.
         assert_eq!(TEMPLATE.matches("</script>").count(), 1);
         assert_eq!(page.matches("</script>").count(), 1);
@@ -307,5 +323,17 @@ mod tests {
         assert!(read_choices(at_the_limit.as_bytes()).is_ok());
         let above = format!("{at_the_limit} ");
         assert_eq!(read_choices(above.as_bytes()), Err(ChoicesError::TooLarge));
+    }
+
+    #[test]
+    fn the_page_of_a_grocer_names_it_and_the_command_that_applies_its_file() {
+        let of_weee = render_merge_page(&overview("Jasmine Rice 5lb"), Grocer::Weee).unwrap();
+        assert!(of_weee.contains(r#""grocer":"Weee""#));
+        assert!(of_weee.contains(r#""apply":"qm merge --grocer weee apply qm-merges.json""#));
+        let of_freshdirect =
+            render_merge_page(&overview("Oat Milk - (1 qt)"), Grocer::Freshdirect).unwrap();
+        assert!(of_freshdirect.contains(r#""grocer":"FreshDirect""#));
+        assert!(of_freshdirect.contains(r#""apply":"qm merge apply qm-merges.json""#));
+        assert!(!of_freshdirect.contains("--grocer"));
     }
 }
