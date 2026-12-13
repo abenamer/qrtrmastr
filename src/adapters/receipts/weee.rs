@@ -740,4 +740,16 @@ mod tests {
             Some("Arrival 07:00 AM - 08:00 PM")
         );
     }
+
+    #[test]
+    fn the_number_is_read_from_a_label_and_a_number_in_two_parts_of_one_block() {
+        // The tags of the line in a mail of 2026, with a made-up number: the label in
+        // nested parts, and line breaks around the number.
+        let line = "<div style=\"display:table\">\n  <span style=\"font-weight:500\">\
+            <span class=\"il\"><span class=\"il\">Order</span></span> details</span>\n  \
+            <span>\n      #123456789\n  </span>\n</div>";
+        let page = stacked_page(ROWS, &[("Subtotal", "$17.97"), ("Payment total", "$17.97")])
+            .replace("<div>Order number #123456789</div>", line);
+        assert_eq!(parsed(&page).order_number.as_str(), "123456789");
+    }
 }
