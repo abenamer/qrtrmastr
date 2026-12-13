@@ -21,6 +21,7 @@
     <section id="order" class="on" aria-labelledby="order-title">
       <h1 id="order-title">Next order</h1>
       <p class="sub" id="order-sub">Reading your orders.</p>
+      <div class="tabs" role="tablist" aria-label="Grocer" id="order-tabs"></div>
       <div id="order-lists" hidden>
         <div id="order-waiting" hidden></div>
         <p class="awaybar" id="order-sync" hidden>
@@ -69,6 +70,7 @@
     <section id="home" aria-labelledby="home-title">
       <h1 id="home-title">What we eat at home</h1>
       <p class="sub" id="home-sub">Reading your orders.</p>
+      <div class="tabs" role="tablist" aria-label="Grocer" id="home-tabs"></div>
       <div class="chips">
         <input type="search" id="home-find" placeholder="Find a product" autocomplete="off" spellcheck="false" aria-label="Find a product">
       </div>
@@ -85,7 +87,7 @@
     </section>
     <section id="recipes" aria-labelledby="recipes-title">
       <h1 id="recipes-title">Recipes for what you order</h1>
-      <p class="sub" id="recipes-sub">The meals you order most, with what one costs ordered. Search for a recipe you would cook, then paste its address beside the meal. Quartermaster reads the ingredients from that page and tells you if it could.</p>
+      <p class="sub" id="recipes-sub">The meals you order most, with what one costs ordered. Search for a recipe you would cook, then paste its address beside the meal. Quartermaster reads the ingredients from that page and tells you if it could. What you bought, its price and a tick here are of your orders from FreshDirect.</p>
       <p class="sub">Quartermaster reads one page for each address that you paste, for your own use. Whether a site allows a program to read its pages is for you to judge.</p>
       <div class="card meals" id="recipes-list"></div>
     </section>

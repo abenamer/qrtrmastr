@@ -108,6 +108,9 @@ pub enum AppError {
     /// A text is no day, as `2026-12-20` is one.
     #[error("that is no day")]
     NoDay,
+    /// The page named a grocer that the program does not know.
+    #[error("that is no grocer")]
+    NoGrocer,
     /// An order list holds the screen "Next order": the person said "I'm ready to order".
     #[error(
         "the next order is marked as ordered; use \"Change what I ordered\" or \"Start another order\" first"
@@ -190,6 +193,10 @@ pub struct App {
     /// When the window of this run of the program was opened; `None` when no window said
     /// so. The opening before it is the one that the screen counts the days from.
     opened_at: Mutex<Option<jiff::Timestamp>>,
+    /// The grocer whose tab is open on the screens "Next order" and "What we eat at home"
+    /// (ADR 0041). Each method of the two screens works on this grocer. FreshDirect until
+    /// the page says another one with [`App::show_grocer`].
+    grocer: Mutex<Grocer>,
     /// The addresses of Google. No method changes them for the page.
     google: Endpoints,
     /// Whether a call to Google must be HTTPS. False in a test only.
@@ -360,7 +367,12 @@ pub struct OrderedView {
 /// The screen "What we eat at home": each product of the grocery orders.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct GroceriesView {
-    /// How many grocery orders are stored with a line.
+    /// The tabs of the screen, one for each grocer. The products are of the grocer whose
+    /// tab is open.
+    pub grocers: Vec<GrocerTabView>,
+    /// The name of the grocer whose tab is open.
+    pub grocer: String,
+    /// How many grocery orders of that grocer are stored with a line.
     pub orders: usize,
     /// Each product, the one on the most orders first.
     pub products: Vec<GroceryView>,
@@ -558,10 +570,36 @@ impl Drop for Importing<'_> {
 const EXTRAS: usize = 10;
 const REMINDERS: usize = 5;
 
+/// The name of a grocer as a screen shows it.
+fn grocer_label(grocer: Grocer) -> &'static str {
+    match grocer {
+        Grocer::Freshdirect => "FreshDirect",
+        Grocer::Weee => "Weee",
+    }
+}
+
+/// One tab of the screens "Next order" and "What we eat at home": a grocer (ADR 0041).
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct GrocerTabView {
+    /// The key of the grocer, which the page gives back to open the tab: `weee`.
+    pub key: String,
+    /// The name of the grocer on the tab.
+    pub label: String,
+    /// Whether this is the tab that the view is of.
+    pub open: bool,
+    /// Whether an order list of the grocer waits for its receipt: the tab says so.
+    pub waiting: bool,
+}
+
 /// The screen "Next order": what the next grocery order most likely holds, by the habit
 /// rule of `qm due` (ADR 0009, ADR 0011).
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct NextOrderView {
+    /// The tabs of the screen, one for each grocer. The lists and each other part of the
+    /// view are of the grocer whose tab is open.
+    pub grocers: Vec<GrocerTabView>,
+    /// The name of the grocer whose tab is open, for the sentences of the screen.
+    pub grocer: String,
     /// The day that the lists are of, `2026-12-02`.
     pub as_of: String,
     /// How many grocery orders are stored.
@@ -795,8 +833,14 @@ fn title_at(stored: jiff::civil::DateTime) -> String {
 }
 
 /// The sentence of the screen for an order list that waits.
-fn waiting_sentence(stored: jiff::civil::DateTime) -> String {
-    format!("{} is waiting for a receipt", title_at(stored))
+fn waiting_sentence(grocer: Grocer, stored: jiff::civil::DateTime) -> String {
+    // "Your order on ..." of the title, with the grocer: "Your Weee order on ...".
+    let title = title_at(stored);
+    let rest = title.strip_prefix("Your order").unwrap_or(&title);
+    format!(
+        "Your {} order{rest} is waiting for a receipt",
+        grocer_label(grocer)
+    )
 }
 
 /// One row that the person ticked, as the page names it for "I'm ready to order". The
@@ -1041,6 +1085,17 @@ impl AdditionView {
 }
 
 impl NextOrderView {
+    /// The view with the tabs of the screen; the open one names the grocer of the view.
+    fn with_tabs(mut self, grocers: Vec<GrocerTabView>) -> Self {
+        self.grocer = grocers
+            .iter()
+            .find(|tab| tab.open)
+            .map(|tab| tab.label.clone())
+            .unwrap_or_default();
+        self.grocers = grocers;
+        self
+    }
+
     fn of(
         report: &HabitReport,
         why: &WhyState,
@@ -1052,6 +1107,8 @@ impl NextOrderView {
     ) -> Self {
         let rows = |rows: &[HabitRow]| rows.iter().map(|row| OrderRowView::of(row, why)).collect();
         Self {
+            grocers: Vec::new(),
+            grocer: String::new(),
             as_of: report.as_of.to_string(),
             orders: report.orders,
             recent_orders: report
@@ -1187,6 +1244,7 @@ impl App {
                 .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
             fetched_from: Mutex::new(None),
             opened_at: Mutex::new(None),
+            grocer: Mutex::new(Grocer::FIRST),
             google: Endpoints::default(),
             https_only: true,
             pages: PageReader::Site(RecipeSite::new()),
@@ -1519,7 +1577,7 @@ impl App {
     ///
     /// [`AppError::Store`] when the store fails or holds a row that the domain refuses.
     pub async fn next_order(&self, as_of: jiff::civil::Date) -> Result<NextOrderView, AppError> {
-        self.next_order_at(as_of, Self::now()).await
+        self.next_order_of(self.grocer(), as_of, Self::now()).await
     }
 
     /// The screen "Next order" as of a day, with the time of the clock given: the question
@@ -1534,10 +1592,25 @@ impl App {
         as_of: jiff::civil::Date,
         now: jiff::Timestamp,
     ) -> Result<NextOrderView, AppError> {
-        let report = self.habit_report(as_of).await?;
-        let why = AskWhy::new(self.store.clone()).state(as_of).await?;
+        self.next_order_of(self.grocer(), as_of, now).await
+    }
+
+    /// The screen "Next order" of one grocer. The grocer is read one time by the method
+    /// that the page called and given to each part, so that a tab that is opened while a
+    /// command runs does not mix two grocers in one answer.
+    async fn next_order_of(
+        &self,
+        grocer: Grocer,
+        as_of: jiff::civil::Date,
+        now: jiff::Timestamp,
+    ) -> Result<NextOrderView, AppError> {
+        let report = self.habit_report(grocer, as_of).await?;
+        let why = AskWhy::new(self.store.clone())
+            .for_grocer(grocer)
+            .state(as_of)
+            .await?;
         let sync = self.sync_line(as_of).await?;
-        let lists = ReadyToOrder::new(self.store.clone());
+        let lists = ReadyToOrder::new(self.store.clone()).for_grocer(grocer);
         let holding = lists.holding().await?;
         let waiting = lists
             .waiting()
@@ -1550,7 +1623,7 @@ impl App {
                 WaitingOrderView {
                     list: list.id.get(),
                     title: order_title(list),
-                    sentence: waiting_sentence(local.datetime()),
+                    sentence: waiting_sentence(list.grocer, local.datetime()),
                     lines: list.lines.iter().map(copied_line).collect(),
                 }
             })
@@ -1567,7 +1640,7 @@ impl App {
                 saved_on: list.saved_on.to_string(),
             });
         let mut differences = Vec::new();
-        for open in self.store.open_differences(Grocer::FIRST).await? {
+        for open in self.store.open_differences(grocer).await? {
             // The whole list, for the modal "See the list" (ADR 0040).
             let list = self.store.order_list(open.list).await?;
             differences.push(DifferencesView::of(&open, list.as_ref(), &report));
@@ -1580,11 +1653,56 @@ impl App {
             waiting,
             placed_question,
             differences,
-        ))
+        )
+        .with_tabs(self.tabs(grocer).await?))
+    }
+
+    /// The grocer whose tab is open.
+    fn grocer(&self) -> Grocer {
+        *self.grocer.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Opens the tab of a grocer (ADR 0041, R13 and R14): each method of the screens "Next
+    /// order" and "What we eat at home" works on that grocer from now on. `grocer` is the
+    /// key of a tab as the views give it: `freshdirect` or `weee`.
+    ///
+    /// # Errors
+    ///
+    /// [`AppError::NoGrocer`] when the text is no grocer; the open tab does not change.
+    pub fn show_grocer(&self, grocer: &str) -> Result<(), AppError> {
+        let grocer: Grocer = grocer.parse().map_err(|_| AppError::NoGrocer)?;
+        *self.grocer.lock().unwrap_or_else(PoisonError::into_inner) = grocer;
+        Ok(())
+    }
+
+    /// The tabs of the two screens: one for each grocer, with the mark of an order list
+    /// that waits for its receipt.
+    async fn tabs(&self, open: Grocer) -> Result<Vec<GrocerTabView>, AppError> {
+        let mut tabs = Vec::new();
+        for grocer in Grocer::ALL {
+            // The same lists as the sentences of the screen: one that the person set
+            // aside to change it does not wait.
+            let waiting = !ReadyToOrder::new(self.store.clone())
+                .for_grocer(*grocer)
+                .waiting()
+                .await?
+                .is_empty();
+            tabs.push(GrocerTabView {
+                key: grocer.as_str().to_owned(),
+                label: grocer_label(*grocer).to_owned(),
+                open: *grocer == open,
+                waiting,
+            });
+        }
+        Ok(tabs)
     }
 
     /// The lists of the next order as of a day, by the habit rule.
-    async fn habit_report(&self, as_of: jiff::civil::Date) -> Result<HabitReport, AppError> {
+    async fn habit_report(
+        &self,
+        grocer: Grocer,
+        as_of: jiff::civil::Date,
+    ) -> Result<HabitReport, AppError> {
         let options = HabitOptions {
             extras: EXTRAS,
             remember: REMINDERS,
@@ -1595,14 +1713,19 @@ impl App {
         };
         // The habit rule does not read the settings of the gap rule.
         Ok(Due::new(self.store.clone(), Thresholds::default())
+            .for_grocer(grocer)
             .run_habit(options, as_of)
             .await?)
     }
 
     /// Refuses a change of the next order while an order list holds the screen (R3 of
     /// ADR 0039).
-    async fn not_ordered(&self) -> Result<(), AppError> {
-        match ReadyToOrder::new(self.store.clone()).holding().await? {
+    async fn not_ordered(&self, grocer: Grocer) -> Result<(), AppError> {
+        match ReadyToOrder::new(self.store.clone())
+            .for_grocer(grocer)
+            .holding()
+            .await?
+        {
             Some(_) => Err(AppError::Ordered),
             None => Ok(()),
         }
@@ -1624,7 +1747,8 @@ impl App {
         ticked: &[TickedRow],
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
-        let report = self.habit_report(today).await?;
+        let grocer = self.grocer();
+        let report = self.habit_report(grocer, today).await?;
         // A row that the page names two times is one line.
         let mut rows: Vec<&TickedRow> = Vec::with_capacity(ticked.len());
         for row in ticked {
@@ -1636,13 +1760,13 @@ impl App {
             .into_iter()
             .map(|row| order_line(&report, row))
             .collect::<Result<Vec<_>, _>>()?;
-        let list =
-            NewOrderList::new(Grocer::FIRST, today, lines).map_err(|_| AppError::NothingTicked)?;
+        let list = NewOrderList::new(grocer, today, lines).map_err(|_| AppError::NothingTicked)?;
         ReadyToOrder::new(self.store.clone())
+            .for_grocer(grocer)
             .save(&list)
             .await?
             .ok_or(AppError::Ordered)?;
-        self.next_order(today).await
+        self.next_order_of(grocer, today, Self::now()).await
     }
 
     /// "Yes, it's still coming": the order of a list with no receipt was placed. The list
@@ -1657,11 +1781,12 @@ impl App {
         list: i64,
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
+        let grocer = self.grocer();
         let list = OrderListId::new(list).map_err(|_| AppError::NoOrderList)?;
         if !self.store.say_still_coming(list, Self::now()).await? {
             return Err(AppError::NoOrderList);
         }
-        self.next_order(today).await
+        self.next_order_of(grocer, today, Self::now()).await
     }
 
     /// "No, I didn't order": the list is marked as not ordered, gets no receipt after
@@ -1676,6 +1801,7 @@ impl App {
         list: i64,
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
+        let grocer = self.grocer();
         let id = OrderListId::new(list).map_err(|_| AppError::NoOrderList)?;
         let stored = self
             .store
@@ -1689,7 +1815,7 @@ impl App {
         if !self.store.move_order_list(id, not_ordered).await? {
             return Err(AppError::NoOrderList);
         }
-        self.next_order(today).await
+        self.next_order_of(grocer, today, Self::now()).await
     }
 
     /// The person answered for a line that was on an order list and not on its receipt:
@@ -1708,12 +1834,13 @@ impl App {
         answer: &str,
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
+        let grocer = self.grocer();
         let list = OrderListId::new(list).map_err(|_| AppError::NoOrderList)?;
         let answer: NotBoughtAnswer = answer.parse().map_err(|_| AppError::NoAnswer)?;
         if !self.store.answer_not_bought(list, line_no, answer).await? {
             return Err(AppError::NoAnswer);
         }
-        self.next_order(today).await
+        self.next_order_of(grocer, today, Self::now()).await
     }
 
     /// "Add to next order" for a line that was not bought: the text of the line becomes an
@@ -1731,7 +1858,8 @@ impl App {
         line_no: i64,
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
-        let open = self.store.open_differences(Grocer::FIRST).await?;
+        let grocer = self.grocer();
+        let open = self.store.open_differences(grocer).await?;
         let text = open
             .iter()
             .filter(|differences| differences.list.get() == list)
@@ -1756,11 +1884,12 @@ impl App {
         list: i64,
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
+        let grocer = self.grocer();
         let list = OrderListId::new(list).map_err(|_| AppError::NoOrderList)?;
         if !self.store.finish_differences(list).await? {
             return Err(AppError::NoOrderList);
         }
-        self.next_order(today).await
+        self.next_order_of(grocer, today, Self::now()).await
     }
 
     /// "Change what I ordered": the order is not placed yet. The order list no longer holds
@@ -1797,10 +1926,15 @@ impl App {
         why: SetAside,
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
-        if !ReadyToOrder::new(self.store.clone()).set_aside(why).await? {
+        let grocer = self.grocer();
+        if !ReadyToOrder::new(self.store.clone())
+            .for_grocer(grocer)
+            .set_aside(why)
+            .await?
+        {
             return Err(AppError::NothingOrdered);
         }
-        self.next_order(today).await
+        self.next_order_of(grocer, today, Self::now()).await
     }
 
     /// The time of the clock of the computer, for [`App::window_opened`].
@@ -1865,12 +1999,14 @@ impl App {
         product: i64,
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
+        let grocer = self.grocer();
         let product = ProductId::new(product).map_err(|_| AppError::NoProduct)?;
-        self.not_ordered().await?;
+        self.not_ordered(grocer).await?;
         AskWhy::new(self.store.clone())
+            .for_grocer(grocer)
             .tick_off(product, today)
             .await?;
-        self.next_order(today).await
+        self.next_order_of(grocer, today, Self::now()).await
     }
 
     /// The person chose a reason for a product that they left out. `reason` is the stored
@@ -1887,12 +2023,14 @@ impl App {
         reason: &str,
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
+        let grocer = self.grocer();
         let product = ProductId::new(product).map_err(|_| AppError::NoProduct)?;
         let reason: LeaveOutReason = reason.parse().map_err(|_| AppError::NoLeaveOutReason)?;
         AskWhy::new(self.store.clone())
+            .for_grocer(grocer)
             .say_why(product, reason, today)
             .await?;
-        self.next_order(today).await
+        self.next_order_of(grocer, today, Self::now()).await
     }
 
     /// The person put the tick back on a product: its answers for the next order no longer
@@ -1907,12 +2045,14 @@ impl App {
         product: i64,
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
+        let grocer = self.grocer();
         let product = ProductId::new(product).map_err(|_| AppError::NoProduct)?;
-        self.not_ordered().await?;
+        self.not_ordered(grocer).await?;
         AskWhy::new(self.store.clone())
+            .for_grocer(grocer)
             .tick_back(product, today)
             .await?;
-        self.next_order(today).await
+        self.next_order_of(grocer, today, Self::now()).await
     }
 
     /// The person gave the days on which the household is away: `first` and `last` as
@@ -1930,13 +2070,17 @@ impl App {
         last: Option<&str>,
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
+        let grocer = self.grocer();
         let day = |text: &str| {
             text.parse::<jiff::civil::Date>()
                 .map_err(|_| AppError::NoDay)
         };
         let days = DaysAway::new(day(first)?, last.map(day).transpose()?)?;
-        AskWhy::new(self.store.clone()).go_away(days, today).await?;
-        self.next_order(today).await
+        AskWhy::new(self.store.clone())
+            .for_grocer(grocer)
+            .go_away(days, today)
+            .await?;
+        self.next_order_of(grocer, today, Self::now()).await
     }
 
     /// The person said that they are back: the days away end on the day before `today`.
@@ -1949,8 +2093,12 @@ impl App {
         &self,
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
-        AskWhy::new(self.store.clone()).come_back(today).await?;
-        self.next_order(today).await
+        let grocer = self.grocer();
+        AskWhy::new(self.store.clone())
+            .for_grocer(grocer)
+            .come_back(today)
+            .await?;
+        self.next_order_of(grocer, today, Self::now()).await
     }
 
     /// Adds an item to the next order by hand, with its reason (ADR 0011), and gives the
@@ -1969,13 +2117,15 @@ impl App {
         reason: &str,
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
+        let grocer = self.grocer();
         let item = ItemText::parse(item)?;
         let reason: AddReason = reason.parse().map_err(|_| AppError::NoReason)?;
-        self.not_ordered().await?;
+        self.not_ordered(grocer).await?;
         ManageList::new(self.store.clone())
+            .for_grocer(grocer)
             .add(item, reason, today)
             .await?;
-        self.next_order(today).await
+        self.next_order_of(grocer, today, Self::now()).await
     }
 
     /// Takes an addition off the next order, and gives the screen again as of `today`.
@@ -1989,12 +2139,17 @@ impl App {
         id: i64,
         today: jiff::civil::Date,
     ) -> Result<NextOrderView, AppError> {
+        let grocer = self.grocer();
         let id = AdditionId::new(id).map_err(|_| AppError::NoAddition)?;
-        self.not_ordered().await?;
-        if !ManageList::new(self.store.clone()).drop(id).await? {
+        self.not_ordered(grocer).await?;
+        if !ManageList::new(self.store.clone())
+            .for_grocer(grocer)
+            .drop(id)
+            .await?
+        {
             return Err(AppError::NoAddition);
         }
-        self.next_order(today).await
+        self.next_order_of(grocer, today, Self::now()).await
     }
 
     /// A kept recipe as the screen shows it, with its basket (ADR 0030, ADR 0031): the
@@ -2084,7 +2239,9 @@ impl App {
         &self,
         today: jiff::civil::Date,
     ) -> Result<NextOrderLines, AppError> {
-        let order = self.next_order(today).await?;
+        let order = self
+            .next_order_of(Grocer::FIRST, today, Self::now())
+            .await?;
         Ok(NextOrderLines {
             additions: order
                 .additions
@@ -2241,9 +2398,15 @@ impl App {
     ///
     /// [`AppError::Store`] when the store fails or holds a row that the domain refuses.
     pub async fn groceries(&self, today: jiff::civil::Date) -> Result<GroceriesView, AppError> {
-        let list = WhatWeBuy::new(self.store.clone()).list().await?;
-        let order = self.next_order(today).await?;
+        let grocer = self.grocer();
+        let list = WhatWeBuy::new(self.store.clone())
+            .for_grocer(grocer)
+            .list()
+            .await?;
+        let order = self.next_order_of(grocer, today, Self::now()).await?;
         Ok(GroceriesView {
+            grocers: order.grocers,
+            grocer: order.grocer,
             orders: list.orders,
             products: list
                 .products
@@ -2449,6 +2612,8 @@ mod tests {
                     { "product": 4, "name": "Chunky Salsa", "size": "15.5 oz", "orders": 22,
                       "last_bought": "2023-10-14" },
                 ],
+                "grocers": [],
+                "grocer": "",
                 "additions": [],
                 "stocked": [
                     { "name": "Seaweed Snack", "size": "24 pk", "until": "2027-02-10" },
@@ -2504,19 +2669,19 @@ mod tests {
     fn the_sentence_of_a_waiting_order_has_the_day_and_the_hour_of_a_clock_of_12_hours() {
         let at = |hour, minute| jiff::civil::date(2026, 12, 25).at(hour, minute, 0, 0);
         assert_eq!(
-            waiting_sentence(at(15, 0)),
-            "Your order on 12/25/2026 at 3 PM is waiting for a receipt"
+            waiting_sentence(Grocer::FIRST, at(15, 0)),
+            "Your FreshDirect order on 12/25/2026 at 3 PM is waiting for a receipt"
         );
         assert_eq!(
-            waiting_sentence(at(9, 5)),
-            "Your order on 12/25/2026 at 9:05 AM is waiting for a receipt"
+            waiting_sentence(Grocer::FIRST, at(9, 5)),
+            "Your FreshDirect order on 12/25/2026 at 9:05 AM is waiting for a receipt"
         );
         // Midnight and noon are 12, and a day and a month of one digit have one digit.
-        assert!(waiting_sentence(at(0, 0)).contains(" at 12 AM "));
-        assert!(waiting_sentence(at(12, 30)).contains(" at 12:30 PM "));
+        assert!(waiting_sentence(Grocer::FIRST, at(0, 0)).contains(" at 12 AM "));
+        assert!(waiting_sentence(Grocer::FIRST, at(12, 30)).contains(" at 12:30 PM "));
         assert!(
-            waiting_sentence(jiff::civil::date(2027, 1, 2).at(23, 59, 0, 0))
-                .starts_with("Your order on 1/2/2027 at 11:59 PM ")
+            waiting_sentence(Grocer::Weee, jiff::civil::date(2027, 1, 2).at(23, 59, 0, 0))
+                .starts_with("Your Weee order on 1/2/2027 at 11:59 PM ")
         );
     }
 

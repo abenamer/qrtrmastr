@@ -39,6 +39,16 @@ async fn next_order(opened: tauri::State<'_, Opened>) -> Result<NextOrderView, S
         .map_err(|error| error.to_string())
 }
 
+/// Opens the tab of a grocer on the screens "Next order" and "What we eat at home": the
+/// two screens are of that grocer from now on.
+#[tauri::command]
+async fn show_grocer(opened: tauri::State<'_, Opened>, grocer: String) -> Result<(), String> {
+    opened
+        .app()?
+        .show_grocer(&grocer)
+        .map_err(|error| error.to_string())
+}
+
 /// Adds an item to the next order by hand, with its reason.
 #[tauri::command]
 async fn add_to_next_order(
@@ -443,6 +453,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             next_order,
+            show_grocer,
             add_to_next_order,
             drop_from_next_order,
             ready_to_order,
