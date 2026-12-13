@@ -4,7 +4,7 @@ title: The window fetches from Gmail for a person with an OAuth client of their 
 description: Why the desktop window offers the fetch from the Gmail API to each person as an option for experienced developers, what it warns, how the client secret and the sign-in are kept, what could go wrong, and how each change of it is reviewed.
 tags: [decision, desktop, app, gmail, security]
 generated: { by: "process:claude-code", at: "2026-12-02T10:30:00Z" }
-updated: 2026-12-02
+updated: 2026-12-13
 sources:
   - id: gmail
     resource: ../../src/adapters/mail/gmail.rs
@@ -51,7 +51,7 @@ The screen:
 
 * The screen "Get your receipts" gets a part "Advanced: fetch from Gmail", below the export. It is closed at first.
 * The first text of the part is the warning of the maintainer, word for word and in capital letters: "DO NOT USE THIS OPTION IF YOU HAVE NEVER USED GOOGLE CLOUD TO ACCESS YOUR GMAIL BEFORE. THIS IS FOR EXPERIENCED DEVELOPERS ONLY."
-* Below it is the statement of the risk: "This gives the program permission to read your Gmail. You make and control that permission in your own Google account. The program asks Gmail for the mail of the senders of receipts and stores only the items that it finds, but the permission is for all your mail. The client secret and the sign-in are kept in plain files on this computer. They are not encrypted. Each program that you run can read them, and so can each person who can open your files or a copy of them, such as a backup. A person or a program that has these files can read all your Gmail, until you end the permission in your Google account. No person reviews this setup for you or helps you with it. You use it at your own risk. If you are not sure, use the export."
+* Below it is the statement of the risk: "This gives the program permission to read your Gmail. You make and control that permission in your own Google account. The program asks Gmail for the mail of the senders of receipts, of the grocers FreshDirect and Weee and of restaurant platforms, and stores only the items that it finds, but the permission is for all your mail. The client secret and the sign-in are kept in plain files on this computer. They are not encrypted. Each program that you run can read them, and so can each person who can open your files or a copy of them, such as a backup. A person or a program that has these files can read all your Gmail, until you end the permission in your Google account. No person reviews this setup for you or helps you with it. You use it at your own risk. If you are not sure, use the export." The sentence about the senders names the two grocers since 2026-12-13 ([ADR 0041](/decisions/0041-receipts-of-weee-and-a-next-order-for-each-grocer.md), R16); before that day it was: "The program asks Gmail for the mail of the senders of receipts and stores only the items that it finds, but the permission is for all your mail."
 * The form does nothing until the person marks a box: "I understand, and I use this at my own risk."
 * The program, and not only the page, shall refuse an OAuth client, a sign-in and a fetch until the person marked the box. The program stores the mark with the OAuth client, in the same file. A fetch uses a stored client only when the file has the mark: a file that a person wrote by hand without it is not used.
 * The system shall keep the warning and the statement on the screen each time the part is open, also after the person gave an OAuth client.
