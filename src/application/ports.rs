@@ -627,17 +627,15 @@ pub trait Catalog {
     /// - [`StoreError::InvalidRow`] when a stored identity is not positive, or a stored
     ///   `sold_by` is not a value that the domain knows.
     async fn product_labels(&self, grocer: Grocer) -> Result<Vec<ProductLabel>, StoreError>;
-    /// Every alias of FreshDirect, with what the merge page shows of it, in the order of
-    /// their numbers. An alias of Weee is not listed: a merge is of the products of one
-    /// grocer, and the page of the merges is of FreshDirect until the record says what a
-    /// merge between two grocers means (ADR 0041).
+    /// Every alias of one grocer, with what the merge page shows of it, in the order of
+    /// their numbers. A merge is of the products of one grocer (ADR 0041).
     ///
     /// # Errors
     ///
     /// - [`StoreError::Database`] when the connection or the statement fails.
     /// - [`StoreError::InvalidRow`] when a stored identity is not positive, or a stored
     ///   `sold_by` is not a value that the domain knows.
-    async fn alias_overviews(&self) -> Result<Vec<AliasOverview>, StoreError>;
+    async fn alias_overviews(&self, grocer: Grocer) -> Result<Vec<AliasOverview>, StoreError>;
     /// Points each alias at its new product, all of them or none.
     ///
     /// # Errors

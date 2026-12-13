@@ -4,7 +4,7 @@ title: Product identity
 description: How a printed product name becomes a product, why aliases sit between lines and products, and how a mistake is corrected.
 tags: [identity, aliases, normalization]
 generated: { by: "process:claude-code", at: "2026-11-13T21:00:00Z" }
-updated: 2026-12-12
+updated: 2026-12-13
 sources:
   - id: identity
     resource: ../../src/domain/identity.rs
@@ -38,7 +38,7 @@ If the receipt links each product, the link path is stored on the alias as `prod
 
 ## Correcting a mistake
 
-Two names of one item each got a product: the store renamed the product, or you changed to a product that you use the same way. `qm merge page` writes a web page with each name, its orders and its dates, and with suggestions: names of one size that hold the same words or share most of them. On the page you say which names are one item to you, and you save the choices to a file. The page lists the names of FreshDirect only, and no name moves to a product of another grocer. `qm merge apply` applies the file, all of it or nothing ([ADR 0023](/decisions/0023-merge-receipt-names-on-a-page.md)). On the same page you take a name out of an item again.
+Two names of one item each got a product: the store renamed the product, or you changed to a product that you use the same way. `qm merge page` writes a web page with each name, its orders and its dates, and with suggestions: names of one size that hold the same words or share most of them. On the page you say which names are one item to you, and you save the choices to a file. The page lists the names of one grocer, FreshDirect unless the command names Weee (`qm merge --grocer weee page`), and no name moves to a product of another grocer. `qm merge apply` applies the file, all of it or nothing ([ADR 0023](/decisions/0023-merge-receipt-names-on-a-page.md)). On the same page you take a name out of an item again.
 
 Two sizes are never one item: a maker that sells less under the same name sells another thing. A merge of two products with different prices mixes their prices; the price to use is the latest price paid.
 

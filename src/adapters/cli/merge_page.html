@@ -73,6 +73,7 @@ aside .card { position:sticky; top:74px; max-height:calc(100vh - 94px); overflow
 </main>
 <script>
 const DATA = /*DATA*/null;
+document.querySelector('h1').textContent = 'Merge products of ' + DATA.grocer;
 const P = new Map(DATA.names.map(p => [p.id, p]));
 const KEY = 'qm-merge-v1', KEY_NOT = 'qm-merge-not-the-same-v1';
 const KINDS = { all: 'All', renamed: 'Same words, new order', similar: 'Similar name' };
@@ -241,7 +242,7 @@ document.getElementById('download').addEventListener('click', () => {
   const body = JSON.stringify({ version: 1, items: state.groups, apart }, null, 2);
   const a = el('a', { href: URL.createObjectURL(new Blob([body], { type: 'application/json' })), download: 'qm-merges.json' });
   document.body.append(a); a.click(); a.remove();
-  document.getElementById('note').textContent = 'Saved qm-merges.json. Now run: qm merge apply qm-merges.json  Then write this page again.';
+  document.getElementById('note').textContent = 'Saved qm-merges.json. Now run: ' + DATA.apply + '  Then write this page again.';
 });
 render();
 </script>

@@ -1704,7 +1704,7 @@ async fn a_move_to_a_product_that_is_not_there_changes_nothing() {
         };
         made.push(store.resolve_alias(&request).await.expect("alias"));
     }
-    let overview = store.alias_overviews().await.expect("aliases");
+    let overview = store.alias_overviews(Grocer::FIRST).await.expect("aliases");
     let home_of_second = overview[1].facts.home;
     // The first move is good; the second names a product that the store does not have
     // (REAS-DATA-002: the first write is rolled back).
@@ -1721,7 +1721,10 @@ async fn a_move_to_a_product_that_is_not_there_changes_nothing() {
         ])
         .await;
     assert!(matches!(result, Err(StoreError::Database { .. })));
-    assert_eq!(store.alias_overviews().await.expect("aliases"), overview);
+    assert_eq!(
+        store.alias_overviews(Grocer::FIRST).await.expect("aliases"),
+        overview
+    );
 }
 
 /// A made-up Seamless receipt in the form that the parser reads.
@@ -4025,9 +4028,13 @@ async fn a_merge_is_of_the_products_of_one_grocer() {
             .expect("alias");
         aliases.push(alias);
     }
-    let overview = store.alias_overviews().await.expect("aliases");
+    let overview = store.alias_overviews(Grocer::FIRST).await.expect("aliases");
     assert_eq!(overview.len(), 2);
     assert!(overview.iter().all(|row| row.facts.alias != aliases[2]));
+    // The names of Weee are a list of their own.
+    let of_weee = store.alias_overviews(Grocer::Weee).await.expect("aliases");
+    assert_eq!(of_weee.len(), 1);
+    assert_eq!(of_weee[0].facts.alias, aliases[2]);
     let product_of = |alias: i64| {
         let pool = store.pool().clone();
         async move {
@@ -4063,4 +4070,76 @@ async fn a_merge_is_of_the_products_of_one_grocer() {
         .await
         .expect("the move");
     assert_eq!(product_of(aliases[1].get()).await, of_freshdirect.get());
+}
+
+/// Two names of Weee of one size become one product with the merge of Weee, and the merge
+/// of FreshDirect does not know them.
+#[tokio::test]
+async fn two_names_of_weee_of_one_size_are_merged_by_the_merge_of_weee() {
+    use qrtrmastr::application::merge::{ApplyError, MergeProducts};
+    use qrtrmastr::application::ports::{AliasRequest, Catalog};
+    use qrtrmastr::domain::identity::normalize_for;
+    use qrtrmastr::domain::merge::{MergeError, Wanted};
+    use qrtrmastr::domain::states::SoldBy;
+    let store = SqliteStore::in_memory().await.expect("open");
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let mut aliases = Vec::new();
+    for raw_name in [
+        "Brown Rice 15lb",
+        "Whole Grain Brown Rice 15lb",
+        "Brown Rice 5lb",
+    ] {
+        let alias = store
+            .resolve_alias(&AliasRequest {
+                grocer: Grocer::Weee,
+                normalized: &normalize_for(Grocer::Weee, raw_name),
+                raw_name,
+                sold_by: SoldBy::Each,
+                department: None,
+                product_url_path: None,
+            })
+            .await
+            .expect("alias");
+        aliases.push(alias);
+    }
+    let of_weee = MergeProducts::new(store.clone()).for_grocer(Grocer::Weee);
+    assert_eq!(of_weee.overview().await.expect("overview").aliases.len(), 3);
+    let one_item = Wanted {
+        items: vec![vec![aliases[0], aliases[1]]],
+        apart: Vec::new(),
+    };
+    // The merge of FreshDirect has no such names: nothing changes.
+    let refused = MergeProducts::new(store.clone()).apply(&one_item).await;
+    assert!(
+        matches!(
+            refused,
+            Err(ApplyError::Refused(MergeError::UnknownAlias(_)))
+        ),
+        "{refused:?}"
+    );
+    let products = || async {
+        let rows: Vec<(i64,)> =
+            sqlx::query_as("select product_id from product_aliases order by id")
+                .fetch_all(store.pool())
+                .await
+                .expect("the aliases");
+        rows.into_iter().map(|(id,)| id).collect::<Vec<_>>()
+    };
+    let before = products().await;
+    assert_ne!(before[0], before[1]);
+    // The merge of Weee makes the two names one product, and the other size stays apart.
+    let applied = of_weee.apply(&one_item).await.expect("the merge");
+    assert_eq!(applied.moved, 1);
+    let after = products().await;
+    assert_eq!(after[0], after[1]);
+    assert_ne!(after[0], after[2]);
+    // Two sizes are never one item, for Weee as for FreshDirect.
+    let two_sizes = Wanted {
+        items: vec![vec![aliases[0], aliases[2]]],
+        apart: Vec::new(),
+    };
+    assert!(matches!(
+        of_weee.apply(&two_sizes).await,
+        Err(ApplyError::Refused(MergeError::DifferentSizes(_, _)))
+    ));
 }

@@ -96,7 +96,7 @@ A grocer is a shop whose receipts give grocery orders: FreshDirect, and now Weee
 
 * **R16.** The fetch from Gmail of the window shall read the mail of the sender of R8 too, and the statement of its risk shall name the two grocers.
 * **R17.** `qm outline` shall print the layouts of the mail of Weee when the platform is `weee`.
-* **R18.** The other commands shall work on the orders of FreshDirect, as before this record.
+* **R18.** The other commands shall work on the orders of FreshDirect, as before this record. One command changed on 2026-12-13, on the word of the maintainer ("let's do merging weee names"): `qm merge --grocer weee` shows and merges the names of Weee. Without the option the command is of FreshDirect, as before.
 
 ## What the record leaves out
 
@@ -151,7 +151,10 @@ The maintainer ran `qm import` over his Takeout export, and the counts are of hi
 
 | Day | Grocer | Orders | Essentials | Extras |
 | --- | --- | --- | --- | --- |
-| | | | | |
+| 2026-12-13 | FreshDirect | 516 | 11 | 10 |
+| 2026-12-13 | Weee | 25 | 4 | 10 |
+
+The numbers are of the window of the maintainer, after a Takeout import in it. He said of the tab of Weee: "the Weee essentials are not bad at all". The count of a product on "Next order" is of each size of its name together (ADR 0010): Weee printed one pack of tea in four ways, and the screen counts them as one item.
 
 ## Consequences
 
@@ -170,7 +173,7 @@ One step is one pull request, apart from step 3. A step that changes a screen gi
 3. **The layout.** The maintainer runs `qm outline --takeout <his export> --platform weee` and gives the session what it prints: letters and digits are masked. No pull request. When the layout does not hold a thing of R10, the session asks him. Done on 2026-12-12. The maintainer ran the outline over his export: 25 order mails from 2021-01 to 2026-09, in three designs. From 2021-01 to 2021-07, a table of the items with no line "Items" and totals with a colon. From 2021-09 to 2023-05, the line "Items" and a table "Ordered items, Quantity, Price". Since 2023-12, offers of other products first, then the line "Items", and for each item a line with the name and a line with the quantity and the price. Each design prints the number of the order (8 or 9 digits), the day of the order, the day of the delivery, and the totals. Two pictures of his of the second design gave the labels "Shipping", "Tips" and "Coupon", and showed that the price is the price of one piece and that the subtotal, the shipping and the tips without the coupon are the amount paid. The size is the end of the name with no sign before it. He said of the three designs: "learn all of them".
 4. **The mock-up and the maintainer's answer to it.** Done on 2026-12-13. The two screens with their tabs. Nothing of a screen is built before his answer. He said of the mock-up: "grocer tabs looks good". It shows: a tab is plain text with a line under the open one, in the colours that the window has; a tab says "waiting for a receipt" while an order list of its grocer waits; "I'm ready to order from Weee" holds the tab of Weee only; and a tab of a grocer with too few orders for a habit says why it has no essentials.
 5. **The parser of Weee.** Done on 2026-12-13, with the first row of the Runs table. R3, R10, R11, R12, with its fuzz target and the first Runs table. The orders of Weee are stored with their grocer; no screen shows them yet, and the screens of FreshDirect are as before. The parser `weee_receipt`, version 1, reads the page as lines of cells and not as the tags of one design, so one parser reads the three designs. An item is a row of three cells, or a line "quantity price" below the line of its name; nothing above the head of the items is an item. A line with an amount below zero is a discount, and the migration `0009_order_discount.sql` adds its column to the orders. The number of an order has the form of its grocer: 11 or 13 digits of FreshDirect, 8 to 10 of Weee, so one number is of one grocer and stays the key of an order. A name of Weee is split into the name and the size at its end by a rule of its own. The page of the merges lists the aliases of FreshDirect, and the store refuses a move to a product of another grocer. The fuzz target `receipt` runs the parser too, with two seeds.
-6. **The tabs.** Built on 2026-12-13; the maintainer tries the installer before it is merged, and the second Runs table waits for what his window shows. R13, R14, R15. The window keeps the grocer whose tab is open, FreshDirect at its start, and each method of the two screens works on that grocer: the lists by the habit rule with the same numbers, the additions, the question "Why?", the order lists and their receipts, and the products of "What we eat at home". The page opens a tab with `show_grocer` and loads the screen again. The screen "Recipes" is of FreshDirect, with its prices and its additions, and opens that tab: the record did not decide recipes for a second grocer. The sentence of an order list that waits names its grocer: "Your Weee order on ... is waiting for a receipt".
+6. **The tabs.** Done on 2026-12-13: the maintainer tried the installer, and the second Runs table has what his window showed. R13, R14, R15. The window keeps the grocer whose tab is open, FreshDirect at its start, and each method of the two screens works on that grocer: the lists by the habit rule with the same numbers, the additions, the question "Why?", the order lists and their receipts, and the products of "What we eat at home". The page opens a tab with `show_grocer` and loads the screen again. The screen "Recipes" is of FreshDirect, with its prices and its additions, and opens that tab: the record did not decide recipes for a second grocer. The sentence of an order list that waits names its grocer: "Your Weee order on ... is waiting for a receipt".
 7. **The fetch from Gmail.** R16, with the heavier review of ADR 0034.
 
 ## What a later step must do before an order of Weee is stored
@@ -185,7 +188,7 @@ The review of step 1 read each query of the program and found no place where the
 ## Open questions
 
 * **What a mail of Weee holds.** Answered on 2026-12-12 by step 3; the steps say what it found. Open: a mail with a tax, which no mail that was seen has, and how a mail prints Weee points that pay a part of an order.
-* **A merge of a product of Weee with one of FreshDirect.** The maintainer joins two names that are one item to him ([ADR 0023](/decisions/0023-merge-receipt-names-on-a-page.md)). The interview did not say if a product of one grocer can be joined with one of the other, and what a tab then suggests. Until it has an answer, a merge is of the products of one grocer.
+* **A merge of a product of Weee with one of FreshDirect.** The maintainer joins two names that are one item to him ([ADR 0023](/decisions/0023-merge-receipt-names-on-a-page.md)). The interview did not say if a product of one grocer can be joined with one of the other, and what a tab then suggests. Until it has an answer, a merge is of the products of one grocer. Since 2026-12-13 the names of Weee are merged with each other, with the page and the rules of FreshDirect: the maintainer ran a count over his store that showed names of one product of one size under two names, such as a name with the word "Deal" before it. A merge of a name of one grocer with a name of the other is still open.
 * **The look of the tabs.** Answered on 2026-12-13 by the mock-up of step 4.
 
 ## Alternatives

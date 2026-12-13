@@ -523,10 +523,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             println!("{answered} answer(s) stored; import the mail again to read the receipts");
             Ok(())
         }
-        Command::Merge { action } => {
-            let merge = MergeProducts::new(connect(&settings).await?);
+        Command::Merge { grocer, action } => {
+            let merge = MergeProducts::new(connect(&settings).await?).for_grocer(grocer);
             match action {
-                MergeAction::Page => print!("{}", render_merge_page(&merge.overview().await?)?),
+                MergeAction::Page => print!(
+                    "{}",
+                    render_merge_page(&merge.overview().await?, merge.grocer())?
+                ),
                 MergeAction::Apply { file } => {
                     let wanted = match file {
                         Some(path) => read_choices(std::fs::File::open(&path).map_err(|e| {
