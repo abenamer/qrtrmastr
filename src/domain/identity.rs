@@ -128,6 +128,13 @@ static PACKS: LazyLock<Regex> = LazyLock::new(|| fixed(r"(?i)\bpacks\b"));
 /// has no size.
 fn normalize_weee(raw_name: &str) -> Normalized {
     let raw = MULTI_SPACE.replace_all(raw_name.trim(), " ").into_owned();
+    // Weee prints the word "Deal" before the name of a product that is on offer. It is no
+    // part of the name: the product is the one without the word. A name that is only the
+    // word stays as it is.
+    let raw = match raw.strip_prefix("Deal ") {
+        Some(rest) if !rest.is_empty() => rest.to_owned(),
+        _ => raw,
+    };
     let words: Vec<&str> = raw.split(' ').collect();
     // The first word of the name is never a part of the size: a name is not only a size.
     let mut start = words.len();
@@ -392,6 +399,14 @@ mod tests {
         "20 ct 1 box",
         Some("20 count 1 box")
     )]
+    #[case(
+        "Deal Double Fromage Cheesecake 230-240 g",
+        "double fromage cheesecake",
+        "230-240 g",
+        Some("230-240 g")
+    )]
+    #[case("Deal", "deal", "", None)]
+    #[case("Dealer's Choice Tea 6pk", "dealer's choice tea", "6 pk", Some("6pk"))]
     #[case("Seven Spice Blend", "seven spice blend", "", None)]
     #[case("Soda 7 Flavor", "soda 7 flavor", "", None)]
     #[case("500g", "500g", "", None)]
@@ -429,6 +444,22 @@ mod tests {
         assert_eq!(
             normalize_for(Grocer::Freshdirect, "Milk - (1 qt)").size_norm,
             "1 qt"
+        );
+    }
+
+    #[test]
+    fn a_name_of_weee_on_offer_is_the_name_without_the_word_deal() {
+        let regular = normalize_for(Grocer::Weee, "Chicken Karaage, Frozen 350g");
+        let on_offer = normalize_for(Grocer::Weee, "Deal Chicken Karaage, Frozen 350 g");
+        assert_eq!(
+            (&on_offer.name_norm, &on_offer.size_norm),
+            (&regular.name_norm, &regular.size_norm)
+        );
+        assert_eq!(on_offer.display_name, "Chicken Karaage, Frozen");
+        // The word is a part of a name of FreshDirect, whose receipts do not print it so.
+        assert_eq!(
+            normalize_for(Grocer::Freshdirect, "Deal Brand Oats - (18oz)").name_norm,
+            "deal brand oats"
         );
     }
 }
