@@ -757,6 +757,13 @@ async fn a_fetch_reads_the_new_receipts_and_a_second_fetch_knows_them() {
         // The list asks for the mail of the senders of receipts, with the access token.
         assert!(seen[1].target.starts_with("/gmail/v1/users/me/messages?"));
         assert!(seen[1].target.contains("freshdirect.com"));
+        // The mail of the second grocer too (ADR 0041, R16).
+        assert!(
+            seen[1].target.contains("noreply%40sayweee.com")
+                || seen[1].target.contains("noreply@sayweee.com"),
+            "{}",
+            seen[1].target
+        );
         assert!(
             seen[2]
                 .target

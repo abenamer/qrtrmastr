@@ -187,13 +187,13 @@ impl ImportConfig {
         grocer.chain(weee).chain(restaurants).collect()
     }
 
-    /// The sender addresses that the fetch from Gmail searches for. The mail of Weee is
-    /// not among them: the fetch reads it only when its statement of the risk names the
-    /// two grocers (ADR 0041, R16).
+    /// The sender addresses that the fetch from Gmail searches for: each sender of the
+    /// import, the one of Weee too since the statement of the risk of the fetch names the
+    /// two grocers (ADR 0041, R16). One place gives the list to the command and to the
+    /// window, so that a sender that the fetch must not ask for is left out here.
     pub fn fetched_senders(&self) -> Vec<String> {
         self.sender_platforms()
             .into_iter()
-            .filter(|(_, platform)| *platform != Platform::Weee)
             .map(|(sender, _)| sender)
             .collect()
     }
@@ -338,19 +338,18 @@ mod tests {
     }
 
     #[test]
-    fn the_mail_of_weee_is_a_platform_of_the_import_and_no_sender_of_the_fetch() {
+    fn the_mail_of_weee_is_a_platform_of_the_import_and_a_sender_of_the_fetch() {
         let import = ImportConfig::default();
         let weee = ("noreply@sayweee.com".to_owned(), Platform::Weee);
         assert!(import.sender_platforms().contains(&weee));
-        // The fetch from Gmail does not search for it (ADR 0041, R16 is a later step), and
-        // it searches for each other sender.
+        // The fetch from Gmail searches for each sender of the import, one time each
+        // (ADR 0041, R16).
         let fetched = import.fetched_senders();
-        assert!(!fetched.contains(&weee.0));
-        assert_eq!(
-            fetched.len().checked_add(1),
-            Some(import.sender_platforms().len())
-        );
+        assert!(fetched.contains(&weee.0));
         assert!(fetched.contains(&"service@freshdirect.com".to_owned()));
+        assert_eq!(fetched.len(), import.sender_platforms().len());
+        let unique: std::collections::BTreeSet<&String> = fetched.iter().collect();
+        assert_eq!(unique.len(), fetched.len());
     }
 
     #[test]
