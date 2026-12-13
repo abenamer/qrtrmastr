@@ -38,7 +38,7 @@ impl<S: GroceryStore + Catalog + HomeSwaps + MealStore> FillBasket<S> {
         book: &RecipeBook,
     ) -> Result<Vec<DishBasket>, StoreError> {
         let swaps = self.store.swaps().await?;
-        let (bought, _orders) = bought_products(&self.store).await?;
+        let (bought, _orders) = bought_products(&self.store, Grocer::FIRST).await?;
         let eaten = most_eaten(&self.store.dish_lines().await?);
         Ok(baskets(chosen, book, &swaps, &bought, &eaten))
     }
@@ -49,11 +49,12 @@ impl<S: GroceryStore + Catalog + HomeSwaps + MealStore> FillBasket<S> {
 /// was never bought and is not among them. In no promised order.
 async fn bought_products<S: GroceryStore + Catalog>(
     store: &S,
+    grocer: Grocer,
 ) -> Result<(Vec<Bought>, usize), StoreError> {
     let mut facts: BTreeMap<ProductId, (Date, Money, Quantity, BTreeSet<OrderNumber>)> =
         BTreeMap::new();
     let mut all_orders = BTreeSet::new();
-    for purchase in store.purchases(Grocer::FIRST).await? {
+    for purchase in store.purchases(grocer).await? {
         let (last, price, quantity, orders) = facts.entry(purchase.product).or_insert_with(|| {
             (
                 purchase.delivery_date,
@@ -72,7 +73,7 @@ async fn bought_products<S: GroceryStore + Catalog>(
         orders.insert(purchase.order_number);
     }
     let bought = store
-        .product_labels(Grocer::FIRST)
+        .product_labels(grocer)
         .await?
         .into_iter()
         .filter_map(|label| {
@@ -103,12 +104,24 @@ pub struct Groceries {
 /// was bought last and the price last paid.
 pub struct WhatWeBuy<S: GroceryStore + Catalog> {
     store: S,
+    /// The grocer whose products are listed.
+    grocer: Grocer,
 }
 
 impl<S: GroceryStore + Catalog> WhatWeBuy<S> {
     /// Builds the use case over the store of the orders and the products.
     pub fn new(store: S) -> Self {
-        Self { store }
+        Self {
+            store,
+            grocer: Grocer::FIRST,
+        }
+    }
+
+    /// The same use case for the products of another grocer (ADR 0041, R14).
+    #[must_use]
+    pub fn for_grocer(mut self, grocer: Grocer) -> Self {
+        self.grocer = grocer;
+        self
     }
 
     /// The products, the one on the most orders first. Products that the person merged
@@ -120,7 +133,7 @@ impl<S: GroceryStore + Catalog> WhatWeBuy<S> {
     /// - [`StoreError::InvalidRow`] when a stored product or order line is not a value that
     ///   the domain accepts.
     pub async fn list(&self) -> Result<Groceries, StoreError> {
-        let (products, orders) = bought_products(&self.store).await?;
+        let (products, orders) = bought_products(&self.store, self.grocer).await?;
         Ok(Groceries {
             orders,
             products: most_bought_first(products),

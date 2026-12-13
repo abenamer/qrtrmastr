@@ -144,3 +144,11 @@ button.tag:hover, button.tag:focus-visible { text-decoration:underline; }
   .meals .places, .meals .last { display:none; }
   .due .row .recent, .due .row .last { display:none; }
 }
+
+/* The tabs of the grocers (ADR 0041): plain text with a line under the open one. */
+.tabs { display:flex; gap:22px; border-bottom:1px solid var(--line); margin:0 0 16px; }
+.tabs:empty { display:none; }
+.tab { all:unset; cursor:pointer; padding:8px 0 7px; color:var(--soft); font-weight:600; border-bottom:2px solid transparent; margin-bottom:-1px; }
+.tab[aria-selected=true] { color:var(--ink); border-bottom-color:var(--accent); }
+.tab:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
+.tab .mark { color:var(--warn); font-weight:500; font-size:12.5px; margin-left:6px; }

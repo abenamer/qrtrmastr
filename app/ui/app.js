@@ -50,7 +50,7 @@ function show(screen) {
   if (screen === "order") loadOrder();
   if (screen === "home") loadHome();
   if (screen === "eaten") loadEaten();
-  if (screen === "recipes") loadRecipes();
+  if (screen === "recipes") openRecipes();
   if (screen === "import") {
     loadShops();
     loadGmail();
@@ -78,7 +78,9 @@ function shortDay(day, asOf) {
  *  screen is drawn again after an addition. */
 const orderTicks = new Map();
 
-function tickBox(key, byDefault, label) {
+function tickBox(name, byDefault, label) {
+  // A name that two grocers have is two rows: the tick is of the grocer of the screen.
+  const key = (orderView ? orderView.grocer : "") + "\n" + name;
   const box = el("input");
   box.type = "checkbox";
   box.checked = orderTicks.has(key) ? orderTicks.get(key) : byDefault;
@@ -243,25 +245,62 @@ function renderAdditions(view) {
   }
 }
 
+/** The tabs of a screen, one for each grocer (ADR 0041). A click opens the tab in the
+ *  program and loads the screen again: each part of the screen is of that grocer then. */
+function renderTabs(id, view, load) {
+  const bar = byId(id);
+  bar.replaceChildren();
+  for (const tab of view.grocers) {
+    const button = el("button", "tab", tab.label);
+    button.type = "button";
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-selected", String(tab.open));
+    // A space before the mark: the name of the button is read as two parts.
+    if (tab.waiting) button.append(" ", el("span", "mark", "waiting for a receipt"));
+    button.addEventListener("click", async () => {
+      clearProblem();
+      try {
+        // A click on the open tab loads its screen again.
+        if (!tab.open) {
+          tabOpenings += 1;
+          await ask("show_grocer", { grocer: tab.key });
+          // What the page said about a list, and the words of a search, are of the tab
+          // that was open.
+          byId("order-copied").textContent = "";
+          byId("home-find").value = "";
+        }
+        await load();
+        const open = bar.querySelector('[aria-selected="true"]');
+        if (open) open.focus();
+      } catch (error) {
+        showProblem(error);
+      }
+    });
+    bar.append(button);
+  }
+}
+
 function renderOrder(view) {
   orderView = view;
   const sub = byId("order-sub");
   const lists = byId("order-lists");
+  renderTabs("order-tabs", view, loadOrder);
   if (view.orders === 0 && view.additions.length === 0) {
     lists.hidden = true;
-    sub.textContent = "No grocery order yet. When your receipts are read, what your next order most likely holds is listed here. ";
+    sub.textContent = "No order from " + view.grocer + " yet. When your receipts are read, what your next order there most likely holds is listed here. ";
     const go = el("button", "btn small", "Get your receipts");
     go.type = "button";
     go.addEventListener("click", () => show("import"));
     sub.append(go);
     return;
   }
-  sub.textContent = "What your next grocery order most likely holds, from your " + count(view.orders, "order", "orders") + ".";
+  sub.textContent = "What your next order from " + view.grocer + " most likely holds, from your "
+    + count(view.orders, "order", "orders") + " there.";
   renderSync(view);
   renderPlaced(view);
   renderDifferences(view);
   renderAway(view);
-  renderOrderRows("order-essentials", view.essentials, true, view, "No product is in a quarter of your latest orders yet.");
+  renderOrderRows("order-essentials", view.essentials, true, view, "No product is in a quarter of your latest orders from " + view.grocer + " yet.");
   renderOrderRows("order-extras", view.extras, false, view, "No extras yet.");
   renderRemember(view);
   renderAdditions(view);
@@ -394,9 +433,15 @@ byId("order-away-change").addEventListener("click", () => {
 
 byId("order-away-back").addEventListener("click", () => changeOrder("back_from_away"));
 
+/** How many times a tab was opened. An answer that was asked for before the last one is
+ *  of the grocer of the tab that was open then, and is not drawn. */
+let tabOpenings = 0;
+
 async function loadOrder() {
+  const asked = tabOpenings;
   try {
-    renderOrder(await ask("next_order"));
+    const view = await ask("next_order");
+    if (asked === tabOpenings) renderOrder(view);
   } catch (error) {
     showProblem(error);
   }
@@ -405,8 +450,12 @@ async function loadOrder() {
 /** Adds or takes off an item, and draws the screen that the program gives back. */
 async function changeOrder(command, values) {
   clearProblem();
+  const asked = tabOpenings;
   try {
-    renderOrder(await ask(command, values));
+    const view = await ask(command, values);
+    // A tab was opened while the program worked: the screen of that tab is loaded.
+    if (asked === tabOpenings) renderOrder(view);
+    else await loadOrder();
     return true;
   } catch (error) {
     showProblem(error);
@@ -580,7 +629,7 @@ byId("order-seen-yes").addEventListener("click", async () => {
 function renderOrdered(view) {
   const ordered = view.order_list !== null;
   const ready = byId("order-copy");
-  ready.textContent = ordered ? "Ordered" : "I'm ready to order";
+  ready.textContent = ordered ? "Ordered" : "I'm ready to order from " + view.grocer;
   ready.disabled = ordered;
   byId("order-change").hidden = !ordered;
   byId("order-another").hidden = !ordered;
@@ -612,6 +661,9 @@ function renderOrdered(view) {
   if (ordered) {
     text.value = view.order_list.lines.join("\n");
     text.hidden = false;
+  } else {
+    // The text of a list is of its grocer: the tab of another grocer does not show it.
+    text.hidden = true;
   }
 }
 
@@ -944,6 +996,19 @@ let wantedMeal = null;
 /** Whether a tick changed the next order since the screen was read. */
 let changedSinceLoad = false;
 
+/** The recipes are of FreshDirect: its prices, what was bought there, and a tick adds to
+ *  the next order from FreshDirect. So the screen opens the tab of FreshDirect first. */
+async function openRecipes() {
+  try {
+    tabOpenings += 1;
+    await ask("show_grocer", { grocer: "freshdirect" });
+  } catch (error) {
+    showProblem(error);
+    return;
+  }
+  loadRecipes();
+}
+
 async function loadRecipes() {
   const wanted = wantedMeal;
   wantedMeal = null;
@@ -1094,10 +1159,13 @@ async function loadHome() {
     const find = byId("home-find");
     homeProducts = view.products;
     homeReasons = view.reasons;
+    renderTabs("home-tabs", view, loadHome);
     find.hidden = view.products.length === 0;
-    byId("home-ask").hidden = view.products.length === 0;
+    const askLine = byId("home-ask");
+    askLine.hidden = view.products.length === 0;
+    askLine.textContent = "Tick a product to add it to your next order from " + view.grocer + ".";
     if (view.products.length === 0) {
-      sub.textContent = "No grocery order yet.";
+      sub.textContent = "No order from " + view.grocer + " yet.";
       list.replaceChildren();
       const none = el("p", "none", "When your receipts are read, each product that you buy is listed here. ");
       const go = el("button", "btn small", "Get your receipts");
@@ -1108,7 +1176,7 @@ async function loadHome() {
       return;
     }
     sub.textContent = count(view.products.length, "product", "products") + " in your "
-      + count(view.orders, "grocery order", "grocery orders") + ", the one that you buy most often first.";
+      + count(view.orders, "order", "orders") + " from " + view.grocer + ", the one that you buy most often first.";
     renderHome();
   } catch (error) {
     showProblem(error);

@@ -2669,7 +2669,7 @@ async fn a_changed_list_takes_the_place_of_the_first_and_another_order_keeps_bot
     assert!(
         second.waiting_orders[0]
             .sentence
-            .starts_with("Your order on ")
+            .starts_with("Your FreshDirect order on ")
             && second.waiting_orders[0]
                 .sentence
                 .ends_with(" is waiting for a receipt"),
@@ -3035,7 +3035,10 @@ async fn a_waiting_order_has_its_lines_in_their_order_and_can_be_marked_as_never
     assert!(order.title.starts_with("Your order on "), "{}", order.title);
     assert_eq!(
         order.sentence,
-        format!("{} is waiting for a receipt", order.title)
+        format!(
+            "{} is waiting for a receipt",
+            order.title.replace("Your order", "Your FreshDirect order")
+        )
     );
     assert_eq!(
         order.lines,
@@ -3308,4 +3311,149 @@ async fn an_order_that_does_not_reconcile_is_read_again_by_a_later_import() {
         app.import_takeout(&export).await.expect("a later import");
         assert_eq!(state().await, (1, 1, 1));
     }
+}
+
+/// ADR 0041, R13 and R14: each screen has a tab for each grocer, and each part of a screen
+/// is of the grocer whose tab is open.
+#[tokio::test]
+async fn each_grocer_has_a_tab_with_its_own_lists_its_own_order_list_and_its_own_products() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let export = folder.path().join("All mail");
+    let weee = ["noreply", "sayweee.com"].join("@");
+    let weee_mail = format!(
+        "From sender@mail.example Tue Mar  3 06:15:00 2026\n\
+         From: Weee! <{weee}>\nSubject: Order Confirmation Notification\n\
+         Date: Sun, 1 Mar 2026 10:00:00 -0500\nMessage-ID: <w1@mail.example>\n\
+         Content-Type: text/html; charset=utf-8\n\n\
+         <html><body><div>Order details #123456789</div><div>Delivery date 2026-03-04</div>\
+         <div>Items</div><div>Jasmine Rice 5lb</div><div>1 $8.99</div>\
+         <div>Subtotal $8.99</div><div>Amount paid $8.99</div></body></html>\n\n"
+    );
+    let grocery = format!(
+        "From sender@mail.example Tue Mar  3 06:15:00 2026\n{}\n",
+        grocery_mail()
+    );
+    std::fs::write(&export, [grocery, weee_mail].concat()).expect("the export");
+    let app = App::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    app.import_takeout(&export).await.expect("the import");
+    let day = jiff::civil::date(2026, 3, 5);
+    let tabs = |view: &NextOrderView| -> Vec<(String, bool, bool)> {
+        view.grocers
+            .iter()
+            .map(|tab| (tab.label.clone(), tab.open, tab.waiting))
+            .collect()
+    };
+
+    // The window opens on the tab of FreshDirect, as before the tabs.
+    let first = app.next_order(day).await.expect("the screen");
+    assert_eq!(
+        tabs(&first),
+        [
+            ("FreshDirect".to_owned(), true, false),
+            ("Weee".to_owned(), false, false)
+        ]
+    );
+    assert_eq!((first.grocer.as_str(), first.orders), ("FreshDirect", 1));
+    let home = app.groceries(day).await.expect("home");
+    assert!(
+        home.products
+            .iter()
+            .all(|product| !product.name.contains("Jasmine"))
+    );
+    assert!(!home.products.is_empty());
+
+    // A text that is no grocer opens no tab.
+    assert!(matches!(app.show_grocer("costco"), Err(AppError::NoGrocer)));
+    assert_eq!(
+        app.next_order(day).await.expect("the screen").grocer,
+        "FreshDirect"
+    );
+
+    // The tab of Weee: its one order, its products only, and an addition of its own.
+    app.show_grocer("weee").expect("the tab");
+    let of_weee = app.next_order(day).await.expect("the screen");
+    assert_eq!((of_weee.grocer.as_str(), of_weee.orders), ("Weee", 1));
+    assert_eq!(
+        tabs(&of_weee),
+        [
+            ("FreshDirect".to_owned(), false, false),
+            ("Weee".to_owned(), true, false)
+        ]
+    );
+    let home = app.groceries(day).await.expect("home");
+    assert_eq!(home.grocer, "Weee");
+    let names: Vec<&str> = home.products.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert!(names[0].contains("Jasmine Rice"), "{names:?}");
+    let added = app
+        .add_to_next_order("Jasmine Rice", "recipe", day)
+        .await
+        .expect("the addition");
+    assert_eq!(added.additions.len(), 1);
+
+    // "I'm ready to order" on the tab of Weee holds that tab and not the other one.
+    let rows = [ticked("additions", added.additions[0].id)];
+    let held = app.ready_to_order(&rows, day).await.expect("the list");
+    assert!(held.order_list.is_some());
+    assert_eq!(held.waiting_orders.len(), 1);
+    assert!(
+        held.waiting_orders[0]
+            .sentence
+            .starts_with("Your Weee order on "),
+        "{}",
+        held.waiting_orders[0].sentence
+    );
+    app.show_grocer("freshdirect").expect("the tab");
+    let other = app.next_order(day).await.expect("the screen");
+    assert!(other.order_list.is_none());
+    assert!(other.waiting_orders.is_empty());
+    assert!(other.additions.is_empty());
+    // The tab of Weee says from the other tab that an order waits.
+    assert_eq!(
+        tabs(&other),
+        [
+            ("FreshDirect".to_owned(), true, false),
+            ("Weee".to_owned(), false, true)
+        ]
+    );
+    // And an addition of FreshDirect is made while the list of Weee waits.
+    let fresh = app
+        .add_to_next_order("Miso", "recipe", day)
+        .await
+        .expect("an addition of FreshDirect");
+    assert_eq!(fresh.additions.len(), 1);
+    // The screen of the products has the same tabs.
+    let home = app.groceries(day).await.expect("home");
+    assert_eq!(
+        home.grocers
+            .iter()
+            .map(|tab| (tab.label.as_str(), tab.open, tab.waiting))
+            .collect::<Vec<_>>(),
+        [("FreshDirect", true, false), ("Weee", false, true)]
+    );
+
+    // The tab of Weee is held: an addition there is refused, as on a held screen of before.
+    app.show_grocer("weee").expect("the tab");
+    assert!(matches!(
+        app.add_to_next_order("Tofu", "recipe", day).await,
+        Err(AppError::Ordered)
+    ));
+    // The recipes are of FreshDirect also while the tab of Weee is open: the lines of the
+    // next order that they compare with are the ones of FreshDirect, and the held tab of
+    // Weee does not stop them.
+    let recipes = app.recipes(25, day).await.expect("the recipes");
+    let text = serde_json::to_string(&recipes).expect("json");
+    assert!(!text.contains("Jasmine"), "{text}");
+
+    // "Change what I ordered" sets the list of Weee aside: it waits no longer, on the
+    // screen and on the tab.
+    let changed = app.change_what_i_ordered(day).await.expect("the change");
+    assert!(changed.waiting_orders.is_empty());
+    assert!(
+        changed.grocers.iter().all(|tab| !tab.waiting),
+        "{:?}",
+        changed.grocers
+    );
 }
