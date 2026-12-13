@@ -752,4 +752,33 @@ mod tests {
             .replace("<div>Order number #123456789</div>", line);
         assert_eq!(parsed(&page).order_number.as_str(), "123456789");
     }
+
+    #[test]
+    fn a_coupon_that_is_taken_off_a_line_reconciles() {
+        // The tags of the table of a mail of 2021, with made-up items: the price in two
+        // parts of its cell, and the totals in the foot of the table, the coupon first. The
+        // prices of the lines are printed after the coupon, and the subtotal before it.
+        let html = "<html><body><div>Order details #12345678</div>\
+            <table><tr><td>Order date</td><td>2021-11-15</td></tr>\
+            <tr><td>Delivery date</td><td>2021-11-17</td></tr></table>\
+            <table><thead><tr><th>Ordered items</th><th nowrap=\"\">Quantity</th>\
+            <th nowrap=\"\">Price</th></tr></thead><tbody>\
+            <tr><td>Jasmine Tea 6pk 1box</td><td>1</td><td>$<span>3.98</span></td></tr>\
+            <tr><td>Jasmine Rice 15lb</td><td>2</td><td>$<span>32.99</span></td></tr>\
+            </tbody><tfoot>\
+            <tr><td colspan=\"2\">Coupon</td><td>-$1.71</td></tr>\
+            <tr><td colspan=\"2\">Amount paid</td><td>$77.96</td></tr>\
+            <tr><td colspan=\"2\">Subtotal</td><td>$<span><span>71.67</span></span></td></tr>\
+            <tr><td colspan=\"2\">Shipping</td><td>$0.00</td></tr>\
+            <tr><td colspan=\"2\">Tips</td><td>$8.00</td></tr></tfoot></table></body></html>";
+        let receipt = parsed(html);
+        assert_eq!(receipt.lines.len(), 2);
+        assert_eq!(receipt.totals.subtotal, Money::from_cents(7167));
+        assert_eq!(receipt.totals.discount, Some(Money::from_cents(171)));
+        assert_eq!(receipt.totals.total, Money::from_cents(7796));
+        let check = reconcile(&receipt).expect("amounts");
+        // The lines sum to $69.96, the subtotal without the coupon.
+        assert_eq!(check.line_sum, Money::from_cents(6996));
+        assert!(check.reconciled());
+    }
 }

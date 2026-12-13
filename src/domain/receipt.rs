@@ -303,7 +303,8 @@ fn within_tolerance(one: Money, other: Money) -> Result<bool, MoneyError> {
     Ok(gap.checked_cmp(tolerance())? != std::cmp::Ordering::Greater)
 }
 
-/// Checks the receipt against itself: the lines sum to the subtotal, the subtotal and its
+/// Checks the receipt against itself: the lines sum to the subtotal, or to the subtotal
+/// without the discount when the receipt has one, the subtotal and its
 /// additions without its discount sum to the total, and each priced line is unit price times billed quantity. A line
 /// with an options price or a special-price flag is exempt from the last check, because the
 /// receipt does not print enough to recompute it.
@@ -347,7 +348,17 @@ pub fn reconcile(receipt: &Receipt) -> Result<Reconciliation, MoneyError> {
         .lines
         .iter()
         .try_fold(zero, |sum, line| sum.checked_add(line.final_price))?;
-    let subtotal_matches = within_tolerance(line_sum, receipt.totals.subtotal)?;
+    // A receipt with a discount prints the prices of its lines in one of two ways: as they
+    // are before the discount, and they sum to the subtotal; or with the discount taken off
+    // a line, and they sum to the subtotal without the discount. Weee prints both ways
+    // (ADR 0041). The check of the total below is the same for both.
+    let subtotal_matches = within_tolerance(line_sum, receipt.totals.subtotal)?
+        || match receipt.totals.discount {
+            Some(discount) => {
+                within_tolerance(line_sum.checked_add(discount)?, receipt.totals.subtotal)?
+            }
+            None => false,
+        };
 
     let additions = [
         receipt.totals.tax,
@@ -721,5 +732,25 @@ mod tests {
         // A cent more than the tolerance of the check is a mismatch again.
         with_coupon.totals.discount = Some(Money::from_cents(252));
         assert!(!reconcile(&with_coupon).expect("amounts").total_matches);
+    }
+
+    #[test]
+    fn lines_printed_after_a_discount_sum_to_the_subtotal_without_it() {
+        // Two lines of $5.00 and $3.29, the second with a coupon of $1.71 taken off it:
+        // $8.29. The receipt prints the subtotal before the coupon, $10.00, and the total
+        // $10.00 - $1.71 + $1.00 tax + $5.99 delivery + $5.00 tip = $20.28.
+        let lines = vec![
+            line(1, "1", Some((500, PricePer::Each)), None, 500),
+            line(2, "1", Some((329, PricePer::Each)), None, 329),
+        ];
+        let mut receipt = receipt(lines, 1000, 2028);
+        // Without a discount the lines do not sum to the subtotal.
+        assert!(!reconcile(&receipt).expect("amounts").subtotal_matches);
+        receipt.totals.discount = Some(Money::from_cents(171));
+        let check = reconcile(&receipt).expect("amounts");
+        assert!(check.subtotal_matches && check.total_matches && check.reconciled());
+        // A discount of another amount explains no gap: two cents more is a mismatch.
+        receipt.totals.discount = Some(Money::from_cents(173));
+        assert!(!reconcile(&receipt).expect("amounts").subtotal_matches);
     }
 }
