@@ -32,8 +32,12 @@ pub const NAME: &str = "weee_receipt";
 /// The version of the parser. A change of what the parser reads from a mail is a new version.
 pub const VERSION: i32 = 1;
 
+/// The line of the number of the order: a label of letters, the sign `#` and the digits,
+/// and nothing else, such as "Order Number # 12345678". The label is of ASCII letters: the
+/// mail of Weee is in English. The words of the label are not
+/// read: the three designs do not print the same ones.
 static ORDER_NUMBER: LazyLock<Regex> =
-    LazyLock::new(|| fixed(r"(?i)^order number\s*#\s*(\d{1,20})$"));
+    LazyLock::new(|| fixed(r"^[A-Za-z][A-Za-z ]{0,40}#\s*(\d{1,20})$"));
 /// A label and a day, such as "Delivery date 2026-03-03".
 static LABEL_AND_DAY: LazyLock<Regex> =
     LazyLock::new(|| fixed(r"^(.*\S)\s+(\d{4})-(\d{2})-(\d{2})$"));
@@ -45,7 +49,7 @@ static QUANTITY_AND_PRICE: LazyLock<Regex> =
     LazyLock::new(|| fixed(r"^(\d{1,4})\s+(\$\s?[\d,]+\.\d{2})$"));
 /// The label of the window of the delivery and the text after it.
 static DELIVERY_WINDOW: LazyLock<Regex> =
-    LazyLock::new(|| fixed(r"(?i)^delivery window:?\s+(.+)$"));
+    LazyLock::new(|| fixed(r"(?i)^[a-z ]{0,30}window:?\s+(.+)$"));
 static SPACES: LazyLock<Regex> = LazyLock::new(|| fixed(r"\s+"));
 
 /// The parser of the receipts of Weee, behind the [`ReceiptParsing`] port. It holds no state.
@@ -68,7 +72,8 @@ impl ReceiptParsing for WeeeReceipts {
             .into_iter()
             .map(|cells| cells.iter().map(|cell| tidy(cell)).collect())
             .collect();
-        // A page with no line "Order number # ..." is not an order mail of Weee.
+        // A page with no line of a label, the sign `#` and a number is not an order mail
+        // of Weee.
         let Some(number) = lines.iter().find_map(|cells| order_number(cells)) else {
             return ParseAttempt::Unsupported;
         };
@@ -117,19 +122,22 @@ fn labelled_amount(cells: &[String]) -> Option<(String, Money)> {
     }
 }
 
-/// The day of the delivery: the day of the first line with a label and a day whose label is
-/// not the day of the order. The mail prints two days, and each has its label.
+/// The day of the delivery: the latest day of the lines with a label and a day, without
+/// the line "Order date". The mail prints two such lines, the day of the order and the day
+/// of the delivery. When a design names the day of the order with other words, both lines
+/// are read, and the later day is the delivery: an order is not delivered before its day.
 fn delivery_date(lines: &[Vec<String>]) -> Result<jiff::civil::Date, ParseError> {
+    let mut latest: Option<jiff::civil::Date> = None;
+    let mut unread: Option<String> = None;
     for cells in lines {
         let line = cells.join(" ");
         let Some(found) = LABEL_AND_DAY.captures(&line) else {
             continue;
         };
-        let label = found.get(1).map_or("", |m| m.as_str());
-        if label_of(label) == "order date" {
+        let part = |index: usize| found.get(index).map_or("", |m| m.as_str());
+        if label_of(part(1)) == "order date" {
             continue;
         }
-        let part = |index: usize| found.get(index).map_or("", |m| m.as_str());
         let day = (|| {
             jiff::civil::Date::new(
                 part(2).parse().ok()?,
@@ -138,11 +146,17 @@ fn delivery_date(lines: &[Vec<String>]) -> Result<jiff::civil::Date, ParseError>
             )
             .ok()
         })();
-        return day.ok_or_else(|| {
-            ParseError::BadDeliveryDate(format!("{}-{}-{}", part(2), part(3), part(4)))
-        });
+        match day {
+            Some(day) => latest = Some(latest.map_or(day, |known| known.max(day))),
+            None => unread = Some(format!("{}-{}-{}", part(2), part(3), part(4))),
+        }
     }
-    Err(ParseError::NoDeliveryDate)
+    match (latest, unread) {
+        // A day that is no day of the calendar is not passed over for another one.
+        (_, Some(text)) => Err(ParseError::BadDeliveryDate(text)),
+        (Some(day), None) => Ok(day),
+        (None, None) => Err(ParseError::NoDeliveryDate),
+    }
 }
 
 /// The window of the delivery, when a line has the label: the text after the label, without
@@ -167,8 +181,10 @@ fn items_start(lines: &[Vec<String>]) -> Option<usize> {
     head.checked_add(1)
 }
 
-fn is_table_head(quantity: &str, price: &str) -> bool {
-    label_of(quantity) == "quantity" && label_of(price) == "price"
+/// The head of the table of the items: its second cell is the word "Quantity". The words
+/// of the other two cells are not read.
+fn is_table_head(quantity: &str, _price: &str) -> bool {
+    label_of(quantity) == "quantity"
 }
 
 fn item(line_no: u32, name: &str, quantity: &str, price: &str) -> Option<LineItem> {
@@ -590,10 +606,21 @@ mod tests {
     #[test]
     fn a_page_without_an_order_number_is_no_mail_of_an_order() {
         let whole = table_page(ROWS, &[("Subtotal", "$17.97"), ("Amount paid", "$17.97")]);
-        assert_eq!(
-            WeeeReceipts.parse(&whole.replace("Order Number", "Reference")),
-            ParseAttempt::Unsupported
-        );
+        // The words of the label are not read: the mail prints other words than these.
+        for label in ["Order Details", "Order summary", "Reference"] {
+            assert!(matches!(
+                WeeeReceipts.parse(&whole.replace("Order Number", label)),
+                ParseAttempt::Parsed { .. }
+            ));
+        }
+        // No sign `#`, or a text that is not only a label before it: no order mail.
+        for line in ["Order Number 12345678", "Save 20% with code #12345678"] {
+            assert_eq!(
+                WeeeReceipts.parse(&whole.replace("Order Number # 12345678", line)),
+                ParseAttempt::Unsupported,
+                "{line}"
+            );
+        }
         assert_eq!(
             WeeeReceipts.parse("<html><body><p>Fresh deals</p></body></html>"),
             ParseAttempt::Unsupported
@@ -671,6 +698,46 @@ mod tests {
             ))
             .anomalies
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_later_of_two_days_is_the_delivery_when_the_labels_have_other_words() {
+        let whole = table_page(ROWS, &[("Subtotal", "$17.97"), ("Amount paid", "$17.97")]);
+        // The day of the order after the day of the delivery, as one mail of 2021 has it,
+        // and with words that the parser does not know.
+        let other_words = whole
+            .replace("<tr><td>Order date</td><td>2022-11-15</td></tr>", "")
+            .replace(
+                "<tr><td>Delivery date</td><td>2022-11-17</td></tr>",
+                "<tr><td>Arrives on</td><td>2022-11-17</td></tr>\
+                 <tr><td>Placed on</td><td>2022-11-15</td></tr>",
+            );
+        assert_eq!(parsed(&other_words).delivery_date.to_string(), "2022-11-17");
+        // With its own label, the day of the order is never the day of the delivery.
+        let late_order_day = whole.replace("2022-11-15", "2022-11-30");
+        assert_eq!(
+            parsed(&late_order_day).delivery_date.to_string(),
+            "2022-11-17"
+        );
+    }
+
+    #[test]
+    fn the_head_of_a_mail_of_2026_is_read() {
+        // The words that a picture of the maintainer shows: "Order details" before the
+        // number, and "Arrival" before the hours of the window.
+        let page = stacked_page(ROWS, &[("Subtotal", "$17.97"), ("Payment total", "$17.97")])
+            .replace("Order number #123456789", "Order details #123456789")
+            .replace(
+                "Delivery window Tuesday 03:00 PM - 09:00 PM",
+                "Delivery window Arrival 07:00 AM - 08:00 PM",
+            );
+        let receipt = parsed(&page);
+        assert_eq!(receipt.order_number.as_str(), "123456789");
+        assert_eq!(receipt.delivery_date.to_string(), "2026-03-03");
+        assert_eq!(
+            receipt.delivery_window.as_deref(),
+            Some("Arrival 07:00 AM - 08:00 PM")
         );
     }
 }
