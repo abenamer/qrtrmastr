@@ -138,7 +138,7 @@ const FORM_WORDS: &[&str] = &["fillet", "cheese", "pack"];
 /// The words of a name that say its kind: the text before the first comma, parenthesis,
 /// ` with ` or ` in `, without a form word at its end. `Red Onion, Large` gives `red onion`;
 /// `Hummus with Olive Oil` gives `hummus`.
-fn kind_words(name: &str) -> Vec<String> {
+pub(super) fn kind_words(name: &str) -> Vec<String> {
     let lower = name.to_lowercase();
     let head = [",", "(", " with ", " in "]
         .iter()

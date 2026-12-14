@@ -6,6 +6,9 @@ tags: [decision, recommendation, desktop, app]
 generated: { by: "process:claude-code", at: "2026-12-14T18:30:00Z" }
 updated: 2026-12-14
 sources:
+  - id: rule
+    resource: ../../src/domain/close.rs
+    title: The rule of the close products
   - id: comparison
     resource: ../../src/domain/order_list.rs
     title: The comparison of an order list with its receipt
@@ -36,7 +39,7 @@ sources:
 
 ## Status
 
-Accepted by the maintainer on 2026-12-14, with the word "approved". Nothing is built.
+Accepted by the maintainer on 2026-12-14, with the word "approved". Step 2 of 5 is done: the rule is a function of the domain, and no screen and no command uses it yet.
 
 The maintainer decided the points of the Decision in a conversation with a session on 2026-12-14; his words are with each point. He answered the mock-up of step 1 on the same day: "the mockup looks right". Before he accepted the record he asked if the rule is word matching with no vectors and no model, and the session said what the rule does in three steps: the kind word of each name, a question only for two names with the same kind word, and the score of the shared words to choose among more than one. He said: "that's fine -- approved". The record changes R22 and R24 of [ADR 0039](/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md) and one point of what that record leaves out; the section "What changes in ADR 0039" names them.
 
@@ -150,8 +153,12 @@ The trial of 2026-12-14 read the copy of the store of the maintainer. He has one
 | 2026-12-14, script | the same kind word, each score above zero | 200 | 1,172 | 107 | 82 |
 | 2026-12-14, script | the same kind word, a score of 0.2 or more | 200 | 1,172 | 53 | 44 |
 | 2026-12-14, script | the same kind word, a score of 0.4 or more | 200 | 1,172 | 34 | 30 |
+| 2026-12-14, `domain::close::questions` | the same kind word, each score; the list is the essentials of the habit rule that are not in stock | 200 | 1,720 | 155 | 105 |
+| 2026-12-14, `domain::close::questions` | the same kind word, each score; the list is each product of the habit rule | 200 | 27,693 | 495 | 175 |
 
 What a session read in a sample of 60 of the 107 pairs, by its own judgment and not by an answer of the maintainer: from a score of 0.3 up the pairs were one thing of another maker, another form or another size; between 0.15 and 0.3 most were, and some were not; below 0.15 many were things of two kinds with one kind word. The two pairs of his order of 2026-12-13 are found: the one with the lower score has 0.36. A pair of one name in two sizes has the score 1; R20 of ADR 0039 takes those before this rule.
+
+The two rows of `domain::close::questions` are the run of step 2: the test `the_close_rule_over_a_local_store` of `tests/sqlite_store.rs`, which is not run with the other tests, read a copy of the same file through the store adapter. The list of an order is what the habit rule of the program gives on the day of the delivery from the orders before it, and a product of the same name in another size counts as bought. The first of the two rows is the nearer one to a real order list: the essentials are the rows that the screen ticks. It is still more than a person ticks, so the count of the lines that were not bought is high. Of its 155 questions, 19 have a score below 0.1, 54 from 0.1, 32 from 0.2, 18 from 0.3 to 0.5, and 32 of 0.5 or more. The score of the function is not the score of the script: the function counts with whole numbers, because the program has no arithmetic with floating point, so the two sets of scores are not to be compared.
 
 ## Consequences
 
@@ -166,7 +173,7 @@ What a session read in a sample of 60 of the 107 pairs, by its own judgment and 
 One step is one pull request. A step that changes a screen gives an installer, and the maintainer tries it before the step is merged.
 
 1. **The mock-up and the maintainer's answer to it.** Done on 2026-12-14: https://claude.ai/artifact/5TL4gUNntMHCfsKsPYrswc, in `.scratch/mockup/bought-instead-mockup.html`. It has the question with "Yes" and "No", the three reasons, the list of "I bought something else", and "change". He answered the two questions that the page left open, in R4 and R14. He then asked what happens when the suggestion is wrong: "That should force the app to make another attempt". That is R6, which the first page did not show; the second version asks about the next close purchase after a "No", and he said of it: "the mockup looks right". The page does not show the two rows of R14: step 5 has a mock-up of its own before it is built.
-2. **The rule and its run.** The kind word, the score and the choice of R2 and R3 as functions of the domain, with their tests, and the Runs table with the function of the program on the copy of his store. No screen and nothing in the store. R2, R3, R4.
+2. **The rule and its run.** Done on 2026-12-14. R2, R3, R4, and the parts of R1, R6 and R9 that choose the purchase. `domain::close` has the kind word of a name, the weights of the words of the names of a grocer, the score of two names, and `questions`: for the lines of one receipt that were not bought, the purchase on no line that each line is asked about, without the pairs that have a "No". The weight of a word is a whole number: 1 for a word that more than a half of the names have, 2 for a word of a half of them, and one more each time the share is half as large again. The score is the weight of the shared words times 1,000 by the weight of all the words, in whole thousandths. A word and its plural are one word, also a plural in `es` after an `o`. No screen and nothing in the store: no use case calls the function yet, and the answers of a pair come with step 3. The Runs table has the run.
 3. **The store.** The answers of the pairs and the purchase of a line, with tests at the seam of the store. No screen. R7, R11.
 4. **The question on the screen.** R1, R5, R6, R8, R9, R10, R12, R13, R17, R18.
 5. **Both products in the next order.** R14, R15, R16. A mock-up of the two rows first.
@@ -175,7 +182,7 @@ One step is one pull request. A step that changes a screen gives an installer, a
 
 * **How long R14 shows both.** The first form: while the habit rule suggests one of the two. When the household changes to the other product for good, the first one leaves the habit after some orders, and the second one is then a habit of its own. Not asked yet: if a tick that is taken off one product of a pair on some orders in a row ends the row.
 * **A "Yes" by R8 with no question.** The first form asks one time for a pair. If the maintainer wants the line to say each time what it was bought by, the mock-up of step 4 shows it.
-* **The form words.** The list of `domain::basket` was written for the names of recipes. Step 2 reads the names of the trial for a last word that is no kind.
+* **The form words.** The list of `domain::basket` was written for the names of recipes. The run of step 2 showed kind words that name things of two kinds: a roast of coffee and a roast of meat, chips of a pickle and chips of corn, a mix, a snack, a bar, a sauce, a milk of a nut. Each is a question with a low score and one "No". Step 2 changed no form word: a change there changes the basket of a dish too. If the answers of the maintainer show the same words again and again, a later change gives the rule a list of its own.
 
 ## Alternatives
 

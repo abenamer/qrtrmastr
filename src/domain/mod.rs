@@ -5,6 +5,7 @@
 //! application layer loads the data and calls it, and an adapter serializes the result.
 
 pub mod basket;
+pub mod close;
 pub mod eaten;
 pub mod identity;
 pub mod ids;
