@@ -161,6 +161,8 @@ function suggestedTick(row, label) {
     if (!(await changeOrder(command, { product: row.product }))) {
       box.checked = !box.checked;
       box.disabled = false;
+      // The tick is as it was: "Your order" too.
+      renderYourOrder();
     }
   });
   return box;
@@ -194,6 +196,7 @@ function renderOrderRows(id, rows, ticked, view, none) {
     // What the page gives back for "I'm ready to order": the list and the product.
     box.dataset.list = id === "order-essentials" ? "essentials" : "extras";
     box.dataset.key = row.product;
+    box.dataset.order = row.line;
     line.append(box, nameCell(row.name, row.size),
       el("span", "num recent", row.in_recent), el("span", "num last", shortDay(row.last_bought, view.as_of)),
       el("span", "num", row.quantity));
@@ -218,6 +221,7 @@ function renderRemember(view) {
     const box = tickBox("order-remember\n" + fullName(row), false, fullName(row));
     box.dataset.list = "remember";
     box.dataset.key = row.product;
+    box.dataset.order = row.line;
     line.append(box, nameCell(row.name, detail),
       el("span", "num recent", ""), el("span", "num last", shortDay(row.last_bought, view.as_of)), el("span", "num", ""));
     list.append(line);
@@ -239,6 +243,7 @@ function renderAdditions(view) {
     const box = tickBox("order-additions\n" + addition.id, true, addition.item);
     box.dataset.list = "additions";
     box.dataset.key = addition.id;
+    box.dataset.order = addition.line;
     line.append(box,
       nameCell(addition.item, addition.reason + ", added " + shortDay(addition.added_on, view.as_of)), off);
     list.append(line);
@@ -610,9 +615,6 @@ byId("order-seen-yes").addEventListener("click", async () => {
   byId("order-seen").close();
   if (list === null) return;
   if (await changeOrder("order_was_not_placed", { list })) {
-    // The text for the copy is of the list that holds the screen: it goes with that list
-    // only.
-    if (orderView && orderView.order_list === null) byId("order-text").hidden = true;
     byId("order-copied").textContent = "That order is marked \"Not ordered\". It no longer waits for a receipt.";
   } else {
     // The list does not wait any more, such as after its receipt: the screen as it is now.
@@ -657,15 +659,62 @@ function renderOrdered(view) {
     }
   }
   for (const id of ["order-item", "order-reason", "order-add"]) byId(id).disabled = ordered;
-  const text = byId("order-text");
-  if (ordered) {
-    text.value = view.order_list.lines.join("\n");
-    text.hidden = false;
-  } else {
-    // The text of a list is of its grocer: the tab of another grocer does not show it.
-    text.hidden = true;
-  }
+  renderYourOrder();
 }
+
+/** "Your order" (ADR 0043): each ticked row as one line of text, above "I'm ready to order",
+ *  so that the person sees the order before they say that they are ready. The lines are the
+ *  ones of the program: a row has the line that its order list then gets. While an order
+ *  list holds the screen, the lines are the ones of that list. The text can be selected and
+ *  copied; a copy stores nothing. */
+function renderYourOrder() {
+  if (!orderView) return;
+  const ordered = orderView.order_list !== null;
+  let lines = [];
+  if (ordered) {
+    lines = orderView.order_list.lines;
+  } else {
+    // A row that the page has two times is one line, as in the list that is stored.
+    const seen = new Set();
+    for (const box of document.querySelectorAll("#order-lists input[type=checkbox]")) {
+      if (!box.checked || !box.dataset.list) continue;
+      const row = box.dataset.list + "\n" + box.dataset.key;
+      if (seen.has(row)) continue;
+      seen.add(row);
+      if (box.dataset.order) lines.push(box.dataset.order);
+    }
+  }
+  byId("order-yours-title").textContent = (ordered ? "Your order, as you marked it: " : "Your order: ")
+    + count(lines.length, "item", "items");
+  const text = byId("order-text");
+  text.value = lines.join("\n");
+  text.rows = Math.min(Math.max(lines.length, 2), 30);
+  text.hidden = lines.length === 0;
+  byId("order-none").hidden = lines.length > 0;
+  byId("order-text-actions").hidden = lines.length === 0;
+  byId("order-text-copied").textContent = "";
+}
+
+// A tick that changes is in "Your order" at once, before the program answers.
+byId("order-lists").addEventListener("change", (event) => {
+  if (event.target instanceof HTMLInputElement && event.target.type === "checkbox") renderYourOrder();
+});
+
+/** Copies the text of "Your order". It stores nothing: only "I'm ready to order" stores the
+ *  list. The text is selected, so that a person can copy it by hand when the window does
+ *  not let the page write to the clipboard. */
+byId("order-text-copy").addEventListener("click", async () => {
+  const text = byId("order-text");
+  const said = byId("order-text-copied");
+  text.select();
+  said.textContent = "Copy the selected text.";
+  try {
+    await navigator.clipboard.writeText(text.value);
+    said.textContent = "Copied.";
+  } catch (error) {
+    // The selected text is what the person copies.
+  }
+});
 
 /** Stores the ticked rows as an order list. The page names each row by its list and its
  *  number, and the program writes the lines. The text is shown and selected, so that a
@@ -679,7 +728,6 @@ byId("order-copy").addEventListener("click", async () => {
   const text = byId("order-text");
   const said = byId("order-copied");
   if (ticked.length === 0) {
-    text.hidden = true;
     said.textContent = "No item is ticked.";
     return;
   }
@@ -704,7 +752,6 @@ byId("order-change").addEventListener("click", () => {
 byId("order-warn").addEventListener("close", async () => {
   if (byId("order-warn").returnValue !== "ok") return;
   if (await changeOrder("change_what_i_ordered")) {
-    byId("order-text").hidden = true;
     byId("order-copied").textContent = "Change the ticks, then press \"I'm ready to order\" again. The earlier list is kept.";
   }
 });
@@ -714,7 +761,6 @@ byId("order-another").addEventListener("click", async () => {
     // A new list starts with the ticks of the program, not with the ones of the last list.
     orderTicks.clear();
     loadOrder();
-    byId("order-text").hidden = true;
     byId("order-copied").textContent = "A new list. Your earlier list still waits for its receipt.";
   }
 });

@@ -56,6 +56,13 @@
         <div class="actions">
           <button type="button" class="btn quiet" id="order-add">Add to the next order</button>
         </div>
+        <h2 id="order-yours-title">Your order</h2>
+        <textarea id="order-text" class="copytext" rows="2" readonly hidden aria-labelledby="order-yours-title"></textarea>
+        <p class="status" id="order-none" hidden>No item is ticked. Tick the items that you want in this order.</p>
+        <div class="actions" id="order-text-actions">
+          <button type="button" class="btn small quiet" id="order-text-copy">Copy the list</button>
+          <span class="status" id="order-text-copied" role="status"></span>
+        </div>
         <div class="actions">
           <button type="button" class="btn" id="order-copy">I'm ready to order</button>
           <button type="button" class="btn quiet" id="order-change" hidden>Change what I ordered</button>
@@ -63,7 +70,6 @@
           <span class="status" id="order-copied" role="status"></span>
         </div>
         <p class="status" id="order-hint" hidden>The list is locked until its receipt is read. "Change what I ordered" is for the same order, not placed yet. "Start another order" is for a new delivery.</p>
-        <textarea id="order-text" class="copytext" rows="8" readonly hidden aria-label="The ticked items"></textarea>
         <p class="status" id="order-stocked" hidden></p>
       </div>
     </section>
