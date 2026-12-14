@@ -38,7 +38,7 @@ sources:
 
 Proposed on 2026-12-14. Nothing is built.
 
-The maintainer decided the points of the Decision in a conversation with a session on 2026-12-14; his words are with each point. He did not read this text yet, and he gave no answer to the mock-up of step 1 as a page. The record changes R22 and R24 of [ADR 0039](/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md) and one point of what that record leaves out; the section "What changes in ADR 0039" names them.
+The maintainer decided the points of the Decision in a conversation with a session on 2026-12-14; his words are with each point. He answered the mock-up of step 1 on the same day: "the mockup looks right". He did not accept this text yet. The record changes R22 and R24 of [ADR 0039](/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md) and one point of what that record leaves out; the section "What changes in ADR 0039" names them.
 
 ## Context
 
@@ -165,11 +165,11 @@ What a session read in a sample of 60 of the 107 pairs, by its own judgment and 
 
 One step is one pull request. A step that changes a screen gives an installer, and the maintainer tries it before the step is merged.
 
-1. **The mock-up and the maintainer's answer to it.** The page was given on 2026-12-14: https://claude.ai/artifact/5TL4gUNntMHCfsKsPYrswc, in `.scratch/mockup/bought-instead-mockup.html`. It has the question with "Yes" and "No", the three reasons, the list of "I bought something else", and "change". He answered the two questions that the page left open, in R4 and R14, and gave no answer to the page. It does not show the two rows of R14. Nothing of a screen is built before his answer.
+1. **The mock-up and the maintainer's answer to it.** Done on 2026-12-14: https://claude.ai/artifact/5TL4gUNntMHCfsKsPYrswc, in `.scratch/mockup/bought-instead-mockup.html`. It has the question with "Yes" and "No", the three reasons, the list of "I bought something else", and "change". He answered the two questions that the page left open, in R4 and R14. He then asked what happens when the suggestion is wrong: "That should force the app to make another attempt". That is R6, which the first page did not show; the second version asks about the next close purchase after a "No", and he said of it: "the mockup looks right". The page does not show the two rows of R14: step 5 has a mock-up of its own before it is built.
 2. **The rule and its run.** The kind word, the score and the choice of R2 and R3 as functions of the domain, with their tests, and the Runs table with the function of the program on the copy of his store. No screen and nothing in the store. R2, R3, R4.
 3. **The store.** The answers of the pairs and the purchase of a line, with tests at the seam of the store. No screen. R7, R11.
 4. **The question on the screen.** R1, R5, R6, R8, R9, R10, R12, R13, R17, R18.
-5. **Both products in the next order.** R14, R15, R16.
+5. **Both products in the next order.** R14, R15, R16. A mock-up of the two rows first.
 
 ## Open questions
 
@@ -184,4 +184,5 @@ One step is one pull request. A step that changes a screen gives an installer, a
 * **The two products as one item after a "Yes".** Not taken: R16. It fits a thing of the same maker in another form, and does not fit each close pair.
 * **Only the third reason, with no question.** His first words name it. He then chose that the program suggests the pair; the reason stays for a pair that the rule does not find.
 * **A list of pairs from the whole catalogue of the shop.** The maintainer asked: "what if we scraped all the items in freshdirect". Such a list would say nothing of a household and would know each product. Not taken; he said: "let's drop it". What was read on 2026-12-14, from the two texts that he copied out of his browser, because the site refuses a request of a program: the file for crawlers lets a crawler read the pages of the products and of the categories and names the sitemaps of both, and forbids the interface of the site, its search and its data files. The terms of use have no rule on crawlers; they let a person "view and download a single copy of the Contents solely for your own lawful, personal, non-commercial use", and say that the content is not to be copied, distributed or republished without a written permission and not to be used "in a networked computer environment". A list in a repository and in an installer is a copy that is given to others. This is the reading of a session and no advice of a lawyer.
+* **Three questions for a line at most.** Proposed by the session as a guard for a receipt with many purchases of one kind. Not taken; he said: "no limits". In the trial, of 1,172 lines that were not bought, 1,061 had no close purchase, 105 had one, 6 had two and none had more.
 * **A table of word vectors in the installer.** Not taken: some tens of megabytes for pairs with no shared word, and no pair of the trial needed it.
