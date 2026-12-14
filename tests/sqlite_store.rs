@@ -4143,3 +4143,131 @@ async fn two_names_of_weee_of_one_size_are_merged_by_the_merge_of_weee() {
         Err(ApplyError::Refused(MergeError::DifferentSizes(_, _)))
     ));
 }
+
+// ---------------------------------------------------------------------------------------------
+// The run of the rule of the close products over a store of a person (ADR 0042, the Runs).
+// ---------------------------------------------------------------------------------------------
+
+/// The run that fills the Runs table of ADR 0042, over a copy of the store of a person,
+/// outside the repository. For each of the latest 200 orders of the first grocer, the order
+/// list is the essentials of the habit rule that are not in stock on the day of the
+/// delivery, from the orders before it (each product of the habit rule when
+/// `QM_CLOSE_TRIAL_ALL_HABITS` is set); a line is not bought when the order has no product of that name, and a purchase is
+/// on no line when the list has no product of its name. The run prints counts and no name,
+/// unless `QM_CLOSE_TRIAL_NAMES` is set. The file is copied first, and the copy is read.
+/// Run: `QM_CLOSE_TRIAL_DATABASE=... cargo test --test sqlite_store close_rule_over -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore = "needs QM_CLOSE_TRIAL_DATABASE, a copy of the database file of a person"]
+async fn the_close_rule_over_a_local_store() {
+    use qrtrmastr::application::ports::Comparisons;
+    use qrtrmastr::domain::close::{WordWeights, questions};
+    use qrtrmastr::domain::ids::ProductId;
+    use qrtrmastr::domain::order_list::NamedProduct;
+    use qrtrmastr::domain::recommend::habit;
+    use qrtrmastr::domain::states::Grocer;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let given = std::env::var("QM_CLOSE_TRIAL_DATABASE").expect("QM_CLOSE_TRIAL_DATABASE is set");
+    let folder = tempfile::tempdir().expect("a folder");
+    let copy = folder.path().join("trial.sqlite");
+    std::fs::copy(given, &copy).expect("the file is copied");
+    let store = SqliteStore::open(&copy).await.expect("the copy opens");
+
+    let purchases = store.purchases(Grocer::FIRST).await.expect("purchases");
+    let ids: Vec<ProductId> = purchases
+        .iter()
+        .map(|purchase| purchase.product)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let named: BTreeMap<ProductId, NamedProduct> = store
+        .named_products(&ids)
+        .await
+        .expect("names")
+        .into_iter()
+        .map(|product| (product.id, product))
+        .collect();
+    let weights = WordWeights::of_names(
+        named
+            .values()
+            .map(|product| product.name.as_str())
+            .collect::<BTreeSet<_>>(),
+    );
+    let orders: Vec<_> = purchases
+        .iter()
+        .map(|purchase| (purchase.delivery_date, purchase.order_number.clone()))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    let all_habits = std::env::var("QM_CLOSE_TRIAL_ALL_HABITS").is_ok();
+    let (mut lines, mut asked, mut orders_asked) = (0_usize, 0_usize, 0_usize);
+    let mut by_score: BTreeMap<u16, usize> = BTreeMap::new();
+    let mut shown: Vec<(u16, String, String)> = Vec::new();
+    let latest = orders.iter().rev().take(200).rev();
+    let mut run = 0_usize;
+    for (day, number) in latest {
+        let before: Vec<_> = purchases
+            .iter()
+            .filter(|purchase| purchase.delivery_date < *day)
+            .cloned()
+            .collect();
+        let bought: BTreeSet<ProductId> = purchases
+            .iter()
+            .filter(|purchase| &purchase.order_number == number)
+            .map(|purchase| purchase.product)
+            .collect();
+        // The essentials that are not in stock: the rows that the screen ticks for the person.
+        let listed: BTreeSet<ProductId> = habit(&before, *day)
+            .into_iter()
+            .filter(|suggested| {
+                all_habits
+                    || (suggested.is_essential()
+                        && suggested.stocked_until.is_none_or(|until| until <= *day))
+            })
+            .map(|suggested| suggested.product)
+            .collect();
+        let name_of = |id: &ProductId| named.get(id).map(|product| product.name.to_lowercase());
+        let bought_names: BTreeSet<_> = bought.iter().filter_map(name_of).collect();
+        let listed_names: BTreeSet<_> = listed.iter().filter_map(name_of).collect();
+        // A product of the same name in another size is bought by R20 of ADR 0039.
+        let not_bought: Vec<NamedProduct> = listed
+            .iter()
+            .filter_map(|id| named.get(id))
+            .filter(|product| !bought_names.contains(&product.name.to_lowercase()))
+            .cloned()
+            .collect();
+        let unlisted: Vec<NamedProduct> = bought
+            .iter()
+            .filter_map(|id| named.get(id))
+            .filter(|product| !listed_names.contains(&product.name.to_lowercase()))
+            .cloned()
+            .collect();
+        let found = questions(&not_bought, &unlisted, &weights, &[]);
+        run += 1;
+        lines += not_bought.len();
+        let of_order = found.iter().flatten().count();
+        asked += of_order;
+        orders_asked += usize::from(of_order > 0);
+        for (wanted, question) in not_bought.iter().zip(&found) {
+            let Some(question) = question else { continue };
+            let score = question.closeness.thousandths();
+            *by_score.entry(score / 100).or_default() += 1;
+            if let Some(got) = named.get(&question.bought) {
+                shown.push((score, wanted.name.clone(), got.name.clone()));
+            }
+        }
+    }
+    println!(
+        "orders {run}, lines that were not bought {lines}, questions {asked}, orders with a question {orders_asked}"
+    );
+    for (tenth, count) in &by_score {
+        println!("score from 0.{tenth}: {count}");
+    }
+    if std::env::var("QM_CLOSE_TRIAL_NAMES").is_ok() {
+        shown.sort();
+        for (score, wanted, got) in shown {
+            println!("{score}\t{wanted}\t{got}");
+        }
+    }
+}
