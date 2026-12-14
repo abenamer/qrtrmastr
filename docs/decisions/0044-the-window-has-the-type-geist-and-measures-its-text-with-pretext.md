@@ -36,7 +36,7 @@ Until this record the window had no file of another party: its page, its style s
 
 ## Decision
 
-* **R1.** The window shall show its text in the type Geist, from a file that comes with the program. The window shall ask no server for a type. When the file cannot be read, the window shall use the type of the system, as before.
+* **R1.** The window shall show each text in the type Geist, in a field and on a button too, from a file that comes with the program. The window shall ask no server for a type. When the file cannot be read, the window shall use the type of the system, as before.
 * **R2.** The window shall come with a copy of the library Pretext, version 1.0.0, in `app/ui/vendor/pretext/`, with no file changed, with its licence, and with the address and the SHA-256 sum of the package that it was copied from.
 * **R3.** When the script draws the lines of "Your order", it shall take from the library, before a line is on the page: the width of the part before the name, so that a second row starts below the name; and the height of the line.
 * **R4.** The script shall lay the lines out for the one width of the column, 320 pixels (R13 of ADR 0043). The first form of this requirement made the column as wide as its widest row, which he asked for with the words "shrink wrap"; his later words, "lock the pinned div at a particular size at all times", take its place.

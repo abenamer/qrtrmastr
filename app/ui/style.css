@@ -17,6 +17,8 @@ html, body { height:100%; }
 /* The type of the window is Geist (SIL Open Font License 1.1, fonts/Geist-LICENSE.txt). The
    file comes with the program: the window asks no server for a font. */
 @font-face { font-family:"Geist"; src:url("fonts/Geist-Variable.woff2") format("woff2"); font-weight:100 900; font-style:normal; font-display:swap; }
+/* A field or a button has the type of the page, not the one of the system. */
+input, select, textarea, button { font-family:inherit; }
 body { margin:0; background:var(--panel); color:var(--ink); font:14.5px/1.45 "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 .app { display:grid; grid-template-columns:210px minmax(0,1fr); min-height:100vh; }
 nav { border-right:1px solid var(--line); padding:14px 10px; display:flex; flex-direction:column; gap:2px; background:var(--bg); }
@@ -132,10 +134,10 @@ h2 { font-size:14px; margin:24px 0 6px; text-transform:uppercase; letter-spacing
 .meal > .search, .meal > .paste { margin-top:10px; }
 .keptmark { margin-left:10px; font-size:12.5px; font-weight:400; color:var(--soft); }
 .search { display:flex; flex-wrap:wrap; gap:6px 8px; align-items:center; color:var(--soft); font-size:12.5px; }
-.term { all:unset; cursor:pointer; font:12px ui-monospace, Menlo, Consolas, monospace; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:2px 7px; color:var(--ink); }
+.term { all:unset; cursor:pointer; font-size:12px; background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:2px 7px; color:var(--ink); }
 .term:hover, .term:focus-visible { border-color:var(--accent); }
 .paste { display:flex; gap:8px; flex-wrap:wrap; }
-.paste input { flex:1 1 320px; min-width:0; font:13px ui-monospace, Menlo, Consolas, monospace; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:7px 10px; }
+.paste input { flex:1 1 320px; min-width:0; font-size:13px; color:var(--ink); background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:7px 10px; }
 .answer { border-radius:8px; padding:8px 11px; font-size:13px; }
 .answer.ok { background:var(--tint); color:var(--ink); }
 .answer.no { background:var(--warn-tint); color:var(--warn); }
