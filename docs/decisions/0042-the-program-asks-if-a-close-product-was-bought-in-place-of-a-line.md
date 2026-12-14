@@ -36,9 +36,9 @@ sources:
 
 ## Status
 
-Proposed on 2026-12-14. Nothing is built.
+Accepted by the maintainer on 2026-12-14, with the word "approved". Nothing is built.
 
-The maintainer decided the points of the Decision in a conversation with a session on 2026-12-14; his words are with each point. He answered the mock-up of step 1 on the same day: "the mockup looks right". He did not accept this text yet. The record changes R22 and R24 of [ADR 0039](/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md) and one point of what that record leaves out; the section "What changes in ADR 0039" names them.
+The maintainer decided the points of the Decision in a conversation with a session on 2026-12-14; his words are with each point. He answered the mock-up of step 1 on the same day: "the mockup looks right". Before he accepted the record he asked if the rule is word matching with no vectors and no model, and the session said what the rule does in three steps: the kind word of each name, a question only for two names with the same kind word, and the score of the shared words to choose among more than one. He said: "that's fine -- approved". The record changes R22 and R24 of [ADR 0039](/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md) and one point of what that record leaves out; the section "What changes in ADR 0039" names them.
 
 ## Context
 
