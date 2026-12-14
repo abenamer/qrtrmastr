@@ -4,7 +4,7 @@ title: The program compares the order list with the receipt
 description: The person says "I'm ready to order" and the ticked rows are stored as an order list; the window records when it is opened and asks the person to read new receipts; the next receipt is compared with the list, and the screen asks about each line of the list that the receipt does not have. What is stored, what is asked, the known limits, and the five steps.
 tags: [decision, recommendation, desktop, app]
 generated: { by: "process:claude-code", at: "2026-12-10T16:40:00Z" }
-updated: 2026-12-12
+updated: 2026-12-14
 sources:
   - id: screen
     resource: ../../app/ui/app.js
@@ -12,6 +12,9 @@ sources:
   - id: adapter
     resource: ../../src/adapters/app/mod.rs
     title: The inbound adapter of the window
+  - id: adr-0042
+    resource: 0042-the-program-asks-if-a-close-product-was-bought-in-place-of-a-line.md
+    title: ADR 0042, the program asks if a close product was bought in place of a line
   - id: adr-0038
     resource: 0038-the-program-asks-why-a-suggested-product-is-left-out.md
     title: ADR 0038, the program asks why a suggested product is left out
@@ -174,8 +177,8 @@ One step is one pull request. A step that changes the screen gives an installer,
 
 ## Open questions
 
-* **The match of R19 to R21.** He said: "this will require some more experience with the way receipts are made -- i think it's fine for now but real-world data is obviously needed". Some orders with the comparison answer it.
-* **The pairing of R13.** He doubts that it holds. Use answers it; the way out is a receipt for a list by hand, which is left out.
+* **The match of R19 to R21.** He said: "this will require some more experience with the way receipts are made -- i think it's fine for now but real-world data is obviously needed". Some orders with the comparison answer it. The first one, delivered on 2026-12-13 and read in a copy of his store on 2026-12-14: of eight lines, four were bought as their product and two in another size, each rightly; two were not on the receipt, and for each the receipt had a close product of another name on no line. R20 holds on that order, and no rule finds a close product: [ADR 0042](/decisions/0042-the-program-asks-if-a-close-product-was-bought-in-place-of-a-line.md) proposes one. The order had no line that the person typed, so it says nothing of R21.
+* **The pairing of R13.** He doubts that it holds. On 2026-12-14 he said of his first order with an order list: "Paired correctly"; six order lists of trials were set aside before it and got nothing. One order is one answer. Use answers it; the way out is a receipt for a list by hand, which is left out.
 
 ## Alternatives
 
