@@ -24,7 +24,7 @@ sources:
 
 ## Status
 
-Accepted by the maintainer on 2026-12-14, in a conversation with a session: his words are with each point. It is built in the pull request of [ADR 0043](/decisions/0043-the-person-sees-the-order-before-the-list-is-stored.md); the maintainer tries its installer before it is merged.
+Accepted by the maintainer on 2026-12-14, in a conversation with a session: his words are with each point. It is built in the pull request of [ADR 0043](/decisions/0043-the-person-sees-the-order-before-the-list-is-stored.md); the maintainer tried the installer and said "looks good", and it was merged on 2026-12-14 (pull request 115).
 
 ## Context
 
