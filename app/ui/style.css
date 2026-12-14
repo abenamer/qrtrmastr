@@ -82,9 +82,25 @@ h2 { font-size:14px; margin:24px 0 6px; text-transform:uppercase; letter-spacing
 .shop .row { grid-template-columns:minmax(0,1fr) auto auto; align-items:center; }
 .due .row { grid-template-columns:22px minmax(0,1fr) 84px 96px 78px; align-items:center; }
 .due .row.own { grid-template-columns:22px minmax(0,1fr) auto; }
+/* The screen "Next order" (ADR 0043): the lists on the left, and "Your order" in a column
+   that stays in view while the lists scroll. A row takes one line: the size is beside the
+   name, and the columns of the history are not on this screen. */
+.order-cols { display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:22px; align-items:start; }
+.order-main { min-width:0; }
+.order-main > h2:first-child { margin-top:0; }
+.due .row { grid-template-columns:22px minmax(0,1fr) 70px; padding:5px 0; row-gap:1px; }
+.due .row .recent, .due .row .last { display:none; }
+.due .row > div:not(.why):not(.said) { display:flex; flex-wrap:wrap; column-gap:8px; align-items:baseline; }
+.yours { position:sticky; top:14px; display:flex; flex-direction:column; gap:8px; max-height:calc(100vh - 28px); background:var(--tint); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
+.yours h2 { margin:0; color:var(--ink); }
+.yours ol { margin:0; padding:0; list-style:none; overflow:auto; min-height:0; display:flex; flex-direction:column; gap:1px; font-size:13.5px; }
+.yours li { padding:2px 6px; border-radius:5px; overflow-wrap:anywhere; }
+.yours li.fresh { animation:fresh 1.6s ease-out; }
+.yours .status { margin:0; }
+@keyframes fresh { from { background:var(--accent); color:var(--accent-ink); } to { background:transparent; } }
+@media (prefers-reduced-motion: reduce) { .yours li.fresh { animation:none; outline:2px solid var(--accent); } }
 .fields.add { margin-top:14px; }
 .fields select { font:inherit; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:8px; padding:7px 10px; min-width:0; }
-.copytext { width:100%; max-width:640px; font:inherit; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
 .meals .head, .meals .top { display:grid; grid-template-columns:minmax(0,1fr) 64px 64px 78px 92px; gap:10px; align-items:baseline; }
 .meals .head { padding:9px 0; }
 .meals .top .n { font-size:15px; font-weight:650; overflow-wrap:anywhere; }
@@ -139,10 +155,12 @@ button.tag:hover, button.tag:focus-visible { text-decoration:underline; }
   .eat .row { grid-template-columns:minmax(0,1fr) 56px 76px; }
   .eat.home .row { grid-template-columns:22px minmax(0,1fr) 56px 76px; }
   .eat .row .opt, .eat .row .places, .eat .row .last { display:none; }
-  .due .row { grid-template-columns:22px minmax(0,1fr) 70px; }
+  /* No room for a column: "Your order" is a bar that stays at the bottom. */
+  .order-cols { grid-template-columns:minmax(0,1fr); }
+  .yours { top:auto; bottom:8px; max-height:45vh; overflow:auto; }
+  .yours ol { overflow:visible; }
   .meals .head, .meals .top { grid-template-columns:minmax(0,1fr) 56px 76px; }
   .meals .places, .meals .last { display:none; }
-  .due .row .recent, .due .row .last { display:none; }
 }
 
 /* The tabs of the grocers (ADR 0041): plain text with a line under the open one. */

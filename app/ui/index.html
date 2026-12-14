@@ -39,37 +39,44 @@
           <button type="button" class="link" id="order-away-change">change</button>
           <button type="button" class="link" id="order-away-back">I'm back</button>
         </p>
-        <h2>Essentials</h2>
-        <div class="card due" id="order-essentials"></div>
-        <h2>Extras</h2>
-        <div class="card due" id="order-extras"></div>
-        <h2>Remember this?</h2>
-        <div class="card due" id="order-remember"></div>
-        <h2>Your additions</h2>
-        <div class="card due" id="order-additions"></div>
-        <div class="fields add">
-          <label for="order-item">Add an item</label>
-          <input type="text" id="order-item" autocomplete="off" maxlength="200">
-          <label for="order-reason">Why</label>
-          <select id="order-reason"></select>
+        <div class="order-cols">
+          <div class="order-main">
+            <h2>Essentials</h2>
+            <div class="card due" id="order-essentials"></div>
+            <h2>Extras</h2>
+            <div class="card due" id="order-extras"></div>
+            <h2>Remember this?</h2>
+            <div class="card due" id="order-remember"></div>
+            <h2>Your additions</h2>
+            <div class="card due" id="order-additions"></div>
+            <div class="fields add">
+              <label for="order-item">Add an item</label>
+              <input type="text" id="order-item" autocomplete="off" maxlength="200">
+              <label for="order-reason">Why</label>
+              <select id="order-reason"></select>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn quiet" id="order-add">Add to the next order</button>
+            </div>
+          </div>
+          <aside class="yours" id="order-yours" aria-labelledby="order-yours-title">
+            <h2 id="order-yours-title">Your order</h2>
+            <ol id="order-text"></ol>
+            <p class="status" id="order-none" hidden>No item is ticked. Tick the items that you want in this order.</p>
+            <p class="status" id="order-changed" role="status"></p>
+            <div class="actions" id="order-text-actions">
+              <button type="button" class="btn small quiet" id="order-text-copy">Copy the list</button>
+              <span class="status" id="order-text-copied" role="status"></span>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn" id="order-copy">I'm ready to order</button>
+              <button type="button" class="btn quiet" id="order-change" hidden>Change what I ordered</button>
+              <button type="button" class="btn quiet" id="order-another" hidden>Start another order</button>
+            </div>
+            <p class="status" id="order-copied" role="status"></p>
+            <p class="status" id="order-hint" hidden>The list is locked until its receipt is read. "Change what I ordered" is for the same order, not placed yet. "Start another order" is for a new delivery.</p>
+          </aside>
         </div>
-        <div class="actions">
-          <button type="button" class="btn quiet" id="order-add">Add to the next order</button>
-        </div>
-        <h2 id="order-yours-title">Your order</h2>
-        <textarea id="order-text" class="copytext" rows="2" readonly hidden aria-labelledby="order-yours-title"></textarea>
-        <p class="status" id="order-none" hidden>No item is ticked. Tick the items that you want in this order.</p>
-        <div class="actions" id="order-text-actions">
-          <button type="button" class="btn small quiet" id="order-text-copy">Copy the list</button>
-          <span class="status" id="order-text-copied" role="status"></span>
-        </div>
-        <div class="actions">
-          <button type="button" class="btn" id="order-copy">I'm ready to order</button>
-          <button type="button" class="btn quiet" id="order-change" hidden>Change what I ordered</button>
-          <button type="button" class="btn quiet" id="order-another" hidden>Start another order</button>
-          <span class="status" id="order-copied" role="status"></span>
-        </div>
-        <p class="status" id="order-hint" hidden>The list is locked until its receipt is read. "Change what I ordered" is for the same order, not placed yet. "Start another order" is for a new delivery.</p>
         <p class="status" id="order-stocked" hidden></p>
       </div>
     </section>

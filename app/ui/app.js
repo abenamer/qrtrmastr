@@ -162,6 +162,8 @@ function suggestedTick(row, label) {
       box.checked = !box.checked;
       box.disabled = false;
       // The tick is as it was: "Your order" too.
+      lastTick = null;
+      byId("order-changed").textContent = "";
       renderYourOrder();
     }
   });
@@ -286,6 +288,11 @@ function renderTabs(id, view, load) {
 }
 
 function renderOrder(view) {
+  // What the person did last is of one grocer: the tab of another one starts with none.
+  if (orderView && orderView.grocer !== view.grocer) {
+    lastTick = null;
+    byId("order-changed").textContent = "";
+  }
   orderView = view;
   const sub = byId("order-sub");
   const lists = byId("order-lists");
@@ -662,11 +669,17 @@ function renderOrdered(view) {
   renderYourOrder();
 }
 
-/** "Your order" (ADR 0043): each ticked row as one line of text, above "I'm ready to order",
- *  so that the person sees the order before they say that they are ready. The lines are the
- *  ones of the program: a row has the line that its order list then gets. While an order
- *  list holds the screen, the lines are the ones of that list. The text can be selected and
- *  copied; a copy stores nothing. */
+/** The lines of "Your order" as they are on the screen now, and what the person did last:
+ *  the line that a tick added lights up, and one sentence says what changed. */
+let yourOrderLines = null;
+let lastTick = null;
+
+/** "Your order" (ADR 0043): each ticked row as one line of text, in a part of the screen
+ *  that stays in view while the lists scroll, so that the person sees each tick at once and
+ *  sees the order before they say that they are ready. The lines are the ones of the
+ *  program: a row has the line that its order list then gets. While an order list holds
+ *  the screen, the lines are the ones of that list. The text can be selected and copied; a
+ *  copy stores nothing. */
 function renderYourOrder() {
   if (!orderView) return;
   const ordered = orderView.order_list !== null;
@@ -686,33 +699,66 @@ function renderYourOrder() {
   }
   byId("order-yours-title").textContent = (ordered ? "Your order, as you marked it: " : "Your order: ")
     + count(lines.length, "item", "items");
-  const text = byId("order-text");
-  text.value = lines.join("\n");
-  text.rows = Math.min(Math.max(lines.length, 2), 30);
-  text.hidden = lines.length === 0;
   byId("order-none").hidden = lines.length > 0;
   byId("order-text-actions").hidden = lines.length === 0;
+  // The screen is drawn again when the program answers a tick: the same lines are left as
+  // they are, so that the light of a new line is not started a second time.
+  const text = lines.join("\n");
+  if (text === yourOrderLines) return;
+  yourOrderLines = text;
   byId("order-text-copied").textContent = "";
+  const list = byId("order-text");
+  list.replaceChildren();
+  list.hidden = lines.length === 0;
+  for (const line of lines) {
+    const item = el("li", "", line);
+    if (lastTick && lastTick.added && lastTick.line === line) {
+      item.className = "fresh";
+      list.append(item);
+      item.scrollIntoView({ block: "nearest" });
+    } else {
+      list.append(item);
+    }
+  }
+  // The light is for the tick that the person made, one time.
+  lastTick = null;
+}
+
+/** The text of "Your order", one line for each item. */
+function yourOrderText() {
+  return yourOrderLines || "";
+}
+
+/** Selects the lines of "Your order", for a person who copies by hand. */
+function selectYourOrder() {
+  const range = document.createRange();
+  range.selectNodeContents(byId("order-text"));
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
 }
 
 // A tick that changes is in "Your order" at once, before the program answers.
 byId("order-lists").addEventListener("change", (event) => {
-  if (event.target instanceof HTMLInputElement && event.target.type === "checkbox") renderYourOrder();
+  const box = event.target;
+  if (!(box instanceof HTMLInputElement) || box.type !== "checkbox" || !box.dataset.list) return;
+  lastTick = { line: box.dataset.order, added: box.checked };
+  byId("order-changed").textContent = (box.checked ? "Added: " : "Taken off: ") + (box.dataset.line || box.dataset.order || "");
+  renderYourOrder();
 });
 
 /** Copies the text of "Your order". It stores nothing: only "I'm ready to order" stores the
- *  list. The text is selected, so that a person can copy it by hand when the window does
- *  not let the page write to the clipboard. */
+ *  list. When the window does not let the page write to the clipboard, the lines are
+ *  selected, so that a person can copy them by hand. */
 byId("order-text-copy").addEventListener("click", async () => {
-  const text = byId("order-text");
   const said = byId("order-text-copied");
-  text.select();
+  selectYourOrder();
   said.textContent = "Copy the selected text.";
   try {
-    await navigator.clipboard.writeText(text.value);
+    await navigator.clipboard.writeText(yourOrderText());
     said.textContent = "Copied.";
   } catch (error) {
-    // The selected text is what the person copies.
+    // The selected lines are what the person copies.
   }
 });
 
@@ -725,7 +771,6 @@ byId("order-copy").addEventListener("click", async () => {
   for (const box of document.querySelectorAll("#order-lists input[type=checkbox]")) {
     if (box.checked && box.dataset.list) ticked.push({ list: box.dataset.list, key: Number(box.dataset.key) });
   }
-  const text = byId("order-text");
   const said = byId("order-copied");
   if (ticked.length === 0) {
     said.textContent = "No item is ticked.";
@@ -733,13 +778,14 @@ byId("order-copy").addEventListener("click", async () => {
   }
   said.textContent = "";
   if (!(await changeOrder("ready_to_order", { ticked }))) return;
-  text.select();
+  byId("order-changed").textContent = "";
+  selectYourOrder();
   said.textContent = "List of " + count(ticked.length, "item", "items") + " saved. Copy the selected text.";
   try {
-    await navigator.clipboard.writeText(text.value);
+    await navigator.clipboard.writeText(yourOrderText());
     said.textContent = "List of " + count(ticked.length, "item", "items") + " saved and copied.";
   } catch (error) {
-    // The text below is what the person copies.
+    // The selected lines of "Your order" are what the person copies.
   }
 });
 

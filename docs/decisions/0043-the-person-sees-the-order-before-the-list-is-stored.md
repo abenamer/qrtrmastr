@@ -1,7 +1,7 @@
 ---
 type: Architecture Decision
 title: The person sees the order before the list is stored
-description: The screen "Next order" has a part "Your order" above "I'm ready to order", with each ticked row as one line of text, in the order of the list. It changes with each tick, and the person can copy it. The second text box below the control goes. What the record leaves out and the one step.
+description: The screen "Next order" has a part "Your order" that stays in view while the lists scroll, with each ticked row as one line of text and the control "I'm ready to order" below it. It changes with each tick and shows what changed, and the person can copy it. The rows of the lists take less height. What the record leaves out and the one step.
 tags: [decision, desktop, app]
 generated: { by: "process:claude-code", at: "2026-12-14T21:30:00Z" }
 updated: 2026-12-14
@@ -37,14 +37,18 @@ The maintainer, on 2026-12-14, after his first order with an order list: "i shou
 
 ## Decision
 
-* **R1.** The system shall show a part "Your order" on the screen "Next order", above the control "I'm ready to order", with the number of the ticked rows and one line of text for each ticked row: its quantity and its text, as `3 x Whole Milk (1/2 gallon)`.
+* **R1.** The system shall show a part "Your order" on the screen "Next order", with the number of the ticked rows and one line of text for each ticked row: its quantity and its text, as `3 x Whole Milk (1/2 gallon)`. The control "I'm ready to order" is in that part, below the lines.
 * **R2.** The lines shall be in the order of the lists of the screen: the essentials, the extras, the reminders, the additions. A row is one line.
 * **R3.** The line of a row shall be the line that the order list has for that row after "I'm ready to order". The program writes it; the page writes no line of its own.
 * **R4.** When the person puts a tick on a row or takes it off, the system shall change "Your order" at once.
+* **R10.** The part "Your order" shall stay in view while the person scrolls the lists: a column beside the lists in a wide window, and a bar at the bottom in a narrow one. The maintainer, after the first installer of this record, where the part was below the lists: "is it possible to make the your order list available for the user to see like as a locked portion of the page while the user is making their order", and: "i want to make sure user sees the changes when they tick or untick items -- it's more of a UX feedback issue than a infromation architecture problem".
+* **R11.** When a tick adds a line, the system shall mark that line for a moment, and shall say in one sentence below the lines what the person did last: "Added: …" or "Taken off: …".
+* **R12.** The rows of the lists of this screen shall not have the columns "In last 20" and "Last bought": the column of "Your order" takes their place. The mock-up had none of the two, and he said of it: "yeah that is really good".
 * **R5.** The person shall be able to select the text and copy it, and the system shall offer the control "Copy the list". The maintainer: "the old list was copy and paste able into text -- can this be the same way". A copy stores nothing and locks no row.
 * **R6.** While no row has a tick, the system shall say so in the place of the text, and shall offer no copy.
 * **R7.** While an order list holds the screen, "Your order" shall have the lines of that list.
-* **R8.** The system shall show the text of the lines in one place only: the box below the control goes. The maintainer: "drop the second box". After "I'm ready to order" the system copies the text and selects it, as before this record.
+* **R9.** A row of a list of the screen "Next order" shall have its size beside its name and not below it, with less space above and below the row. The maintainer, when he tried the installer of this record: "is it possible to reduce the vertical whitespace between the orders and within the orders themselves -- it's too much scrolling once you get over ten items". A row with an answer keeps a second line for the answer.
+* **R8.** The system shall show the text of the lines in one place only: the box below the control goes, and the lines of "Your order" are no text box. The maintainer: "drop the second box". After "I'm ready to order" the system copies the text and selects it, as before this record.
 
 ## What the record leaves out
 
@@ -55,7 +59,7 @@ The maintainer, on 2026-12-14, after his first order with an order list: "i shou
 ## What could go wrong
 
 1. A line of "Your order" is not the line that is stored. R3: each row of the view has its line from the program, and a test compares the lines of the rows with the lines of the list that is then stored.
-2. The text of a row has a character that a page obeys. The text is the value of a text box and never a part of the page.
+2. The text of a row has a character that a page obeys. Each line goes into the page as text and never as HTML.
 3. A tick that the program refuses, while an order list holds the screen. The rows are locked then, and "Your order" has the lines of the list (R7).
 
 ## How each requirement is tested
@@ -63,17 +67,17 @@ The maintainer, on 2026-12-14, after his first order with an order list: "i shou
 | Requirement | Seam | The observation that passes or fails |
 | --- | --- | --- |
 | R3 | `App`, in `tests/app.rs` | With each row of the screen ticked, an addition among them, the lines of the rows of the view are the lines of the order list that "I'm ready to order" then gives, in the same order. |
-| R1, R2, R4, R5, R6, R7, R8 | The screen, in a browser without a window and with a stand-in for the program, and by hand in the installer | The part has the lines of the ticked rows in the order of the lists; a tick changes it at once; with no tick it says so and has no copy; after the control it has the lines of the list, and no second box is there. |
+| R1, R2, R4 to R12 | The screen, in a browser without a window and with a stand-in for the program, and by hand in the installer | The part has the lines of the ticked rows in the order of the lists; a tick changes it at once, before the program answers, with the mark on the new line and the sentence; after the control it has the lines of the list; the part has the position that stays in view; a row has its size beside its name. |
 
 ## Consequences
 
 * For the person: the order is on the screen before it is marked as ordered, and can be copied at each time.
-* For the view: each row of the essentials, the extras, the reminders and the additions has one more text, its line. No new method of `App`, no new command of the shell, nothing in the store.
+* For the view: each row of the essentials, the extras, the reminders and the additions has one more text, its line. The view still has how often and when a product was bought; the page of this screen no longer shows the two (R12). No new method of `App`, no new command of the shell, nothing in the store.
 * For ADR 0039: R2 of that record said that the system shows the text of the lines after the control. The text is there before, in "Your order", and stays there after.
 
 ## The steps
 
-1. **The mock-up, the answer and the part.** Done on 2026-12-14, one pull request. The mock-up: https://claude.ai/artifact/J37sX2neUBue77txBHHvbX, in `.scratch/mockup/order-preview-mockup.html`. Its first version had the lines as a list of the page; he asked for text that can be copied, saw the second version, and answered the question of the session on the second box with "drop the second box". He gave no other answer to the page, and the session took that as his answer. The session ran the page of the window in Chromium without a window, with a stand-in for the program: the part had the lines in each state that R1 to R8 name. What this step does not have: no one saw it in the window before the pull request; the installer of the pull request is its first run.
+1. **The mock-up, the answer and the part.** Done on 2026-12-14, one pull request. The mock-up: https://claude.ai/artifact/J37sX2neUBue77txBHHvbX, in `.scratch/mockup/order-preview-mockup.html`. Its first version had the lines as a list of the page; he asked for text that can be copied, saw the second version, and answered the question of the session on the second box with "drop the second box". He gave no other answer to the page, and the session took that as his answer. The session ran the page of the window in Chromium without a window, with a stand-in for the program: the part had the lines in each state that R1 to R8 name. What this step does not have: no one saw it in the window before the pull request; the installer of the pull request is its first run. R9 came on the same day, into the same pull request: he saw two pictures of the screen from that browser, the rows of today and the rows with less height, and said: "tight enough and add". Then he asked for the part to stay in view, saw a second mock-up, https://claude.ai/artifact/BWLXCR9ZXFgkZph12b9ReR, in `.scratch/mockup/order-panel-mockup.html`, and said: "yeah that is really good". R10 to R12 are from it. The session asked if the two columns of R12 can go, and took that answer as a yes to it; they come back with one rule of the style sheet. The second installer of the pull request has all of it, and no one saw that one in the window before it.
 
 ## Alternatives
 
