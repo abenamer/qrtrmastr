@@ -3,6 +3,7 @@
 use jiff::civil::Date;
 
 use super::ports::{Catalog, GroceryStore, ProductLabel, ShoppingList, StoreError};
+use crate::domain::ids::ProductId;
 use crate::domain::list::Addition;
 use crate::domain::pack::pack_amount;
 use crate::domain::recommend::{
@@ -269,6 +270,44 @@ impl<S: GroceryStore + Catalog + ShoppingList> Due<S> {
             additions: self.store.open_additions(self.grocer).await?,
             stocked,
         })
+    }
+
+    /// What the habit rule counted for each of `products`, with its label: the rows of the
+    /// second products of the pairs of ADR 0042 (R14), which the lists of the habit rule
+    /// can leave out. A product with no purchase in the orders that the rule reads, a
+    /// muted product and a product whose last purchase is a stock that lasts past `as_of`
+    /// have no row. The rows are in the order of `products`.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Due::run_habit`], without the one of the additions.
+    pub async fn habit_rows_of(
+        &self,
+        products: &[ProductId],
+        as_of: Date,
+    ) -> Result<Vec<HabitRow>, StoreError> {
+        if products.is_empty() {
+            return Ok(Vec::new());
+        }
+        let purchases = self.store.purchases(self.grocer).await?;
+        let muted = self.store.muted_products().await?;
+        let labels = self.store.product_labels(self.grocer).await?;
+        let counted = habit(&purchases, as_of);
+        Ok(products
+            .iter()
+            .filter(|product| !muted.contains(product))
+            .filter_map(|product| {
+                let recommendation = counted
+                    .iter()
+                    .find(|r| r.product == *product && r.stocked_until.is_none())?
+                    .clone();
+                let product = labels.iter().find(|label| label.id == *product)?.clone();
+                Some(HabitRow {
+                    product,
+                    recommendation,
+                })
+            })
+            .collect())
     }
 
     /// The simple rule: in at least half of all orders and missing from the last one.

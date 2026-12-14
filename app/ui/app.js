@@ -186,7 +186,9 @@ function renderOrderRows(id, rows, ticked, view, none) {
     el("span", "num last", "Last bought"), el("span", "num", "Qty"));
   list.append(head);
   for (const row of rows) {
-    const line = el("div", "row");
+    // The second product of a pair (ADR 0042): a row directly below the first, with "or".
+    const other = row.pair_of !== null && row.pair_of !== undefined;
+    const line = el("div", other ? "row other" : "row");
     const label = row.quantity + " x " + fullName(row);
     // An essential has the tick of the program, and an extra the tick of the person. Each
     // asks why when the person takes the tick off.
@@ -203,12 +205,20 @@ function renderOrderRows(id, rows, ticked, view, none) {
     box.dataset.list = id === "order-essentials" ? "essentials" : "extras";
     box.dataset.key = row.product;
     box.dataset.order = row.line;
-    line.append(box, nameCell(row.name, row.size),
+    const name = nameCell(row.name, row.size);
+    if (other) name.prepend(el("span", "or", "or"));
+    line.append(box, name,
       el("span", "num recent", row.in_recent), el("span", "num last", shortDay(row.last_bought, view.as_of)),
       el("span", "num", row.quantity));
     if (row.left_out !== null) {
-      const asks = row.left_out.value === null || changing.has(row.product);
-      line.append(asks ? whyLine(row, view) : saidLine(row));
+      // With the other one of its pair in the order, a tick that is off asks no "Why?".
+      // A reason that the row has already is shown, with "change", as on any row.
+      if (row.pair_ordered && row.left_out.value === null && !changing.has(row.product)) {
+        line.append(el("div", "said", "The other one of the pair is in your order."));
+      } else {
+        const asks = row.left_out.value === null || changing.has(row.product);
+        line.append(asks ? whyLine(row, view) : saidLine(row));
+      }
     }
     list.append(line);
   }

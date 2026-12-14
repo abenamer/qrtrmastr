@@ -990,6 +990,75 @@ pub struct OrderRowView {
     pub line: String,
     /// The answer of the person who took the tick off; `null` while the tick is on.
     pub left_out: Option<LeftOutView>,
+    /// The number of the product of the row above, when the person said that the two were
+    /// bought one for the other (ADR 0042, R14); `null` for any other row. The page shows
+    /// such a row as the second one of a pair.
+    pub pair_of: Option<i64>,
+    /// Whether the tick of this row is off and another product of its pair has its tick
+    /// in the same list: the page asks no "Why?" then (R15).
+    pub pair_ordered: bool,
+}
+
+/// Puts the second product of each pair with a "Yes" directly below the first one, in the
+/// list of the habit rule that has the first one (ADR 0042, R14). `partners` are the rows
+/// of the products that no list has. A product is put in one time, below the first row of
+/// a pair of it, and it leaves the reminders.
+fn with_pair_rows(
+    report: &mut HabitReport,
+    pairs: &[(ProductId, ProductId)],
+    partners: &[HabitRow],
+) {
+    let mut placed: Vec<ProductId> = Vec::new();
+    for list in [&mut report.essentials, &mut report.extras] {
+        let mut rows = Vec::with_capacity(list.len());
+        for row in list.drain(..) {
+            let id = row.product.id;
+            rows.push(row);
+            for partner in partners {
+                let other = partner.product.id;
+                if is_pair(pairs, id, other) && !placed.contains(&other) {
+                    placed.push(other);
+                    rows.push(partner.clone());
+                }
+            }
+        }
+        *list = rows;
+    }
+    report
+        .remember
+        .retain(|row| !placed.contains(&row.product.id));
+}
+
+/// Whether the person said "Yes" for the two products, in one direction or the other.
+fn is_pair(pairs: &[(ProductId, ProductId)], one: ProductId, other: ProductId) -> bool {
+    pairs.contains(&(one, other)) || pairs.contains(&(other, one))
+}
+
+/// Marks the rows of one list of the next order that are pairs: a row below the row of its
+/// pair, and, where the program keeps the ticks, a row with no tick while a row of its pair
+/// has one. The page keeps the ticks of the extras, so no row of them is marked as a row
+/// whose pair is in the order.
+fn mark_pairs(rows: &mut [OrderRowView], pairs: &[(ProductId, ProductId)], program_ticks: bool) {
+    let pair = |one: i64, other: i64| match (ProductId::new(one), ProductId::new(other)) {
+        (Ok(one), Ok(other)) => is_pair(pairs, one, other),
+        _ => false,
+    };
+    let ticked: Vec<i64> = rows
+        .iter()
+        .filter(|row| row.left_out.is_none())
+        .map(|row| row.product)
+        .collect();
+    // The first row of a pair can have more than one second row below it.
+    let mut first: Option<i64> = None;
+    for row in rows {
+        row.pair_of = first.filter(|first| pair(*first, row.product));
+        row.pair_ordered = program_ticks
+            && row.left_out.is_some()
+            && ticked.iter().any(|other| pair(*other, row.product));
+        if row.pair_of.is_none() {
+            first = Some(row.product);
+        }
+    }
 }
 
 /// One product of "Remember this?".
@@ -1128,6 +1197,8 @@ impl OrderRowView {
         // Without zeros at its end: 1.56 and not 1.560.
         let amount = row.recommendation.typical_quantity.as_decimal().normalize();
         Self {
+            pair_of: None,
+            pair_ordered: false,
             line: line_of(&quantity_text(row), &full_name(&row.product)),
             product: id.get(),
             left_out: why.answer(*id).map(|answer| match answer {
@@ -1739,7 +1810,7 @@ impl App {
             let close = self.close_products(grocer, &open).await?;
             differences.push(DifferencesView::of(&open, list.as_ref(), &report, &close));
         }
-        Ok(NextOrderView::of(
+        let mut view = NextOrderView::of(
             &report,
             &why,
             sync,
@@ -1747,8 +1818,11 @@ impl App {
             waiting,
             placed_question,
             differences,
-        )
-        .with_tabs(self.tabs(grocer).await?))
+        );
+        let pairs = self.yes_pairs(grocer).await?;
+        mark_pairs(&mut view.essentials, &pairs, true);
+        mark_pairs(&mut view.extras, &pairs, false);
+        Ok(view.with_tabs(self.tabs(grocer).await?))
     }
 
     /// The grocer whose tab is open.
@@ -1806,10 +1880,51 @@ impl App {
                 .unsigned_abs(),
         };
         // The habit rule does not read the settings of the gap rule.
-        Ok(Due::new(self.store.clone(), Thresholds::default())
-            .for_grocer(grocer)
-            .run_habit(options, as_of)
-            .await?)
+        let due = Due::new(self.store.clone(), Thresholds::default()).for_grocer(grocer);
+        let mut report = due.run_habit(options, as_of).await?;
+        // The second product of a pair with a "Yes" is a row below the first (ADR 0042, R14).
+        let pairs = self.yes_pairs(grocer).await?;
+        if !pairs.is_empty() {
+            let listed: Vec<ProductId> = report
+                .essentials
+                .iter()
+                .chain(&report.extras)
+                .map(|row| row.product.id)
+                .collect();
+            let wanted: Vec<ProductId> = pairs
+                .iter()
+                .flat_map(|(one, other)| [(*one, *other), (*other, *one)])
+                .filter(|(first, second)| listed.contains(first) && !listed.contains(second))
+                .map(|(_, second)| second)
+                .collect();
+            // Another size of a product of a list is in the row of that product already.
+            let partners: Vec<HabitRow> = due
+                .habit_rows_of(&wanted, as_of)
+                .await?
+                .into_iter()
+                .filter(|partner| {
+                    !report
+                        .essentials
+                        .iter()
+                        .chain(&report.extras)
+                        .any(|row| row.product.display_name == partner.product.display_name)
+                })
+                .collect();
+            with_pair_rows(&mut report, &pairs, &partners);
+        }
+        Ok(report)
+    }
+
+    /// The pairs of products of a grocer whose latest answer is "Yes" (ADR 0042).
+    async fn yes_pairs(&self, grocer: Grocer) -> Result<Vec<(ProductId, ProductId)>, AppError> {
+        Ok(self
+            .store
+            .pair_answers(grocer)
+            .await?
+            .into_iter()
+            .filter(|verdict| verdict.answer == PairAnswer::Yes)
+            .map(|verdict| (verdict.one, verdict.other))
+            .collect())
     }
 
     /// Refuses a change of the next order while an order list holds the screen (R3 of
@@ -2818,6 +2933,99 @@ mod tests {
     }
 
     #[test]
+    fn the_second_product_of_a_pair_is_a_row_below_the_first_and_asks_no_why_alone() {
+        let id = |n| ProductId::new(n).expect("an id");
+        let name = |n, text| label(n, text, None, SoldBy::Each);
+        let mut report = HabitReport {
+            as_of: date(2026, 12, 2),
+            orders: 40,
+            essentials: vec![row(name(1, "Maple Sausage"), 16, 20, "2", None)],
+            extras: vec![
+                row(name(2, "Wild Tomatoes"), 7, 20, "1", None),
+                row(name(3, "Butter"), 6, 20, "1", None),
+            ],
+            remember: vec![ReminderRow {
+                product: name(5, "Campari Tomatoes"),
+                reminder: Reminder {
+                    product: id(5),
+                    orders_with_product: 2,
+                    last_bought: date(2026, 10, 14),
+                    last_price: Money::from_cents(399),
+                },
+            }],
+            seed: 9,
+            additions: Vec::new(),
+            stocked: Vec::new(),
+        };
+        // Sausage 1 and 4 are a pair, stored the other way round; tomatoes 2 are a pair
+        // with 5 and with 8; 6 is the partner of no row of a list.
+        let pairs = [
+            (id(4), id(1)),
+            (id(2), id(5)),
+            (id(8), id(2)),
+            (id(6), id(7)),
+        ];
+        let partners = [
+            row(name(4, "Organic Maple Sausage"), 1, 20, "1", None),
+            row(name(5, "Campari Tomatoes"), 2, 20, "1", None),
+            row(name(6, "Paper Towels"), 1, 20, "1", None),
+            row(name(8, "Grape Tomatoes"), 1, 20, "1", None),
+        ];
+        with_pair_rows(&mut report, &pairs, &partners);
+        let ids = |rows: &[HabitRow]| rows.iter().map(|r| r.product.id.get()).collect::<Vec<_>>();
+        assert_eq!(ids(&report.essentials), [1, 4]);
+        assert_eq!(ids(&report.extras), [2, 5, 8, 3]);
+        // The product that is a row now is no reminder.
+        assert!(report.remember.is_empty());
+
+        // The rows as the screen has them: the second one names the first, and no other
+        // row names one.
+        let why = WhyState::empty(report.as_of);
+        let mut rows: Vec<OrderRowView> = report
+            .extras
+            .iter()
+            .map(|row| OrderRowView::of(row, &why))
+            .collect();
+        mark_pairs(&mut rows, &pairs, true);
+        // Each second row names the first row of its pair, also the one that is not
+        // directly below it.
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.pair_of, r.pair_ordered))
+                .collect::<Vec<_>>(),
+            [
+                (None, false),
+                (Some(2), false),
+                (Some(2), false),
+                (None, false)
+            ]
+        );
+        // The tick of one of the pair is off and another one has its tick: no "Why?". A
+        // row of no pair asks as before.
+        let off = || {
+            Some(LeftOutView {
+                value: None,
+                phrase: "no reason given".to_owned(),
+            })
+        };
+        rows[1].left_out = off();
+        rows[3].left_out = off();
+        mark_pairs(&mut rows, &pairs, true);
+        assert_eq!(
+            rows.iter().map(|r| r.pair_ordered).collect::<Vec<_>>(),
+            [false, true, false, false]
+        );
+        // Where the page keeps the ticks, the program marks no row so.
+        mark_pairs(&mut rows, &pairs, false);
+        assert!(rows.iter().all(|r| !r.pair_ordered));
+        // With each tick of the pair off, each row asks.
+        rows[0].left_out = off();
+        rows[2].left_out = off();
+        mark_pairs(&mut rows, &pairs, true);
+        assert!(rows.iter().all(|r| !r.pair_ordered));
+    }
+
+    #[test]
     fn the_screen_of_the_next_order_has_each_list_of_the_report_as_a_person_reads_it() {
         let milk = label(1, "Whole Milk", Some("1/2 gallon"), SoldBy::Each);
         let chops = label(2, "Pork Chop", None, SoldBy::Weight);
@@ -2868,10 +3076,12 @@ mod tests {
                 "extras": [
                     { "product": 1, "name": "Whole Milk", "size": "1/2 gallon", "in_recent": 16,
                       "line": "3 x Whole Milk (1/2 gallon)",
-                      "last_bought": "2026-11-23", "quantity": "3", "left_out": null },
+                      "last_bought": "2026-11-23", "quantity": "3", "left_out": null,
+                      "pair_of": null, "pair_ordered": false },
                     { "product": 2, "name": "Pork Chop", "size": null, "in_recent": 7,
                       "line": "2.63 lb x Pork Chop",
-                      "last_bought": "2026-11-23", "quantity": "2.63 lb", "left_out": null },
+                      "last_bought": "2026-11-23", "quantity": "2.63 lb", "left_out": null,
+                      "pair_of": null, "pair_ordered": false },
                 ],
                 "remember": [
                     { "product": 4, "name": "Chunky Salsa", "size": "15.5 oz", "orders": 22,

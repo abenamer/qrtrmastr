@@ -1168,22 +1168,22 @@ async fn the_next_order_is_empty_at_first_and_has_the_products_of_an_order_after
         view["essentials"],
         serde_json::json!([
             { "product": 1, "name": "Lactaid 100% Lactose-Free Whole Milk, Carton", "size": "1/2 gallon",
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "3", "left_out": null,
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "3", "left_out": null, "pair_of": null, "pair_ordered": false,
               "line": "3 x Lactaid 100% Lactose-Free Whole Milk, Carton (1/2 gallon)" },
             { "product": 2, "name": "Organic Large Brown Eggs", "size": "12 Count",
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1", "left_out": null,
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1", "left_out": null, "pair_of": null, "pair_ordered": false,
               "line": "1 x Organic Large Brown Eggs (12 Count)" },
             { "product": 3, "name": "Beefsteak Tomatoes, Large", "size": null,
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1.06 lb", "left_out": null,
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1.06 lb", "left_out": null, "pair_of": null, "pair_ordered": false,
               "line": "1.06 lb x Beefsteak Tomatoes, Large" },
             { "product": 4, "name": "Ark Foods Green Shishito Peppers", "size": "approx. 8oz",
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "2", "left_out": null,
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "2", "left_out": null, "pair_of": null, "pair_ordered": false,
               "line": "2 x Ark Foods Green Shishito Peppers (approx. 8oz)" },
             { "product": 5, "name": "Lime Seltzer", "size": "6 pk, 12 fl oz",
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1", "left_out": null,
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1", "left_out": null, "pair_of": null, "pair_ordered": false,
               "line": "1 x Lime Seltzer (6 pk, 12 fl oz)" },
             { "product": 6, "name": "Oven Roasted Turkey Breast, Sliced", "size": null,
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "0.52 lb", "left_out": null,
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "0.52 lb", "left_out": null, "pair_of": null, "pair_ordered": false,
               "line": "0.52 lb x Oven Roasted Turkey Breast, Sliced" },
         ])
     );
@@ -3087,6 +3087,80 @@ async fn a_close_purchase_is_asked_about_and_the_answers_are_of_the_pair() {
         .await
         .expect_err("a line that was bought as another item");
     assert!(matches!(error, AppError::NoOrderList), "{error:?}");
+}
+
+#[tokio::test]
+async fn two_rows_of_a_pair_with_a_yes_are_marked_and_one_tick_off_asks_no_why() {
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, _) = an_app_with_an_order(folder.path()).await;
+    let store = SqliteStore::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    let day = jiff::civil::date(2026, 3, 10);
+    let before = app.next_order(day).await.expect("the screen");
+    let (first, second, third) = (
+        before.essentials[0].product,
+        before.essentials[1].product,
+        before.essentials[2].product,
+    );
+    assert!(before.essentials.iter().all(|row| row.pair_of.is_none()));
+    // The person said "Yes" for the first two rows, with the second one on the list.
+    let answer = "insert into product_pair_answers \
+           (grocer, listed_product_id, bought_product_id, answer, score_thousandths, source, answered_at) \
+         values ('freshdirect', ?1, ?2, ?3, 400, 'question', 't')";
+    sqlx::query(answer)
+        .bind(second)
+        .bind(first)
+        .bind("yes")
+        .execute(store.pool())
+        .await
+        .expect("an answer");
+
+    let paired = app.next_order(day).await.expect("the screen");
+    let marks = |view: &qrtrmastr::adapters::app::NextOrderView| {
+        view.essentials
+            .iter()
+            .take(3)
+            .map(|row| (row.product, row.pair_of, row.pair_ordered))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        marks(&paired),
+        [
+            (first, None, false),
+            (second, Some(first), false),
+            (third, None, false)
+        ]
+    );
+    // The tick of the second one is off: the first one is in the order, so no "Why?".
+    let off = app
+        .leave_out_of_next_order(second, day)
+        .await
+        .expect("the tick is off");
+    assert_eq!(marks(&off)[1], (second, Some(first), true));
+    // The tick of a row of no pair is off: it asks as before.
+    let other = app
+        .leave_out_of_next_order(third, day)
+        .await
+        .expect("the tick is off");
+    assert_eq!(marks(&other)[2], (third, None, false));
+    // Each tick of the pair is off: each row asks.
+    let both = app
+        .leave_out_of_next_order(first, day)
+        .await
+        .expect("the tick is off");
+    assert!(marks(&both).iter().all(|(_, _, ordered)| !ordered));
+    // A "No" after it: the two are rows of no pair again.
+    sqlx::query(answer)
+        .bind(first)
+        .bind(second)
+        .bind("no")
+        .execute(store.pool())
+        .await
+        .expect("an answer");
+    let apart = app.next_order(day).await.expect("the screen");
+    assert!(apart.essentials.iter().all(|row| row.pair_of.is_none()));
 }
 
 #[tokio::test]
