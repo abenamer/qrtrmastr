@@ -37,7 +37,7 @@ use crate::application::meals::ParseMeals;
 use crate::application::migrate::Migrate;
 use crate::application::order_list::ReadyToOrder;
 use crate::application::parse::ParsePending;
-use crate::application::ports::{Comparisons, OrderLists, Usage};
+use crate::application::ports::{Catalog, Comparisons, NewPairAnswer, OrderLists, Usage};
 use crate::application::ports::{
     KeptRecipes, MailSource, MailStream, PageError, ProductLabel, RawMessageStore, RecipePages,
     ShopChoices, StoreError,
@@ -45,13 +45,14 @@ use crate::application::ports::{
 use crate::application::recipe_kept::{RecipeError, Recipes};
 use crate::application::recommend::{Due, HabitOptions, HabitReport, HabitRow, ReminderRow};
 use crate::domain::basket::is_the_thing;
+use crate::domain::close::{self, WordWeights};
 use crate::domain::eaten::{Eaten, OptionCount};
 use crate::domain::ids::{AdditionId, OrderListId, ProductId};
 use crate::domain::leave_out::{Answer, DaysAway, DaysAwayError};
 use crate::domain::list::{Addition, ItemText, ItemTextError};
 use crate::domain::meal::MealName;
 use crate::domain::order_list::{
-    NewOrderList, OpenDifferences, OrderLine, OrderLineError, StoredOrderList,
+    NamedProduct, NewOrderList, OpenDifferences, OrderLine, OrderLineError, StoredOrderList,
 };
 use crate::domain::recipe::RecipeBook;
 use crate::domain::recipe_page::{
@@ -59,8 +60,8 @@ use crate::domain::recipe_page::{
 };
 use crate::domain::recommend::{Thresholds, days_between};
 use crate::domain::states::{
-    AddReason, Grocer, LeaveOutReason, ListOrigin, NotBoughtAnswer, Platform, SetAside, SoldBy,
-    SyncKind,
+    AddReason, Grocer, LeaveOutReason, ListOrigin, NotBoughtAnswer, PairAnswer, PairSource,
+    Platform, SetAside, SoldBy, SyncKind,
 };
 use crate::domain::usage::SyncLine;
 
@@ -709,6 +710,40 @@ pub struct DifferencesView {
     pub all_lines: Vec<SeenLineView>,
     /// The lines, in the order of the list.
     pub lines: Vec<NotBoughtView>,
+    /// The purchases of the receipt that were on no line and that no line was bought by:
+    /// the list of "I bought something else" (ADR 0042, R13).
+    pub unlisted: Vec<PurchaseView>,
+}
+
+/// A purchase of a receipt that was on no line of its order list.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct PurchaseView {
+    /// The number of the product, which the page gives back.
+    pub product: i64,
+    /// The name of the product with its size: `Soy Milk (1/2 gallon)`.
+    pub name: String,
+}
+
+impl PurchaseView {
+    fn of(product: &NamedProduct) -> Self {
+        Self {
+            product: product.id.get(),
+            name: match &product.size {
+                Some(size) => format!("{} ({size})", product.name),
+                None => product.name.clone(),
+            },
+        }
+    }
+}
+
+/// What the rule of the close products gives one compared order list (ADR 0042): the
+/// purchases on no line with their names, and the question of each line that has one.
+#[derive(Debug, Default)]
+struct CloseProducts {
+    /// Each purchase on no line of the receipt.
+    unlisted: Vec<NamedProduct>,
+    /// The number of a line and the purchase that the program asks about.
+    questions: Vec<(i64, ProductId)>,
 }
 
 /// One line that was on the order list and not on the receipt.
@@ -720,6 +755,15 @@ pub struct NotBoughtView {
     pub text: String,
     /// The answer of the person; `null` when none was given.
     pub answer: Option<ReasonView>,
+    /// The purchase of "Did you buy A instead?" (ADR 0042, R1); `null` when no purchase on
+    /// no line is close, or the line has an answer or a purchase.
+    pub question: Option<PurchaseView>,
+    /// The purchase that the person said the line was bought by; `null` for none. The
+    /// control "change" asks about it again (R10).
+    pub bought_instead: Option<PurchaseView>,
+    /// Whether the line has a product. Only such a line takes a purchase of the list of "I
+    /// bought something else".
+    pub can_pick: bool,
     /// Where the item is in the next order: `essential` when its product is an essential,
     /// `added` when an addition has it; `null` when the person can add it.
     pub in_next_order: Option<String>,
@@ -748,8 +792,31 @@ fn answer_view(answer: NotBoughtAnswer) -> ReasonView {
 }
 
 impl DifferencesView {
-    fn of(open: &OpenDifferences, list: Option<&StoredOrderList>, report: &HabitReport) -> Self {
+    fn of(
+        open: &OpenDifferences,
+        list: Option<&StoredOrderList>,
+        report: &HabitReport,
+        close: &CloseProducts,
+    ) -> Self {
+        let purchase = |id: ProductId| {
+            close
+                .unlisted
+                .iter()
+                .find(|product| product.id == id)
+                .map(PurchaseView::of)
+        };
         Self {
+            unlisted: close
+                .unlisted
+                .iter()
+                .filter(|product| {
+                    !open
+                        .lines
+                        .iter()
+                        .any(|line| line.bought_instead == Some(product.id))
+                })
+                .map(PurchaseView::of)
+                .collect(),
             list: open.list.get(),
             saved_on: open.saved_on.to_string(),
             title: list.map(order_title).unwrap_or_default(),
@@ -759,7 +826,10 @@ impl DifferencesView {
                         .zip(&list.lines)
                         .map(|(line_no, line)| SeenLineView {
                             text: copied_line(line),
-                            not_on_receipt: open.lines.iter().any(|not| not.line_no == line_no),
+                            not_on_receipt: open
+                                .lines
+                                .iter()
+                                .any(|not| not.line_no == line_no && not.bought_instead.is_none()),
                         })
                         .collect()
                 })
@@ -784,6 +854,13 @@ impl DifferencesView {
                         line_no: line.line_no,
                         text: line.text.clone(),
                         answer: line.answer.map(answer_view),
+                        question: close
+                            .questions
+                            .iter()
+                            .find(|(line_no, _)| *line_no == line.line_no)
+                            .and_then(|(_, id)| purchase(*id)),
+                        bought_instead: line.bought_instead.and_then(purchase),
+                        can_pick: line.product.is_some(),
                         in_next_order: if essential {
                             Some("essential".to_owned())
                         } else if added {
@@ -1659,7 +1736,8 @@ impl App {
         for open in self.store.open_differences(grocer).await? {
             // The whole list, for the modal "See the list" (ADR 0040).
             let list = self.store.order_list(open.list).await?;
-            differences.push(DifferencesView::of(&open, list.as_ref(), &report));
+            let close = self.close_products(grocer, &open).await?;
+            differences.push(DifferencesView::of(&open, list.as_ref(), &report, &close));
         }
         Ok(NextOrderView::of(
             &report,
@@ -1859,6 +1937,174 @@ impl App {
         self.next_order_of(grocer, today, Self::now()).await
     }
 
+    /// The answer to "Did you buy A instead?" for a line that the receipt does not have
+    /// (ADR 0042, R5 and R6): `yes` or `no`, for the purchase `product` of the same
+    /// receipt. The answer is the answer of the pair of the two products.
+    ///
+    /// # Errors
+    ///
+    /// - [`AppError::NoOrderList`] when `list` is no number of an order list.
+    /// - [`AppError::NoAnswer`] when `answer` is no answer, `product` is no purchase on no
+    ///   line of that receipt, or the list has no such line. Nothing is stored.
+    /// - [`AppError::Store`] when the store fails.
+    pub async fn answer_bought_instead(
+        &self,
+        list: i64,
+        line_no: i64,
+        product: i64,
+        answer: &str,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        let answer: PairAnswer = answer.parse().map_err(|_| AppError::NoAnswer)?;
+        self.answer_pair(list, line_no, product, answer, PairSource::Question, today)
+            .await
+    }
+
+    /// A purchase of the list of "I bought something else" for a line that the receipt
+    /// does not have (ADR 0042, R13): the same as a "Yes" for that purchase.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`App::answer_bought_instead`].
+    pub async fn pick_bought_instead(
+        &self,
+        list: i64,
+        line_no: i64,
+        product: i64,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        self.answer_pair(
+            list,
+            line_no,
+            product,
+            PairAnswer::Yes,
+            PairSource::Picked,
+            today,
+        )
+        .await
+    }
+
+    async fn answer_pair(
+        &self,
+        list: i64,
+        line_no: i64,
+        product: i64,
+        answer: PairAnswer,
+        source: PairSource,
+        today: jiff::civil::Date,
+    ) -> Result<NextOrderView, AppError> {
+        let grocer = self.grocer();
+        let list = OrderListId::new(list).map_err(|_| AppError::NoOrderList)?;
+        let bought = ProductId::new(product).map_err(|_| AppError::NoAnswer)?;
+        // The score of the two names goes into the store with the answer (R7).
+        let wanted = self
+            .store
+            .open_differences(grocer)
+            .await?
+            .iter()
+            .filter(|differences| differences.list == list)
+            .flat_map(|differences| &differences.lines)
+            .find(|line| line.line_no == line_no)
+            .and_then(|line| line.product)
+            .ok_or(AppError::NoAnswer)?;
+        let names = self.store.named_products(&[wanted, bought]).await?;
+        let (Some(one), Some(other)) = (
+            names.iter().find(|named| named.id == wanted),
+            names.iter().find(|named| named.id == bought),
+        ) else {
+            return Err(AppError::NoAnswer);
+        };
+        let closeness = self
+            .word_weights(grocer)
+            .await?
+            .closeness(&one.name, &other.name);
+        let stored = self
+            .store
+            .answer_pair(&NewPairAnswer {
+                list,
+                line_no,
+                bought,
+                answer,
+                closeness,
+                source,
+            })
+            .await?;
+        if !stored {
+            return Err(AppError::NoAnswer);
+        }
+        self.next_order_of(grocer, today, Self::now()).await
+    }
+
+    /// The weights of the words of the names of the products of a grocer (ADR 0042, R2).
+    async fn word_weights(&self, grocer: Grocer) -> Result<WordWeights, AppError> {
+        let labels = self.store.product_labels(grocer).await?;
+        Ok(WordWeights::of_names(
+            labels.iter().map(|label| label.display_name.as_str()),
+        ))
+    }
+
+    /// The purchases on no line of one compared list, and the question of each line that
+    /// has a product and neither an answer nor a purchase (ADR 0042, R1 to R4, R6, R9).
+    async fn close_products(
+        &self,
+        grocer: Grocer,
+        open: &OpenDifferences,
+    ) -> Result<CloseProducts, AppError> {
+        let unlisted = self.store.unlisted_of(open.list).await?;
+        let asked: Vec<(i64, ProductId)> = open
+            .lines
+            .iter()
+            .filter(|line| line.answer.is_none() && line.bought_instead.is_none())
+            .filter_map(|line| Some((line.line_no, line.product?)))
+            .collect();
+        if unlisted.is_empty() || asked.is_empty() {
+            return Ok(CloseProducts {
+                unlisted,
+                questions: Vec::new(),
+            });
+        }
+        let free: Vec<NamedProduct> = unlisted
+            .iter()
+            .filter(|product| {
+                !open
+                    .lines
+                    .iter()
+                    .any(|line| line.bought_instead == Some(product.id))
+            })
+            .cloned()
+            .collect();
+        let ids: Vec<ProductId> = asked.iter().map(|(_, id)| *id).collect();
+        let names = self.store.named_products(&ids).await?;
+        // A line whose product the store does not name gets no question.
+        let lines: Vec<(i64, NamedProduct)> = asked
+            .iter()
+            .filter_map(|(line_no, id)| {
+                let named = names.iter().find(|named| named.id == *id)?;
+                Some((*line_no, named.clone()))
+            })
+            .collect();
+        let wanted: Vec<NamedProduct> = lines.iter().map(|(_, named)| named.clone()).collect();
+        // A "No" is for the pair, whichever of the two products was on the list.
+        let refused: Vec<(ProductId, ProductId)> = self
+            .store
+            .pair_answers(grocer)
+            .await?
+            .into_iter()
+            .filter(|verdict| verdict.answer == PairAnswer::No)
+            .flat_map(|verdict| [(verdict.one, verdict.other), (verdict.other, verdict.one)])
+            .collect();
+        let weights = self.word_weights(grocer).await?;
+        let questions = close::questions(&wanted, &free, &weights, &refused)
+            .into_iter()
+            .zip(&lines)
+            .filter_map(|(question, (line_no, _))| Some((*line_no, question?.bought)))
+            .collect();
+        Ok(CloseProducts {
+            unlisted,
+            questions,
+        })
+    }
+
     /// "Add to next order" for a line that was not bought: the text of the line becomes an
     /// addition. The program adds nothing by itself (R26).
     ///
@@ -1880,7 +2126,8 @@ impl App {
             .iter()
             .filter(|differences| differences.list.get() == list)
             .flat_map(|differences| &differences.lines)
-            .find(|line| line.line_no == line_no)
+            // A line that was bought as another item is not added.
+            .find(|line| line.line_no == line_no && line.bought_instead.is_none())
             .and_then(|line| item_of_line(&line.text))
             .ok_or(AppError::NoOrderList)?;
         // The item ran out or never came: the reason of an addition that says so.

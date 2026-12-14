@@ -1101,6 +1101,10 @@ pub struct NewPairing<'a> {
     pub list: Option<(OrderListId, &'a [Option<BoughtBy>])>,
     /// The products of the receipt that no line of the list names.
     pub unlisted: &'a [ProductId],
+    /// The lines that the receipt does not have and that count as bought by a purchase on
+    /// no line, because the person said "Yes" for that pair before (ADR 0042, R8): the
+    /// number of the line, from 1, and the purchase.
+    pub instead: &'a [(i64, ProductId)],
 }
 
 /// An answer to "Did you buy A instead?" to store (ADR 0042): for a line that was not
@@ -1182,15 +1186,23 @@ pub trait Comparisons {
     /// - [`StoreError::Database`] when the connection or a statement fails. No order of
     ///   the call is marked then.
     async fn record_without_list(&self, orders: &[OrderNumber]) -> Result<(), StoreError>;
-    /// The compared order lists of `grocer` that have lines that were not bought and that
-    /// the person did not put away, the oldest first, each with those lines and their
-    /// latest answers.
+    /// The compared order lists of `grocer` that have lines that the receipt does not have
+    /// and that the person did not put away, the oldest first, each with those lines, their
+    /// latest answers and the purchase that the person said a line was bought by.
     ///
     /// # Errors
     ///
     /// - [`StoreError::Database`] when the connection or a statement fails.
     /// - [`StoreError::InvalidRow`] when a stored value is not one that the domain accepts.
     async fn open_differences(&self, grocer: Grocer) -> Result<Vec<OpenDifferences>, StoreError>;
+    /// The purchases on no line of the receipt that `list` was compared with, each with its
+    /// name, in the order of their numbers. Empty for a list with no comparison.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored identity is not positive.
+    async fn unlisted_of(&self, list: OrderListId) -> Result<Vec<NamedProduct>, StoreError>;
     /// Stores an answer for a line that was not bought, with the time of the call. The
     /// earlier answers of the line are kept. `false` when the list has no such line that
     /// was not bought: nothing is stored then.

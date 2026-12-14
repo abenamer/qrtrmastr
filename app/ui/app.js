@@ -510,6 +510,10 @@ byId("order-placed-no").addEventListener("click", () => {
 
 /** The rows of the differences whose answer the person asked to change. */
 const reanswering = new Set();
+/** The rows whose purchase the person asked to change, and the rows that show the list of
+ *  "I bought something else" (ADR 0042). */
+const askingAgain = new Set();
+const picking = new Set();
 
 /** The lines that were on an order list and not on its receipt: two answers for each, then
  *  "Add to next order". The program adds nothing by itself. The lines stay until the person
@@ -518,8 +522,11 @@ function renderDifferences(view) {
   const box = byId("order-differences");
   box.replaceChildren();
   for (const order of view.differences) {
+    // A line that was bought as another item is not one that the receipt does not have.
+    const missing = order.lines.filter((line) => !line.bought_instead).length;
     box.append(el("h2", "", "Your order of " + awayDay(order.saved_on, view.as_of) + ": "
-      + count(order.lines.length, "item was", "items were") + " on your list and not on the receipt"));
+      + (missing === 0 ? "each item of your list was bought, some as another item"
+        : count(missing, "item was", "items were") + " on your list and not on the receipt")));
     // With no line to show, there is no list to see.
     if (order.all_lines.length > 0) {
       const seeAll = el("p", "status");
@@ -539,12 +546,49 @@ function renderDifferences(view) {
         reanswering.delete(key);
         changeOrder("answer_not_bought", { list: order.list, line: line.line_no, answer: value });
       };
-      if (line.answer === null || reanswering.has(key)) {
+      const control = (text, className, act) => {
+        const button = el("button", className, text);
+        button.type = "button";
+        button.addEventListener("click", act);
+        return button;
+      };
+      const again = () => { if (orderView) renderOrder(orderView); };
+      // "Did you buy A instead?" (ADR 0042): for a purchase that the program found close,
+      // or, after "change", for the purchase that the line was bought by.
+      const asked = askingAgain.has(key) ? line.bought_instead : (line.bought_instead ? null : line.question);
+      if (asked && !picking.has(key)) {
+        said.append(el("span", "", "Did you buy " + asked.name + " instead?"));
+        said.append(control("Yes", "", () => {
+          // After "change", a "Yes" leaves the answer as it is.
+          if (askingAgain.delete(key)) again();
+          else changeOrder("answer_bought_instead", { list: order.list, line: line.line_no, product: asked.product, answer: "yes" });
+        }));
+        said.append(control("No", "", () => {
+          askingAgain.delete(key);
+          changeOrder("answer_bought_instead", { list: order.list, line: line.line_no, product: asked.product, answer: "no" });
+        }));
+      } else if (line.bought_instead) {
+        said.append(el("span", "", "Bought as " + line.bought_instead.name + " \u00b7 "));
+        const change = control("change", "link", () => { askingAgain.add(key); again(); });
+        change.setAttribute("aria-label", "Change what was bought: " + line.text);
+        said.append(change);
+      } else if (picking.has(key)) {
+        // "I bought something else": each purchase of the receipt that was on no line.
+        said.append(el("span", "", "What did you buy?"));
+        for (const purchase of order.unlisted) {
+          said.append(control(purchase.name, "", () => {
+            picking.delete(key);
+            reanswering.delete(key);
+            changeOrder("pick_bought_instead", { list: order.list, line: line.line_no, product: purchase.product });
+          }));
+        }
+        said.append(control("None of these", "link", () => { picking.delete(key); again(); }));
+      } else if (line.answer === null || reanswering.has(key)) {
         for (const [value, phrase] of [["forgot", "I forgot"], ["shop-did-not-have-it", "The shop didn't have it"]]) {
-          const pick = el("button", "", phrase);
-          pick.type = "button";
-          pick.addEventListener("click", () => answer(value));
-          said.append(pick);
+          said.append(control(phrase, "", () => answer(value)));
+        }
+        if (line.can_pick && order.unlisted.length > 0) {
+          said.append(control("I bought something else", "", () => { picking.add(key); again(); }));
         }
       } else {
         said.append(el("span", "", line.answer.phrase + " \u00b7 "));

@@ -213,6 +213,9 @@ pub struct NotBoughtLine {
     pub product: Option<ProductId>,
     /// The latest answer of the person; `None` when none was given.
     pub answer: Option<NotBoughtAnswer>,
+    /// The purchase of the receipt that the person said the line was bought by (ADR 0042);
+    /// `None` when the person said so of none.
+    pub bought_instead: Option<ProductId>,
 }
 
 /// The lines of one compared order list that were not bought, while the person has not put

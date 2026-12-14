@@ -2,8 +2,9 @@
 //! the oldest order list that waits, and the two are compared.
 
 use super::ports::{Comparisons, NewPairing, OrderLists, StoreError};
+use crate::domain::ids::ProductId;
 use crate::domain::order_list::{ComparedLine, StoredOrderList, compare};
-use crate::domain::states::SetAside;
+use crate::domain::states::{PairAnswer, SetAside};
 
 /// What one run of the pairing did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -68,12 +69,39 @@ impl<S: Comparisons + OrderLists> PairReceipts<S> {
                 })
                 .collect();
             let found = compare(&lines, &receipt);
+            // A line that the receipt does not have counts as bought by a purchase on no
+            // line when the person said "Yes" for that pair before (ADR 0042, R8). Each
+            // purchase is for one line.
+            let said_yes: Vec<(ProductId, ProductId)> = self
+                .store
+                .pair_answers(order.grocer)
+                .await?
+                .into_iter()
+                .filter(|verdict| verdict.answer == PairAnswer::Yes)
+                .map(|verdict| (verdict.one, verdict.other))
+                .collect();
+            let mut instead: Vec<(i64, ProductId)> = Vec::new();
+            for ((line_no, line), bought) in (1_i64..).zip(&list.lines).zip(&found.bought) {
+                let (None, Some(wanted)) = (bought, line.product()) else {
+                    continue;
+                };
+                let purchase = found.unlisted.iter().copied().find(|purchase| {
+                    !instead.iter().any(|(_, taken)| taken == purchase)
+                        && said_yes.iter().any(|pair| {
+                            *pair == (wanted, *purchase) || *pair == (*purchase, wanted)
+                        })
+                });
+                if let Some(purchase) = purchase {
+                    instead.push((line_no, purchase));
+                }
+            }
             let stored = self
                 .store
                 .record_pairing(&NewPairing {
                     order_number: &order.order_number,
                     list: Some((list.id, &found.bought)),
                     unlisted: &found.unlisted,
+                    instead: &instead,
                 })
                 .await?;
             if stored {

@@ -152,6 +152,37 @@ async fn answer_not_bought(
         .map_err(|error| error.to_string())
 }
 
+/// The answer to "Did you buy A instead?" for a line that was not on the receipt.
+#[tauri::command]
+async fn answer_bought_instead(
+    opened: tauri::State<'_, Opened>,
+    list: i64,
+    line: i64,
+    product: i64,
+    answer: String,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .answer_bought_instead(list, line, product, &answer, App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
+/// A purchase of the list of "I bought something else" for a line that was not on the receipt.
+#[tauri::command]
+async fn pick_bought_instead(
+    opened: tauri::State<'_, Opened>,
+    list: i64,
+    line: i64,
+    product: i64,
+) -> Result<NextOrderView, String> {
+    opened
+        .app()?
+        .pick_bought_instead(list, line, product, App::today())
+        .await
+        .map_err(|error| error.to_string())
+}
+
 /// "Add to next order" for a line that was not bought.
 #[tauri::command]
 async fn add_not_bought_to_next_order(
@@ -462,6 +493,8 @@ fn main() {
             order_is_still_coming,
             order_was_not_placed,
             answer_not_bought,
+            answer_bought_instead,
+            pick_bought_instead,
             add_not_bought_to_next_order,
             done_with_order,
             leave_out_of_next_order,
