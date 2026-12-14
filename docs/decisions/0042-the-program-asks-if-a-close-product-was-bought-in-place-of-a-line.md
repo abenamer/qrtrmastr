@@ -1,0 +1,186 @@
+---
+type: Architecture Decision
+title: The program asks if a close product was bought in place of a line
+description: When an order list has a line that its receipt does not have, and the receipt has a purchase on no line whose name has the same kind word, the screen asks "Did you buy … instead?"; the answer of a pair of products is stored and is not asked again; a third reason, "I bought something else", lets the person name the purchase; after a "yes" the next order suggests both products. The rule without a language model, its trial, the open questions and the five steps.
+tags: [decision, recommendation, desktop, app]
+generated: { by: "process:claude-code", at: "2026-12-14T18:30:00Z" }
+updated: 2026-12-14
+sources:
+  - id: comparison
+    resource: ../../src/domain/order_list.rs
+    title: The comparison of an order list with its receipt
+  - id: kind
+    resource: ../../src/domain/basket.rs
+    title: The kind words of a name, and the match of a thing and a product
+  - id: screen
+    resource: ../../app/ui/app.js
+    title: The screens of the window, with the lines that were not bought
+  - id: order-lists
+    resource: ../../migrations-sqlite/0004_order_lists.sql
+    title: The tables of the order lists, their lines, their answers and the purchases on no line
+  - id: adr-0039
+    resource: 0039-the-program-compares-the-order-list-with-the-receipt.md
+    title: ADR 0039, the program compares the order list with the receipt
+  - id: adr-0038
+    resource: 0038-the-program-asks-why-a-suggested-product-is-left-out.md
+    title: ADR 0038, the program asks why a suggested product is left out
+  - id: adr-0030
+    resource: 0030-the-basket-of-a-dish.md
+    title: ADR 0030, the basket of a dish, with the loose match of a thing and a product
+  - id: adr-0023
+    resource: 0023-merge-receipt-names-on-a-page.md
+    title: ADR 0023, merge receipt names on a page
+---
+
+# ADR 0042: The program asks if a close product was bought in place of a line
+
+## Status
+
+Proposed on 2026-12-14. Nothing is built.
+
+The maintainer decided the points of the Decision in a conversation with a session on 2026-12-14; his words are with each point. He did not read this text yet, and he gave no answer to the mock-up of step 1 as a page. The record changes R22 and R24 of [ADR 0039](/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md) and one point of what that record leaves out; the section "What changes in ADR 0039" names them.
+
+## Context
+
+On 2026-12-14 the maintainer said of his first order with an order list: "freshdirect full order/receipt cycle works!". He copied his database file for a session, which read the order list and its receipt in it:
+
+* The receipt got the right order list. Six order lists of trials were set aside before, and none of them got it.
+* The order list had eight lines. Four were bought as the same product. Two were bought in another size (R20 of ADR 0039): one differed in the pack, one in the weight of a piece.
+* Two lines were not on the receipt, and the receipt had two purchases on no line. They were the same two things: for each line he bought a product of the same maker and the same kind, with one or two other words in its name. The screen asked the two reasons for each line, and he gave one each. One of the answers was "I forgot", for a thing that he bought two times in its other form.
+
+The maintainer: "bought something close should be another reason but i think what needs to happen is that the app should suggest the mapping", with a question of the form "Did you buy A instead of B?".
+
+What the program does today:
+
+* A line is bought by its product, by a product with the same name and another size, or, for a line that the person typed, by its words (R19 to R21 of ADR 0039). No rule finds a product with another name.
+* The store has how a line was bought, and not by which purchase. It has the purchases of a receipt that were on no line (R22 of ADR 0039), and nothing reads them.
+* `domain::basket` has the kind words of a name: the words before the first comma, bracket, ` with ` or ` in `, without a form word at the end. The basket of a dish uses them ([ADR 0030](/decisions/0030-the-basket-of-a-dish.md)).
+
+He asked: "are there non-LLM ways to resolve the issue of semantic similarity between the orderes?" The session named the ways: the departments of the shop, shared words, shared words with more weight for a rare word, the kind word, the size and the price, the letters of the names, his own answers, and a table of word vectors. He took the proposal of the session ("let's go with your recommendation") and then made it wider: "couldn't we set it to very low scores and have the user 'train' the app into what's the same and what isnt?"
+
+## Decision
+
+A line that was not bought is a line of an order list that its receipt does not have by R19 to R21 of ADR 0039. A purchase on no line is a product of that receipt that no line was bought by. The kind word of a name is the last of its kind words, with the ending of a plural taken off: `sausage` for `Pork Sausage, Sage & Thyme`. Two products are close when their names have the same kind word.
+
+**The question**
+
+* **R1.** When a comparison finds a line that was not bought, and its product is close to a purchase on no line of the same receipt, the system shall show the question "Did you buy A instead?" on that line, where A is the name of the purchase with its size, and the two answers "Yes" and "No". The system shall show the question in place of the reasons of that line.
+* **R2.** When more than one purchase on no line is close to the product of a line, the system shall ask about the one with the highest score. The score of two names is the weight of the words that both have, divided by the weight of the words that one or both have; a word that few names of the stored products of the grocer have weighs more than a word that many have.
+* **R3.** The system shall ask about a purchase for one line only. When a purchase is the best one for two lines, the line with the higher score gets it, and the other line gets its next one.
+* **R4.** The system shall ask at each score above zero. The system shall use no model of a language and no table of word vectors, and shall send no name to a service.
+* **R5.** When the answer is "Yes", the system shall store that the line was bought by that purchase, shall no longer count that product as a purchase on no line, and shall ask no reason for the line.
+* **R6.** When the answer is "No", the system shall ask about the next close purchase of that receipt that has no answer for this line, and shall show the reasons of the line when there is none.
+
+**What the person teaches**
+
+* **R7.** The system shall store each answer of R5 and R6 for the pair of the two products, with the score of the pair and the time.
+* **R8.** When a later comparison finds a line that was not bought and a purchase on no line whose pair has the answer "Yes", the system shall count the line as bought by that purchase and shall ask nothing.
+* **R9.** The system shall not ask about a pair that has the answer "No".
+* **R10.** The system shall offer the control "change" on a line with an answer of R5 or R8. When the person uses it, the system shall ask the question of that line again, and the new answer is the answer of the pair.
+* **R11.** The system shall delete no answer of a pair: an answer that is changed stays in the store, and the latest one counts.
+
+**The third reason**
+
+* **R12.** The system shall offer three reasons for a line that was not bought and has no question: "I forgot", "The shop didn't have it" and "I bought something else".
+* **R13.** When the person uses "I bought something else", the system shall list the purchases on no line of that receipt, and "None of these". When the person names a purchase, the system shall do for the line and the pair what R5 and R7 say for a "Yes".
+
+**The next order**
+
+* **R14.** While the habit rule suggests one product of a pair with the answer "Yes", the system shall show the other product of the pair in the same list, below it, with a tick. The maintainer: "next order should suggest both -- user can knock one of them out with an untick".
+* **R15.** When the person takes the tick off one product of such a pair and the other one has its tick, the system shall not ask the question "Why?" of [ADR 0038](/decisions/0038-the-program-asks-why-a-suggested-product-is-left-out.md).
+* **R16.** The system shall keep the two products of a pair as two products: each has its own purchases, its own price and its own count. A "Yes" merges nothing.
+
+**The grocers and the command line**
+
+* **R17.** The system shall ask for the order lists of each grocer by the same rule, with the names and the answers of that grocer only.
+* **R18.** The system shall offer nothing of this record in the command line.
+
+## What changes in ADR 0039
+
+* **R22** said that the system asks nothing about a purchase on no line and shows nothing of it. Such a purchase can now be in a question of R1 and in the list of R13. The system still stores each of them.
+* **R24** said that a line that was not bought has two answers and no other. It has three (R12), and a question before them when a purchase is close (R1).
+* **What that record leaves out** names "a question about a purchase that was on no line". This record asks one, and only for a line that was not bought.
+* Its open question on the match of R19 to R21 has the run of 2026-12-13 as its first answer; the text there says what the run showed.
+
+## What the record leaves out
+
+* **A model of a language, and a table of word vectors.** He asked for ways without them. A table of vectors would find two names with no shared word; R13 is the way for those, by hand.
+* **The departments of the shop as a condition.** The shop gave one kind of thing more than one department name over the years, so two close products can have two departments.
+* **A lowest score.** He chose to ask at each score and to let the answers say what is the same. The answers and their scores are stored (R7), so a later record can set a lowest score from them.
+* **A rule that learns from the answers of other pairs.** An answer is for its pair. Nothing is asked less for a kind of thing after some "No" for it.
+* **Pairs that come with the program.** The maintainer, on 2026-12-14, after the rule was written down: "couldn't we ship the app with preset matches -- run the LLM on my data and then eventually users can contribute their receipts and we can add that to the list of preset matches". Not in this record, and not refused: a list of pairs in the installer, made one time outside the program, would let the program ask about two names with no shared word and not ask about two kinds with one kind word. It needs decisions of its own: that the names of the products of a household go into a file of a repository that can become public, what a pair of the list does against an answer of the person, and how another person gives pairs with no receipt and no mail leaving their computer. The answers of R7 have the form that such a list needs.
+* **A merge after a "Yes".** One merge action is for the items that he can use one for the other ([ADR 0023](/decisions/0023-merge-receipt-names-on-a-page.md)); a "Yes" says that he bought one in place of the other one time.
+* **A question for a line that the person typed.** Such a line has no product, so it has no pair; R21 of ADR 0039 is its rule, and R13 lets the person name its purchase.
+* **A question for a purchase with no line that was not bought.** It stays a purchase on no line.
+
+## What could go wrong
+
+1. The question names a thing of another kind: two juices of two fruits have one kind word. The person says "No", and R9 does not ask for that pair again. The trial counts how often the program asks.
+2. The kind word is wrong for a name, when the name ends in a word that is no kind: a pack, a count, a flavour that the list of form words does not have. Two close products then get no question. R13 is the way out, and the step of the rule looks at the names of the trial for such words.
+3. A "Yes" was a mistake. R10 asks again, and R11 keeps the first answer.
+4. A "Yes" of one time counts for each later receipt (R8), also on a day on which the person forgot the line and bought the other product for another reason. The line then reads as bought. "change" is on the line.
+5. The next order has two rows where the household buys one. R14 shows both with a tick, so a person who copies the list with no look at it orders both. The maintainer chose this; R15 makes the tick that is taken off cost nothing.
+6. A person with many receipts and no answers gets many questions on the first comparisons. Each question is for one line that was not bought, in the place where the two reasons are today, so the screen gets no more rows.
+7. A name on a receipt can hold a character that a page obeys. The question puts the name into the page as text, as each row does today.
+
+## How each requirement is tested
+
+The seam of a test in the table is a method of `App` with a database in a temporary file and the receipts of `tests/fixtures/synthetic/`, unless the row names another one.
+
+| Requirement | Seam | The observation that passes or fails |
+| --- | --- | --- |
+| R1, R6, R12 | `App` | For a list with one line that was not bought and one close purchase on no line, the view has the question with the name and the size, and no reasons. After "No" it has the three reasons. A line with no close purchase has the three reasons at once. |
+| R2, R3, R4 | The domain function of the rule | Of two close purchases the one with more shared rare words is asked. One purchase is asked for one of two lines. Two names with no shared kind word give no question; two with the kind word and no other shared word give one. |
+| R5, R13 | `App` | After "Yes", and after a purchase that was named, the store has the line with its purchase, the product is no purchase on no line, and the view asks no reason. |
+| R7, R11 | The store | After "No" and then "Yes" for one pair, the store has two rows with their scores and times, and the answer of the pair is "Yes". |
+| R8, R9 | `App` | A second receipt with the same pair gives a line that is bought and no question after a "Yes", and the reasons and no question after a "No". |
+| R10 | `App` | After "change" the view has the question again. |
+| R14, R15, R16 | The Due use case, and `App` | With a pair that has "Yes" and one product that the habit rule suggests, the list has both, the second below the first. A tick that is taken off one of them gets no question; taken off both, the second gets it. The counts and the prices of the two are their own. |
+| R17 | `App` | An answer for a pair of one grocer changes nothing in the view of the other. |
+| R18 | `tests/cli.rs` | The list of the commands is the one of before this record. |
+
+## Runs
+
+The rule of R1 to R4 is a rule about suggestions. The first row is a trial with a script outside the repository, and not with the function of the program: step 2 writes the function and fills the next row with it.
+
+The trial of 2026-12-14 read the copy of the store of the maintainer. He has one order list with a receipt, so the script made a list for each of the last 200 orders of the first grocer: a product is on the list when 2 or more of the 4 orders before have it, and a purchase is on no line when none of those 4 orders has it. This is not the habit rule, and the numbers are a first measure only.
+
+| Day | Rule | Orders | Lines that were not bought | Questions | Orders with a question |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-14, script | the same kind word, each score above zero | 200 | 1,172 | 107 | 82 |
+| 2026-12-14, script | the same kind word, a score of 0.2 or more | 200 | 1,172 | 53 | 44 |
+| 2026-12-14, script | the same kind word, a score of 0.4 or more | 200 | 1,172 | 34 | 30 |
+
+What a session read in a sample of 60 of the 107 pairs, by its own judgment and not by an answer of the maintainer: from a score of 0.3 up the pairs were one thing of another maker, another form or another size; between 0.15 and 0.3 most were, and some were not; below 0.15 many were things of two kinds with one kind word. The two pairs of his order of 2026-12-13 are found: the one with the lower score has 0.36. A pair of one name in two sizes has the score 1; R20 of ADR 0039 takes those before this rule.
+
+## Consequences
+
+* For the person: a line that was not bought can have one question with two answers where it has two reasons today, and one more reason. An answer is given one time for a pair.
+* For the store: the answers of the pairs, and by which purchase a line was bought, are new data. They come from the person and from receipts that are read already. The step of the store says which tables and columns; a migration only adds.
+* For the lists: the habit rule is as before. R14 adds a row to a list, and takes none away.
+* For a later analysis: each answer has its score, so the answers say where a lowest score would be.
+* For the documents: [the recommendation concept](/concepts/recommendation.md), the schema reference and the terminology change with the step that builds each part.
+
+## The steps
+
+One step is one pull request. A step that changes a screen gives an installer, and the maintainer tries it before the step is merged.
+
+1. **The mock-up and the maintainer's answer to it.** The page was given on 2026-12-14: https://claude.ai/artifact/5TL4gUNntMHCfsKsPYrswc, in `.scratch/mockup/bought-instead-mockup.html`. It has the question with "Yes" and "No", the three reasons, the list of "I bought something else", and "change". He answered the two questions that the page left open, in R4 and R14, and gave no answer to the page. It does not show the two rows of R14. Nothing of a screen is built before his answer.
+2. **The rule and its run.** The kind word, the score and the choice of R2 and R3 as functions of the domain, with their tests, and the Runs table with the function of the program on the copy of his store. No screen and nothing in the store. R2, R3, R4.
+3. **The store.** The answers of the pairs and the purchase of a line, with tests at the seam of the store. No screen. R7, R11.
+4. **The question on the screen.** R1, R5, R6, R8, R9, R10, R12, R13, R17, R18.
+5. **Both products in the next order.** R14, R15, R16.
+
+## Open questions
+
+* **How long R14 shows both.** The first form: while the habit rule suggests one of the two. When the household changes to the other product for good, the first one leaves the habit after some orders, and the second one is then a habit of its own. Not asked yet: if a tick that is taken off one product of a pair on some orders in a row ends the row.
+* **A "Yes" by R8 with no question.** The first form asks one time for a pair. If the maintainer wants the line to say each time what it was bought by, the mock-up of step 4 shows it.
+* **The form words.** The list of `domain::basket` was written for the names of recipes. Step 2 reads the names of the trial for a last word that is no kind.
+
+## Alternatives
+
+* **A lowest score of 0.2.** Proposed by the session after the trial: about half of the questions, and most of the pairs of two kinds gone. Not taken: the maintainer chose each score and his answers, and a "No" costs one answer one time.
+* **The one product that was bought, or the one of the list, in the next order after a "Yes".** The session proposed the one that was bought. He chose both.
+* **The two products as one item after a "Yes".** Not taken: R16. It fits a thing of the same maker in another form, and does not fit each close pair.
+* **Only the third reason, with no question.** His first words name it. He then chose that the program suggests the pair; the reason stays for a pair that the rule does not find.
+* **A table of word vectors in the installer.** Not taken: some tens of megabytes for pairs with no shared word, and no pair of the trial needed it.
