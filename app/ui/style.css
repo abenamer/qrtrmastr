@@ -85,7 +85,8 @@ h2 { font-size:14px; margin:24px 0 6px; text-transform:uppercase; letter-spacing
 /* The screen "Next order" (ADR 0043): the lists on the left, and "Your order" in a column
    that stays in view while the lists scroll. A row takes one line: the size is beside the
    name, and the columns of the history are not on this screen. */
-.order-cols { display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:22px; align-items:start; }
+/* The lists are 820 pixels wide at most, so that the column is beside them in a wide window too. */
+.order-cols { display:grid; grid-template-columns:minmax(0,820px) minmax(240px,320px); justify-content:start; gap:22px; align-items:start; }
 .order-main { min-width:0; }
 .order-main > h2:first-child { margin-top:0; }
 .due .row { grid-template-columns:22px minmax(0,1fr) 70px; padding:5px 0; row-gap:1px; }
@@ -155,10 +156,6 @@ button.tag:hover, button.tag:focus-visible { text-decoration:underline; }
   .eat .row { grid-template-columns:minmax(0,1fr) 56px 76px; }
   .eat.home .row { grid-template-columns:22px minmax(0,1fr) 56px 76px; }
   .eat .row .opt, .eat .row .places, .eat .row .last { display:none; }
-  /* No room for a column: "Your order" is a bar that stays at the bottom. */
-  .order-cols { grid-template-columns:minmax(0,1fr); }
-  .yours { top:auto; bottom:8px; max-height:45vh; overflow:auto; }
-  .yours ol { overflow:visible; }
   .meals .head, .meals .top { grid-template-columns:minmax(0,1fr) 56px 76px; }
   .meals .places, .meals .last { display:none; }
 }
@@ -170,3 +167,12 @@ button.tag:hover, button.tag:focus-visible { text-decoration:underline; }
 .tab[aria-selected=true] { color:var(--ink); border-bottom-color:var(--accent); }
 .tab:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
 .tab .mark { color:var(--warn); font-weight:500; font-size:12.5px; margin-left:6px; }
+/* No room for a column beside the lists: "Your order" is a low bar that stays at the bottom.
+   Its lines scroll in a part of their own, about four lines high, and the buttons are in one row. */
+@media (max-width:960px) {
+  .order-cols { grid-template-columns:minmax(0,1fr); }
+  .yours { top:auto; bottom:8px; max-height:none; flex-direction:row; flex-wrap:wrap; align-items:center; gap:6px 10px; padding:10px 12px; box-shadow:0 -6px 16px rgba(0,0,0,.18); }
+  .yours > h2, .yours > ol, .yours > p { flex:1 1 100%; }
+  .yours ol { max-height:5.6em; overflow:auto; }
+  .yours .status:empty { display:none; }
+}
