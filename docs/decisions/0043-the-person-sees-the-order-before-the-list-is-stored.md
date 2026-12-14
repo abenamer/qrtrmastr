@@ -27,7 +27,7 @@ sources:
 
 ## Status
 
-Accepted by the maintainer on 2026-12-14, in a conversation with a session: his words are with each point. The one step is built; the maintainer tries its installer before it is merged.
+Accepted by the maintainer on 2026-12-14, in a conversation with a session: his words are with each point. The one step is done: the maintainer tried the installer and said "looks good", and it was merged on 2026-12-14 (pull request 115).
 
 ## Context
 
