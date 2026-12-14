@@ -418,6 +418,27 @@ text_enum!(
 );
 
 text_enum!(
+    /// What the person answers to "Did you buy A instead?" (ADR 0042). The answer is for the
+    /// pair of the two products.
+    PairAnswer {
+        /// The purchase was bought in place of the product of the line.
+        Yes => "yes",
+        /// The purchase was not bought in place of it. The pair is not asked about again.
+        No => "no",
+    }
+);
+
+text_enum!(
+    /// Where an answer about a pair of products came from.
+    PairSource {
+        /// The program asked about the pair, and the person answered.
+        Question => "question",
+        /// The person named the purchase in the list of "I bought something else".
+        Picked => "picked",
+    }
+);
+
+text_enum!(
     /// How the program read new receipts: a sync ended.
     SyncKind {
         /// An import of a Takeout export.

@@ -4,7 +4,8 @@ use qrtrmastr::adapters::sqlite::SqliteStore;
 use qrtrmastr::application::migrate::Migrate;
 use qrtrmastr::domain::states::{
     AddReason, BoughtBy, Grocer, KeyKind, LeaveOutEventKind, LeaveOutReason, ListOrigin,
-    MessageKind, NotBoughtAnswer, OrderListState, ParseState, Platform, SetAside, SoldBy, SyncKind,
+    MessageKind, NotBoughtAnswer, OrderListState, PairAnswer, PairSource, ParseState, Platform,
+    SetAside, SoldBy, SyncKind,
 };
 
 async fn migrated() -> SqliteStore {
@@ -28,7 +29,8 @@ async fn migrating_twice_applies_everything_once() {
             "6 order list still coming",
             "7 grocers",
             "8 weee platform",
-            "9 order discount"
+            "9 order discount",
+            "10 close answers"
         ],
         "{:?}",
         first.applied
@@ -36,7 +38,7 @@ async fn migrating_twice_applies_everything_once() {
     assert_eq!(first.already_applied, 0);
     let second = Migrate::new(store).run().await.expect("second run");
     assert!(second.applied.is_empty());
-    assert_eq!(second.already_applied, 9);
+    assert_eq!(second.already_applied, 10);
 }
 
 #[tokio::test]
@@ -69,6 +71,7 @@ async fn the_schema_has_the_tables_and_the_view_of_the_postgresql_store() {
             "order_lists",
             "parse_attempts",
             "product_aliases",
+            "product_pair_answers",
             "product_preferences",
             "products",
             "raw_messages",
@@ -249,7 +252,7 @@ async fn a_file_is_made_and_keeps_its_rows_when_it_is_opened_again() {
     }
     let again = SqliteStore::open(&path).await.expect("open again");
     let report = Migrate::new(again.clone()).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 9));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 10));
     let (swaps,): (i64,) = sqlx::query_as("select count(*) from home_swaps")
         .fetch_one(again.pool())
         .await
@@ -385,7 +388,7 @@ async fn a_copy_of_the_file_is_a_backup_that_opens_with_each_row() {
     assert_eq!(store.swaps().await.expect("swaps"), [rice, oil]);
     // The backup has its schema: a migration run on it applies nothing.
     let report = Migrate::new(restored).run().await.expect("migrations");
-    assert_eq!((report.applied.len(), report.already_applied), (0, 9));
+    assert_eq!((report.applied.len(), report.already_applied), (0, 10));
 }
 
 #[tokio::test]
@@ -506,6 +509,28 @@ async fn the_lists_of_an_order_list_are_the_values_of_the_domain() {
             .await
             .expect("an answer of the domain");
     }
+    sqlx::query(
+        "insert into products (id, display_name, sold_by, created_at) values (2, 'Oat Milk', 'each', 't')",
+    )
+    .execute(pool)
+    .await
+    .expect("a second product");
+    let pair = "insert into product_pair_answers \
+                  (grocer, listed_product_id, bought_product_id, answer, score_thousandths, source, answered_at) \
+                values (?1, 1, 2, ?2, 500, ?3, 't')";
+    for grocer in Grocer::ALL {
+        for answer in PairAnswer::ALL {
+            for source in PairSource::ALL {
+                sqlx::query(pair)
+                    .bind(grocer.as_str())
+                    .bind(answer.as_str())
+                    .bind(source.as_str())
+                    .execute(pool)
+                    .await
+                    .expect("an answer about a pair of the domain");
+            }
+        }
+    }
     for kind in SyncKind::ALL {
         sqlx::query("insert into syncs (kind, ended_at) values (?, 't')")
             .bind(kind.as_str())
@@ -523,6 +548,13 @@ async fn the_lists_of_an_order_list_are_the_values_of_the_domain() {
         "insert into order_list_lines (list_id, line_no, line_text, quantity_text, origin) values (1, 92, '', '1', 'extras')",
         "insert into order_list_answers (list_id, line_no, answer, answered_at) values (1, 1, 'changed my mind', 't')",
         "insert into order_list_answers (list_id, line_no, answer, answered_at) values (1, 77, 'forgot', 't')",
+        "insert into product_pair_answers (grocer, listed_product_id, bought_product_id, answer, score_thousandths, source, answered_at) values ('corner', 1, 2, 'yes', 500, 'question', 't')",
+        "insert into product_pair_answers (grocer, listed_product_id, bought_product_id, answer, score_thousandths, source, answered_at) values ('freshdirect', 1, 2, 'maybe', 500, 'question', 't')",
+        "insert into product_pair_answers (grocer, listed_product_id, bought_product_id, answer, score_thousandths, source, answered_at) values ('freshdirect', 1, 2, 'yes', 500, 'guess', 't')",
+        "insert into product_pair_answers (grocer, listed_product_id, bought_product_id, answer, score_thousandths, source, answered_at) values ('freshdirect', 1, 2, 'yes', 1001, 'question', 't')",
+        "insert into product_pair_answers (grocer, listed_product_id, bought_product_id, answer, score_thousandths, source, answered_at) values ('freshdirect', 1, 1, 'yes', 500, 'question', 't')",
+        "insert into product_pair_answers (grocer, listed_product_id, bought_product_id, answer, score_thousandths, source, answered_at) values ('freshdirect', 1, 77, 'yes', 500, 'question', 't')",
+        "update order_list_lines set bought_product_id = 77 where list_id = 1 and line_no = 1",
         "insert into syncs (kind, ended_at) values ('imap', 't')",
         "insert into receipt_pairings (order_number, list_id, paired_at) values ('12345678901', 1, 't')",
     ];
@@ -905,7 +937,12 @@ async fn the_program_brings_a_file_of_version_seven_with_rows_to_the_newest_vers
     assert_eq!(
         (report.applied.as_slice(), report.already_applied),
         (
-            ["8 weee platform".to_owned(), "9 order discount".to_owned()].as_slice(),
+            [
+                "8 weee platform".to_owned(),
+                "9 order discount".to_owned(),
+                "10 close answers".to_owned()
+            ]
+            .as_slice(),
             7
         )
     );
@@ -934,7 +971,7 @@ async fn the_program_brings_a_file_of_version_seven_with_rows_to_the_newest_vers
         assert!(in_use.is_err());
     }
     let again = Migrate::new(store).run().await.expect("the second run");
-    assert_eq!((again.applied.len(), again.already_applied), (0, 9));
+    assert_eq!((again.applied.len(), again.already_applied), (0, 10));
 }
 
 #[tokio::test]
@@ -957,9 +994,12 @@ async fn a_reference_that_was_broken_before_does_not_stop_the_program() {
     }
     drop(connection);
     let report = Migrate::new(store.clone()).run().await.expect("the run");
-    assert_eq!(report.applied, ["8 weee platform", "9 order discount"]);
+    assert_eq!(
+        report.applied,
+        ["8 weee platform", "9 order discount", "10 close answers"]
+    );
     let again = Migrate::new(store).run().await.expect("the second run");
-    assert_eq!(again.already_applied, 9);
+    assert_eq!(again.already_applied, 10);
 }
 
 #[tokio::test]

@@ -3692,6 +3692,300 @@ async fn the_lines_that_were_not_bought_are_shown_with_their_latest_answer_until
     );
 }
 
+/// A compared order list with three lines: milk, which the receipt has; oat milk, which it
+/// does not have; and a typed line with no product. With it: the product of the oat milk,
+/// and two purchases of the receipt that were on no line.
+async fn a_compared_list(
+    pool: &SqlitePool,
+    store: &SqliteStore,
+) -> (
+    qrtrmastr::domain::ids::OrderListId,
+    ProductId,
+    ProductId,
+    ProductId,
+) {
+    an_order(store, "12345678901", "Tuesday, March 3, 2026", "r1").await;
+    let milk = product_named(pool, "Lactaid").await;
+    let oat = a_product(pool, "Oat Milk").await;
+    let lines = vec![
+        OrderLine::new("Lactaid Milk", "3", Some(milk), ListOrigin::Essentials).expect("a line"),
+        OrderLine::new("Oat Milk", "1", Some(oat), ListOrigin::Remember).expect("a line"),
+        OrderLine::new("miso", "1", None, ListOrigin::Additions).expect("a line"),
+    ];
+    let list = store
+        .add_order_list(
+            &NewOrderList::new(Grocer::FIRST, jiff::civil::date(2026, 3, 5), lines)
+                .expect("a list"),
+        )
+        .await
+        .expect("stored");
+    an_order(store, "12345678902", "Tuesday, March 10, 2026", "r2").await;
+    PairReceipts::new(store.clone())
+        .run()
+        .await
+        .expect("the pairing");
+    let unlisted: Vec<(i64,)> =
+        sqlx::query_as("select product_id from unlisted_purchases order by product_id")
+            .fetch_all(pool)
+            .await
+            .expect("the purchases on no line");
+    assert!(unlisted.len() >= 2, "the receipt has purchases on no line");
+    let id = |n: usize| ProductId::new(unlisted[n].0).expect("a positive id");
+    (list, oat, id(0), id(1))
+}
+
+fn a_pair_answer(
+    list: qrtrmastr::domain::ids::OrderListId,
+    line_no: i64,
+    bought: ProductId,
+    answer: qrtrmastr::domain::states::PairAnswer,
+) -> qrtrmastr::application::ports::NewPairAnswer {
+    use qrtrmastr::domain::close::WordWeights;
+    qrtrmastr::application::ports::NewPairAnswer {
+        list,
+        line_no,
+        bought,
+        answer,
+        closeness: WordWeights::of_names(["Oat Milk", "Soy Milk"])
+            .closeness("Oat Milk", "Soy Milk"),
+        source: qrtrmastr::domain::states::PairSource::Question,
+    }
+}
+
+#[tokio::test]
+async fn a_yes_is_stored_for_the_pair_and_the_line_and_a_no_after_it_is_the_answer_of_the_pair() {
+    use qrtrmastr::application::ports::{Comparisons, PairVerdict};
+    use qrtrmastr::domain::states::{NotBoughtAnswer, PairAnswer};
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let (list, oat, soy, _) = a_compared_list(&pool, &store).await;
+    let bought_by = || async {
+        let (id,): (Option<i64>,) = sqlx::query_as(
+            "select bought_product_id from order_list_lines where list_id = ?1 and line_no = 2",
+        )
+        .bind(list.get())
+        .fetch_one(&pool)
+        .await
+        .expect("the line");
+        id
+    };
+    let shown = || async {
+        let open = store.open_differences(Grocer::FIRST).await.expect("read");
+        open[0].lines.iter().map(|l| l.line_no).collect::<Vec<_>>()
+    };
+    assert_eq!(shown().await, [2, 3]);
+
+    // Yes: the pair has the answer, the line has its purchase and is not a line that was
+    // not bought any more, so it takes no reason.
+    assert!(
+        store
+            .answer_pair(&a_pair_answer(list, 2, soy, PairAnswer::Yes))
+            .await
+            .expect("stored")
+    );
+    let verdict = |answer| PairVerdict {
+        one: oat,
+        other: soy,
+        answer,
+    };
+    assert_eq!(
+        store.pair_answers(Grocer::FIRST).await.expect("read"),
+        [verdict(PairAnswer::Yes)]
+    );
+    assert_eq!(bought_by().await, Some(soy.get()));
+    assert_eq!(shown().await, [3]);
+    assert!(
+        !store
+            .answer_not_bought(list, 2, NotBoughtAnswer::Forgot)
+            .await
+            .expect("refused")
+    );
+    let (score, source): (i64, String) =
+        sqlx::query_as("select score_thousandths, source from product_pair_answers")
+            .fetch_one(&pool)
+            .await
+            .expect("the answer");
+    assert!(score > 0 && score < 1000, "the score of the names: {score}");
+    assert_eq!(source, "question");
+
+    // No, after "change": the latest answer counts, the first one is kept, and the line is
+    // a line that was not bought again.
+    assert!(
+        store
+            .answer_pair(&a_pair_answer(list, 2, soy, PairAnswer::No))
+            .await
+            .expect("stored")
+    );
+    assert_eq!(
+        store.pair_answers(Grocer::FIRST).await.expect("read"),
+        [verdict(PairAnswer::No)]
+    );
+    assert_eq!(bought_by().await, None);
+    assert_eq!(shown().await, [2, 3]);
+    assert_eq!(
+        count(&pool, "select count(*) from product_pair_answers").await,
+        2
+    );
+    // The answers of a grocer are of that grocer only.
+    assert!(
+        store
+            .pair_answers(Grocer::Weee)
+            .await
+            .expect("read")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn an_answer_about_a_pair_is_refused_for_each_line_and_purchase_that_takes_none() {
+    use qrtrmastr::application::ports::{Comparisons, PairVerdict};
+    use qrtrmastr::domain::states::PairAnswer;
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let (list, oat, soy, other) = a_compared_list(&pool, &store).await;
+    let milk = product_named(&pool, "Lactaid").await;
+    let refused = [
+        // A line that the program matched, a line with no product, a line that is not there.
+        a_pair_answer(list, 1, soy, PairAnswer::Yes),
+        a_pair_answer(list, 3, soy, PairAnswer::Yes),
+        a_pair_answer(list, 9, soy, PairAnswer::Yes),
+        // Two products that are not purchases on no line: one of the receipt that a line
+        // names, and the product of the line itself, which the receipt does not have.
+        a_pair_answer(list, 2, milk, PairAnswer::Yes),
+        a_pair_answer(list, 2, oat, PairAnswer::Yes),
+    ];
+    for answer in &refused {
+        assert!(
+            !store.answer_pair(answer).await.expect("refused"),
+            "{answer:?}"
+        );
+    }
+    assert_eq!(
+        count(&pool, "select count(*) from product_pair_answers").await,
+        0
+    );
+
+    // A "No" for a purchase that the line does not have leaves the purchase of the line.
+    assert!(
+        store
+            .answer_pair(&a_pair_answer(list, 2, soy, PairAnswer::Yes))
+            .await
+            .expect("stored")
+    );
+    assert!(
+        store
+            .answer_pair(&a_pair_answer(list, 2, other, PairAnswer::No))
+            .await
+            .expect("stored")
+    );
+    assert_eq!(
+        count(
+            &pool,
+            "select count(*) from order_list_lines where bought_product_id is not null"
+        )
+        .await,
+        1
+    );
+    // A purchase is for one line: another line of the list does not get it.
+    let rice = a_product(&pool, "Rice Milk").await;
+    sqlx::query(
+        "insert into order_list_lines (list_id, line_no, line_text, quantity_text, product_id, origin) \
+         values (?1, 4, 'Rice Milk', '1', ?2, 'extras')",
+    )
+    .bind(list.get())
+    .bind(rice.get())
+    .execute(&pool)
+    .await
+    .expect("a fourth line that was not bought");
+    assert!(
+        !store
+            .answer_pair(&a_pair_answer(list, 4, soy, PairAnswer::Yes))
+            .await
+            .expect("refused")
+    );
+    assert!(
+        store
+            .answer_pair(&a_pair_answer(list, 4, other, PairAnswer::Yes))
+            .await
+            .expect("stored")
+    );
+    assert!(
+        store
+            .answer_pair(&a_pair_answer(list, 4, other, PairAnswer::No))
+            .await
+            .expect("stored")
+    );
+
+    // A pair has no direction: a later answer with the two products the other way round is
+    // the answer of the pair.
+    sqlx::query(
+        "insert into product_pair_answers \
+           (grocer, listed_product_id, bought_product_id, answer, score_thousandths, source, answered_at) \
+         values ('freshdirect', ?1, ?2, 'no', 0, 'picked', 't')",
+    )
+    .bind(soy.get())
+    .bind(oat.get())
+    .execute(&pool)
+    .await
+    .expect("an answer the other way round");
+    assert_eq!(
+        store.pair_answers(Grocer::FIRST).await.expect("read"),
+        [
+            PairVerdict {
+                one: oat,
+                other,
+                answer: PairAnswer::No
+            },
+            PairVerdict {
+                one: rice,
+                other,
+                answer: PairAnswer::No
+            },
+            PairVerdict {
+                one: soy,
+                other: oat,
+                answer: PairAnswer::No
+            },
+        ]
+    );
+
+    // When the second write fails, the first one is not stored (REAS-DATA-002).
+    sqlx::query(
+        "create trigger no_purchase before update of bought_product_id on order_list_lines \
+         begin select raise(abort, 'refused by the test'); end",
+    )
+    .execute(&pool)
+    .await
+    .expect("a trigger");
+    let before = count(&pool, "select count(*) from product_pair_answers").await;
+    let failed = store
+        .answer_pair(&a_pair_answer(list, 2, other, PairAnswer::Yes))
+        .await;
+    assert!(
+        matches!(failed, Err(StoreError::Database { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(
+        count(&pool, "select count(*) from product_pair_answers").await,
+        before
+    );
+    sqlx::query("drop trigger no_purchase")
+        .execute(&pool)
+        .await
+        .expect("the trigger goes");
+
+    // Lines that were put away take no answer.
+    assert!(store.finish_differences(list).await.expect("put away"));
+    assert!(
+        !store
+            .answer_pair(&a_pair_answer(list, 2, other, PairAnswer::Yes))
+            .await
+            .expect("refused")
+    );
+}
+
 #[tokio::test]
 async fn still_coming_is_stored_for_a_list_that_waits_and_for_no_other() {
     use qrtrmastr::application::ports::Comparisons;
