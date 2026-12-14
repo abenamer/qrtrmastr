@@ -12,6 +12,7 @@ use jiff::Timestamp;
 use jiff::civil::Date;
 use thiserror::Error;
 
+use crate::domain::close::Closeness;
 use crate::domain::eaten::DishLine;
 use crate::domain::identity::Normalized;
 pub use crate::domain::ids::AliasId;
@@ -28,8 +29,8 @@ use crate::domain::receipt::Receipt;
 use crate::domain::recipe_page::{DishName, ItemName, KeptRecipe, PageAddress, PageRecipe};
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
-    AddReason, BoughtBy, Grocer, MessageKind, NotBoughtAnswer, OrderListState, ParseOutcome,
-    ParseState, Platform, SenderCheck, SetAside, SoldBy, SyncKind,
+    AddReason, BoughtBy, Grocer, MessageKind, NotBoughtAnswer, OrderListState, PairAnswer,
+    PairSource, ParseOutcome, ParseState, Platform, SenderCheck, SetAside, SoldBy, SyncKind,
 };
 use crate::domain::swap::Swap;
 
@@ -1102,6 +1103,37 @@ pub struct NewPairing<'a> {
     pub unlisted: &'a [ProductId],
 }
 
+/// An answer to "Did you buy A instead?" to store (ADR 0042): for a line that was not
+/// bought, and a purchase of the same receipt that was on no line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NewPairAnswer {
+    /// The order list of the line.
+    pub list: OrderListId,
+    /// The line, counted from 1.
+    pub line_no: i64,
+    /// The purchase that the question names.
+    pub bought: ProductId,
+    /// What the person answered.
+    pub answer: PairAnswer,
+    /// The score of the names of the two products when the person answered.
+    pub closeness: Closeness,
+    /// If the program asked, or the person named the purchase.
+    pub source: PairSource,
+}
+
+/// The latest answer about a pair of products. A pair has no direction: `one` was on the
+/// order list at that answer and `other` on the receipt, and the answer counts the other
+/// way round too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PairVerdict {
+    /// The product that was on the order list.
+    pub one: ProductId,
+    /// The product that was on the receipt.
+    pub other: ProductId,
+    /// The answer.
+    pub answer: PairAnswer,
+}
+
 /// The comparison of an order list with its receipt (ADR 0039).
 #[expect(
     async_fn_in_trait,
@@ -1172,6 +1204,27 @@ pub trait Comparisons {
         line_no: i64,
         answer: NotBoughtAnswer,
     ) -> Result<bool, StoreError>;
+    /// Stores an answer about a line that was not bought and a purchase on no line of its
+    /// receipt, in one transaction: the answer for the pair of the two products, with the
+    /// time of the call, and for a "Yes" the purchase as what the line was bought by. A
+    /// "No" takes that purchase off the line when the line had it. The earlier answers of
+    /// the pair are kept. `false` when the list has no such line with a product, shown and
+    /// not matched by the program, or its receipt has no such purchase on no line, or
+    /// another line of the list was bought by that purchase: nothing is stored then. A
+    /// "Yes" for a line that has a purchase already gives the line the new one.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or a statement fails. Nothing of the
+    ///   answer is stored.
+    async fn answer_pair(&self, answer: &NewPairAnswer) -> Result<bool, StoreError>;
+    /// The latest answer of each pair of products of `grocer`, in the order of the answers.
+    ///
+    /// # Errors
+    ///
+    /// - [`StoreError::Database`] when the connection or the statement fails.
+    /// - [`StoreError::InvalidRow`] when a stored value is not one that the domain accepts.
+    async fn pair_answers(&self, grocer: Grocer) -> Result<Vec<PairVerdict>, StoreError>;
     /// Puts the lines of a compared list away: the screen shows them no more. The answers
     /// are kept. `false` when the list has no comparison that is still shown.
     ///

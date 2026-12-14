@@ -19,9 +19,9 @@ use super::{SqliteStore, database_error};
 use crate::application::ports::{
     AliasOverview, AliasRequest, AttemptRecord, Catalog, Comparisons, GroceryStore, HomeSwaps,
     InsertOutcome, KeptRecipes, KnownShops, LeaveOuts, MealFinish, MealStore, MealWritten,
-    NewAddition, NewLeaveOutEvent, NewPairing, NewRawMessage, OrderLists, ParseFinish,
-    PendingMessage, ProductLabel, RawMessageStore, ShopChanged, ShopChoice, ShopChoices,
-    ShoppingList, StoreError, UnpairedOrder, Usage,
+    NewAddition, NewLeaveOutEvent, NewPairAnswer, NewPairing, NewRawMessage, OrderLists,
+    PairVerdict, ParseFinish, PendingMessage, ProductLabel, RawMessageStore, ShopChanged,
+    ShopChoice, ShopChoices, ShoppingList, StoreError, UnpairedOrder, Usage,
 };
 use crate::domain::eaten::DishLine;
 use crate::domain::ids::{
@@ -40,7 +40,8 @@ use crate::domain::recipe_page::{DishName, ITEM_RULE_VERSION, ItemName, KeptReci
 use crate::domain::recommend::Purchase;
 use crate::domain::states::{
     AddReason, BoughtBy, Grocer, KeyKind, LeaveOutEventKind, LeaveOutReason, ListOrigin,
-    MessageKind, NotBoughtAnswer, OrderListState, ParseState, Platform, SetAside, SoldBy, SyncKind,
+    MessageKind, NotBoughtAnswer, OrderListState, PairAnswer, ParseState, Platform, SetAside,
+    SoldBy, SyncKind,
 };
 use crate::domain::swap::Swap;
 
@@ -942,7 +943,8 @@ impl Comparisons for SqliteStore {
                           where a.list_id = n.list_id and a.line_no = n.line_no \
                           order by a.id desc limit 1) \
                    from order_list_lines n \
-                  where n.list_id = ?1 and n.bought_by is null order by n.line_no",
+                  where n.list_id = ?1 and n.bought_by is null \
+                    and n.bought_product_id is null order by n.line_no",
             )
             .bind(id)
             .fetch_all(&self.pool)
@@ -991,7 +993,7 @@ impl Comparisons for SqliteStore {
              select n.list_id, n.line_no, ?3, ?4 from order_list_lines n \
                join receipt_pairings p on p.list_id = n.list_id \
               where n.list_id = ?1 and n.line_no = ?2 and n.bought_by is null \
-                and p.done_at is null",
+                and n.bought_product_id is null and p.done_at is null",
         )
         .bind(list.get())
         .bind(line_no)
@@ -1001,6 +1003,94 @@ impl Comparisons for SqliteStore {
         .await
         .map_err(|e| database_error("store the answer of a line that was not bought", e))?;
         Ok(done.rows_affected() == 1)
+    }
+
+    async fn answer_pair(&self, answer: &NewPairAnswer) -> Result<bool, StoreError> {
+        let mut tx = self.begin().await?;
+        // Only a line with a product that the program did not match, of a comparison that
+        // is shown, and only a purchase of its receipt that was on no line and that no
+        // other line of the list was bought by.
+        let stored = sqlx::query(
+            "insert into product_pair_answers \
+               (grocer, listed_product_id, bought_product_id, answer, score_thousandths, source, answered_at) \
+             select l.grocer, n.product_id, u.product_id, ?4, ?5, ?6, ?7 \
+               from order_list_lines n \
+               join order_lists l on l.id = n.list_id \
+               join receipt_pairings p on p.list_id = n.list_id \
+               join unlisted_purchases u on u.order_number = p.order_number \
+              where n.list_id = ?1 and n.line_no = ?2 and u.product_id = ?3 \
+                and n.bought_by is null and n.product_id is not null \
+                and n.product_id <> u.product_id and p.done_at is null \
+                and not exists (select 1 from order_list_lines o \
+                                 where o.list_id = n.list_id and o.line_no <> n.line_no \
+                                   and o.bought_product_id = u.product_id)",
+        )
+        .bind(answer.list.get())
+        .bind(answer.line_no)
+        .bind(answer.bought.get())
+        .bind(answer.answer.as_str())
+        .bind(i64::from(answer.closeness.thousandths()))
+        .bind(answer.source.as_str())
+        .bind(now_text())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| database_error("store the answer about a pair of products", e))?;
+        if stored.rows_affected() != 1 {
+            return Ok(false);
+        }
+        let line = match answer.answer {
+            PairAnswer::Yes => {
+                "update order_list_lines set bought_product_id = ?3 \
+                  where list_id = ?1 and line_no = ?2"
+            }
+            PairAnswer::No => {
+                "update order_list_lines set bought_product_id = null \
+                  where list_id = ?1 and line_no = ?2 and bought_product_id = ?3"
+            }
+        };
+        sqlx::query(line)
+            .bind(answer.list.get())
+            .bind(answer.line_no)
+            .bind(answer.bought.get())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| database_error("store the purchase that a line was bought by", e))?;
+        tx.commit()
+            .await
+            .map_err(|e| database_error("commit the answer about a pair of products", e))?;
+        Ok(true)
+    }
+
+    async fn pair_answers(&self, grocer: Grocer) -> Result<Vec<PairVerdict>, StoreError> {
+        // The latest answer of a pair is the one with the largest number, whichever of the
+        // two products was on the list.
+        let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "select a.id, a.listed_product_id, a.bought_product_id, a.answer \
+               from product_pair_answers a \
+              where a.grocer = ?1 and a.id = ( \
+                select max(b.id) from product_pair_answers b \
+                 where b.grocer = a.grocer \
+                   and min(b.listed_product_id, b.bought_product_id) \
+                       = min(a.listed_product_id, a.bought_product_id) \
+                   and max(b.listed_product_id, b.bought_product_id) \
+                       = max(a.listed_product_id, a.bought_product_id)) \
+              order by a.id",
+        )
+        .bind(grocer.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("read the answers about pairs of products", e))?;
+        rows.into_iter()
+            .map(|(id, one, other, answer)| {
+                let invalid =
+                    |e: &dyn std::fmt::Display| invalid_row("product_pair_answers", id, e);
+                Ok(PairVerdict {
+                    one: ProductId::new(one).map_err(|e| invalid(&e))?,
+                    other: ProductId::new(other).map_err(|e| invalid(&e))?,
+                    answer: answer.parse::<PairAnswer>().map_err(|e| invalid(&e))?,
+                })
+            })
+            .collect()
     }
 
     async fn finish_differences(&self, list: OrderListId) -> Result<bool, StoreError> {
