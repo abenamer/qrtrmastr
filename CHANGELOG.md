@@ -2,6 +2,7 @@
 
 ## 0.1.0 — unreleased
 
+- After a "Yes" to "Did you buy … instead?", the next order has both products ([ADR 0042](docs/decisions/0042-the-program-asks-if-a-close-product-was-bought-in-place-of-a-line.md), step 5 of 5): the second one is a row directly below the first, with "or". Take the tick off one of the two, and no "Why?" is asked while the other one is in the order. The two stay two products.
 - "Did you buy … instead?" ([ADR 0042](docs/decisions/0042-the-program-asks-if-a-close-product-was-bought-in-place-of-a-line.md), step 4 of 5). When an item of your order list is not on the receipt, and the receipt has an item of the same kind that was not on the list, the screen "Next order" asks if you bought that one instead, with "Yes" and "No". After a "Yes" the line reads "Bought as …", with "change"; the same pair counts as bought on a later receipt with no question. After a "No" the program asks about the next close item, or shows the reasons. A third reason, "I bought something else", lists the items of the receipt that were on no line.
 - Development: the store for the answers to "Did you buy … instead?" ([ADR 0042](docs/decisions/0042-the-program-asks-if-a-close-product-was-bought-in-place-of-a-line.md), step 3 of 5). The database file gets one new table and one new column when the program opens it; nothing is imported again. No screen asks yet.
 - The window opens 1600 pixels wide, in place of 1180. You can still make it narrower or wider.

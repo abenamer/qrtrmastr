@@ -4038,6 +4038,21 @@ async fn a_later_receipt_counts_a_line_as_bought_by_the_purchase_of_a_pair_with_
     // The oat milk counts as bought by the purchase of its pair (R8); the rice milk, with
     // no answer for a pair, does not.
     assert_eq!(of_second, [(1, Some(soy)), (2, None)]);
+    // The row of the second product of a pair, for the next order (R14): a product with
+    // purchases has what the habit rule counted for it alone, in the order asked for, and a
+    // product with no purchase has no row.
+    let rows = qrtrmastr::application::recommend::Due::new(
+        store.clone(),
+        qrtrmastr::domain::recommend::Thresholds::default(),
+    )
+    .for_grocer(Grocer::FIRST)
+    .habit_rows_of(&[other, oat, soy], jiff::civil::date(2026, 3, 18))
+    .await
+    .expect("the rows");
+    assert_eq!(
+        rows.iter().map(|row| row.product.id).collect::<Vec<_>>(),
+        [other, soy]
+    );
     // The purchase is still stored as a purchase on no line (R22 of ADR 0039).
     assert!(
         store
