@@ -14,7 +14,10 @@
 /* A rule of a class must not show an element that the page hides. */
 [hidden] { display:none !important; }
 html, body { height:100%; }
-body { margin:0; background:var(--panel); color:var(--ink); font:14.5px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+/* The type of the window is Geist (SIL Open Font License 1.1, fonts/Geist-LICENSE.txt). The
+   file comes with the program: the window asks no server for a font. */
+@font-face { font-family:"Geist"; src:url("fonts/Geist-Variable.woff2") format("woff2"); font-weight:100 900; font-style:normal; font-display:swap; }
+body { margin:0; background:var(--panel); color:var(--ink); font:14.5px/1.45 "Geist", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 .app { display:grid; grid-template-columns:210px minmax(0,1fr); min-height:100vh; }
 nav { border-right:1px solid var(--line); padding:14px 10px; display:flex; flex-direction:column; gap:2px; background:var(--bg); }
 nav button { all:unset; cursor:pointer; display:flex; gap:10px; align-items:center; padding:9px 11px; border-radius:8px; color:var(--soft); font-weight:500; }
@@ -85,8 +88,9 @@ h2 { font-size:14px; margin:24px 0 6px; text-transform:uppercase; letter-spacing
 /* The screen "Next order" (ADR 0043): the lists on the left, and "Your order" in a column
    that stays in view while the lists scroll. A row takes one line: the size is beside the
    name, and the columns of the history are not on this screen. */
-/* The lists are 820 pixels wide at most, so that the column is beside them in a wide window too. */
-.order-cols { display:grid; grid-template-columns:minmax(0,820px) minmax(240px,320px); justify-content:start; gap:22px; align-items:start; }
+/* The lists are 820 pixels wide at most, so that the column is beside them in a wide window too,
+   and they give way in a narrow one: the column keeps its width. */
+.order-cols { display:grid; grid-template-columns:minmax(0,820px) 320px; justify-content:start; gap:22px; align-items:start; }
 .order-main { min-width:0; }
 .order-main > h2:first-child { margin-top:0; }
 .due .row { grid-template-columns:22px minmax(0,1fr) 70px; padding:5px 0; row-gap:1px; }
@@ -95,9 +99,20 @@ h2 { font-size:14px; margin:24px 0 6px; text-transform:uppercase; letter-spacing
 .yours { position:sticky; top:14px; display:flex; flex-direction:column; gap:8px; max-height:calc(100vh - 28px); background:var(--tint); border:1px solid var(--line); border-radius:10px; padding:12px 14px; }
 .yours h2 { margin:0; color:var(--ink); }
 .yours ol { margin:0; padding:0; list-style:none; overflow:auto; min-height:0; display:flex; flex-direction:column; gap:1px; font-size:13.5px; }
+/* The script lays the lines out with these numbers (layYourOrder in app.js): the edges of a
+   line, and the most that the column is wide. The room of the scroll bar is always there, so
+   that the rows of a line do not change when the bar comes. */
+/* "Your order" is on the right at each width and always 320 pixels wide (the width of
+   .yours); the lists take the width that is left. The script reads --widest for its layout. */
+.yours { --widest:320; }
+.yours ol { --line-pad-x:6; --line-pad-y:2; scrollbar-gutter:stable; }
+/* A control that the script made as wide as its text (fitLabel) is never wider than its row. */
+.btn, .chip, .why button, button.tag { max-width:100%; }
 .yours li { padding:2px 6px; border-radius:5px; overflow-wrap:anywhere; }
 .yours li.fresh { animation:fresh 1.6s ease-out; }
 .yours .status { margin:0; }
+.yours .actions { margin:0; }
+.yours .actions .status:empty { display:none; }
 @keyframes fresh { from { background:var(--accent); color:var(--accent-ink); } to { background:transparent; } }
 @media (prefers-reduced-motion: reduce) { .yours li.fresh { animation:none; outline:2px solid var(--accent); } }
 .fields.add { margin-top:14px; }
@@ -167,12 +182,3 @@ button.tag:hover, button.tag:focus-visible { text-decoration:underline; }
 .tab[aria-selected=true] { color:var(--ink); border-bottom-color:var(--accent); }
 .tab:focus-visible { outline:2px solid var(--ink); outline-offset:2px; }
 .tab .mark { color:var(--warn); font-weight:500; font-size:12.5px; margin-left:6px; }
-/* No room for a column beside the lists: "Your order" is a low bar that stays at the bottom.
-   Its lines scroll in a part of their own, about four lines high, and the buttons are in one row. */
-@media (max-width:960px) {
-  .order-cols { grid-template-columns:minmax(0,1fr); }
-  .yours { top:auto; bottom:8px; max-height:none; flex-direction:row; flex-wrap:wrap; align-items:center; gap:6px 10px; padding:10px 12px; box-shadow:0 -6px 16px rgba(0,0,0,.18); }
-  .yours > h2, .yours > ol, .yours > p { flex:1 1 100%; }
-  .yours ol { max-height:5.6em; overflow:auto; }
-  .yours .status:empty { display:none; }
-}

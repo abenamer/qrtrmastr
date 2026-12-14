@@ -47,7 +47,11 @@ function show(screen) {
     button.classList.toggle("on", button.dataset.screen === screen);
   }
   clearProblem();
-  if (screen === "order") loadOrder();
+  if (screen === "order") {
+    loadOrder();
+    // The lines were laid out while the screen was not shown, without the room of its scroll bar.
+    layYourOrderAgain();
+  }
   if (screen === "home") loadHome();
   if (screen === "eaten") loadEaten();
   if (screen === "recipes") openRecipes();
@@ -708,23 +712,136 @@ function renderYourOrder() {
   yourOrderLines = text;
   byId("order-text-copied").textContent = "";
   const list = byId("order-text");
-  list.replaceChildren();
   list.hidden = lines.length === 0;
-  for (const line of lines) {
-    const item = el("li", "", line);
-    if (lastTick && lastTick.added && lastTick.line === line) {
-      item.className = "fresh";
-      list.append(item);
-      item.scrollIntoView({ block: "nearest" });
-    } else {
-      list.append(item);
-    }
-  }
+  // Each line has its indent and its height before the page draws it.
+  const items = lines.map((line) => el("li", lastTick && lastTick.added && lastTick.line === line ? "fresh" : "", line));
+  list.replaceChildren(...items);
+  layYourOrder(items);
+  const fresh = list.querySelector("li.fresh");
+  if (fresh) fresh.scrollIntoView({ block: "nearest" });
   // The light is for the tick that the person made, one time.
   lastTick = null;
 }
 
 /** The text of "Your order", one line for each item. */
+// The window measures its text with the library Pretext, without the page (pretext.js).
+const prepared = new Map();
+function preparedText(text, font, spacing) {
+  const key = font + "\n" + spacing + "\n" + text;
+  let made = prepared.get(key);
+  if (!made) {
+    made = window.pretext.prepare(text, font, spacing ? { letterSpacing: spacing } : undefined);
+    prepared.set(key, made);
+  }
+  return made;
+}
+const pixels = (node, name) => Number.parseFloat(getComputedStyle(node).getPropertyValue(name)) || 0;
+
+// The lines of "Your order". For each line the library gives three things before the line is
+// on the page: the width of the part before the name, "1 x ", so that a second row starts
+// below the name; and the height of the line, from its rows in the width of the column. The column
+// has one width at each width of the window, and each line is laid out for it. The line stays one text: a copy by hand gives "1 x Name".
+function layYourOrder(items) {
+  try {
+    layLines(items);
+  } catch (error) {
+    // A type that the library cannot measure: the lines keep the layout of the style sheet.
+    for (const item of items) item.removeAttribute("style");
+  }
+}
+function layLines(items) {
+  const lib = window.pretext;
+  const list = byId("order-text");
+  const part = byId("order-yours");
+  if (!lib || items.length === 0) return;
+  const listStyle = getComputedStyle(list);
+  const font = listStyle.font;
+  const rowHeight = Number.parseFloat(listStyle.lineHeight);
+  if (!font || !(rowHeight > 0)) return;
+  const padX = pixels(list, "--line-pad-x");
+  const padY = pixels(list, "--line-pad-y");
+  // What is around the text of a line: the edges of the part, the bar of the scroll, the line.
+  const around = pixels(part, "padding-left") + pixels(part, "padding-right") + pixels(part, "border-left-width")
+    + pixels(part, "border-right-width") + (list.offsetWidth - list.clientWidth) + padX * 2;
+  const room = Math.floor(pixels(part, "--widest") - around);
+  if (!(room > 0)) return;
+  for (const item of items) {
+    const text = item.textContent;
+    const at = text.indexOf(" x ");
+    const name = at < 0 ? text : text.slice(at + 3);
+    const lead = at < 0 ? 0
+      : Math.max(0, lib.measureNaturalWidth(preparedText(text, font, 0)) - lib.measureNaturalWidth(preparedText(name, font, 0)));
+    const rows = lib.measureLineStats(preparedText(name, font, 0), Math.max(1, room - lead));
+    item.style.paddingLeft = (padX + lead) + "px";
+    item.style.textIndent = "-" + lead + "px";
+    item.style.height = (rows.lineCount * rowHeight + padY * 2) + "px";
+  }
+}
+function layYourOrderAgain() {
+  layYourOrder(Array.from(document.querySelectorAll("#order-text li")));
+}
+
+// A button or a chip with one text is as wide as that text, from the library, before the page
+// draws it: its width does not wait for the page, and its text is on one row where the row
+// has the room. A control with more than a text in it keeps the width of the style sheet.
+const LABELLED = ".btn, .chip, .why button, button.tag";
+function fitLabel(node) {
+  const lib = window.pretext;
+  if (!lib) return;
+  const only = node.childNodes.length === 1 ? node.firstChild : null;
+  if (!only || only.nodeType !== Node.TEXT_NODE || !only.data.trim()) {
+    node.style.removeProperty("width");
+    return;
+  }
+  const style = getComputedStyle(node);
+  if (!style.font) return;
+  let width = 0;
+  try {
+    width = labelWidth(only.data, style);
+  } catch (error) {
+    node.style.removeProperty("width");
+    return;
+  }
+  const around = style.boxSizing === "border-box"
+    ? pixels(node, "padding-left") + pixels(node, "padding-right") + pixels(node, "border-left-width") + pixels(node, "border-right-width")
+    : 0;
+  const next = (width + around) + "px";
+  if (node.style.width !== next) node.style.width = next;
+}
+function labelWidth(data, style) {
+  const text = style.textTransform === "uppercase" ? data.toUpperCase() : data;
+  return Math.ceil(window.pretext.measureNaturalWidth(preparedText(text.trim(), style.font, Number.parseFloat(style.letterSpacing) || 0)));
+}
+function fitLabels(root) {
+  if (root.nodeType !== Node.ELEMENT_NODE) return;
+  if (root.matches(LABELLED)) fitLabel(root);
+  for (const node of root.querySelectorAll(LABELLED)) fitLabel(node);
+}
+// The page tells of each new control and of each text that changed, before it draws.
+new MutationObserver((changes) => {
+  for (const change of changes) {
+    const at = change.target.nodeType === Node.ELEMENT_NODE ? change.target : change.target.parentElement;
+    const control = at ? at.closest(LABELLED) : null;
+    if (control) fitLabel(control);
+    for (const node of change.addedNodes) fitLabels(node);
+  }
+}).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+
+function measureAgain() {
+  fitLabels(document.documentElement);
+  layYourOrderAgain();
+}
+// The library and the type of the window come after the first screen; a width of before is
+// not right for the new type.
+window.addEventListener("pretext-ready", measureAgain);
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(() => {
+    prepared.clear();
+    if (window.pretext) window.pretext.clearCache();
+    measureAgain();
+  });
+}
+
 function yourOrderText() {
   return yourOrderLines || "";
 }
