@@ -47,7 +47,11 @@ function show(screen) {
     button.classList.toggle("on", button.dataset.screen === screen);
   }
   clearProblem();
-  if (screen === "order") loadOrder();
+  if (screen === "order") {
+    loadOrder();
+    // The lines were laid out while the screen was not shown, without the room of its scroll bar.
+    layYourOrderAgain();
+  }
   if (screen === "home") loadHome();
   if (screen === "eaten") loadEaten();
   if (screen === "recipes") openRecipes();
@@ -161,6 +165,10 @@ function suggestedTick(row, label) {
     if (!(await changeOrder(command, { product: row.product }))) {
       box.checked = !box.checked;
       box.disabled = false;
+      // The tick is as it was: "Your order" too.
+      lastTick = null;
+      byId("order-changed").textContent = "";
+      renderYourOrder();
     }
   });
   return box;
@@ -194,6 +202,7 @@ function renderOrderRows(id, rows, ticked, view, none) {
     // What the page gives back for "I'm ready to order": the list and the product.
     box.dataset.list = id === "order-essentials" ? "essentials" : "extras";
     box.dataset.key = row.product;
+    box.dataset.order = row.line;
     line.append(box, nameCell(row.name, row.size),
       el("span", "num recent", row.in_recent), el("span", "num last", shortDay(row.last_bought, view.as_of)),
       el("span", "num", row.quantity));
@@ -218,6 +227,7 @@ function renderRemember(view) {
     const box = tickBox("order-remember\n" + fullName(row), false, fullName(row));
     box.dataset.list = "remember";
     box.dataset.key = row.product;
+    box.dataset.order = row.line;
     line.append(box, nameCell(row.name, detail),
       el("span", "num recent", ""), el("span", "num last", shortDay(row.last_bought, view.as_of)), el("span", "num", ""));
     list.append(line);
@@ -239,6 +249,7 @@ function renderAdditions(view) {
     const box = tickBox("order-additions\n" + addition.id, true, addition.item);
     box.dataset.list = "additions";
     box.dataset.key = addition.id;
+    box.dataset.order = addition.line;
     line.append(box,
       nameCell(addition.item, addition.reason + ", added " + shortDay(addition.added_on, view.as_of)), off);
     list.append(line);
@@ -281,6 +292,11 @@ function renderTabs(id, view, load) {
 }
 
 function renderOrder(view) {
+  // What the person did last is of one grocer: the tab of another one starts with none.
+  if (orderView && orderView.grocer !== view.grocer) {
+    lastTick = null;
+    byId("order-changed").textContent = "";
+  }
   orderView = view;
   const sub = byId("order-sub");
   const lists = byId("order-lists");
@@ -610,9 +626,6 @@ byId("order-seen-yes").addEventListener("click", async () => {
   byId("order-seen").close();
   if (list === null) return;
   if (await changeOrder("order_was_not_placed", { list })) {
-    // The text for the copy is of the list that holds the screen: it goes with that list
-    // only.
-    if (orderView && orderView.order_list === null) byId("order-text").hidden = true;
     byId("order-copied").textContent = "That order is marked \"Not ordered\". It no longer waits for a receipt.";
   } else {
     // The list does not wait any more, such as after its receipt: the screen as it is now.
@@ -657,15 +670,214 @@ function renderOrdered(view) {
     }
   }
   for (const id of ["order-item", "order-reason", "order-add"]) byId(id).disabled = ordered;
-  const text = byId("order-text");
+  renderYourOrder();
+}
+
+/** The lines of "Your order" as they are on the screen now, and what the person did last:
+ *  the line that a tick added lights up, and one sentence says what changed. */
+let yourOrderLines = null;
+let lastTick = null;
+
+/** "Your order" (ADR 0043): each ticked row as one line of text, in a part of the screen
+ *  that stays in view while the lists scroll, so that the person sees each tick at once and
+ *  sees the order before they say that they are ready. The lines are the ones of the
+ *  program: a row has the line that its order list then gets. While an order list holds
+ *  the screen, the lines are the ones of that list. The text can be selected and copied; a
+ *  copy stores nothing. */
+function renderYourOrder() {
+  if (!orderView) return;
+  const ordered = orderView.order_list !== null;
+  let lines = [];
   if (ordered) {
-    text.value = view.order_list.lines.join("\n");
-    text.hidden = false;
+    lines = orderView.order_list.lines;
   } else {
-    // The text of a list is of its grocer: the tab of another grocer does not show it.
-    text.hidden = true;
+    // A row that the page has two times is one line, as in the list that is stored.
+    const seen = new Set();
+    for (const box of document.querySelectorAll("#order-lists input[type=checkbox]")) {
+      if (!box.checked || !box.dataset.list) continue;
+      const row = box.dataset.list + "\n" + box.dataset.key;
+      if (seen.has(row)) continue;
+      seen.add(row);
+      if (box.dataset.order) lines.push(box.dataset.order);
+    }
+  }
+  byId("order-yours-title").textContent = (ordered ? "Your order, as you marked it: " : "Your order: ")
+    + count(lines.length, "item", "items");
+  byId("order-none").hidden = lines.length > 0;
+  byId("order-text-actions").hidden = lines.length === 0;
+  // The screen is drawn again when the program answers a tick: the same lines are left as
+  // they are, so that the light of a new line is not started a second time.
+  const text = lines.join("\n");
+  if (text === yourOrderLines) return;
+  yourOrderLines = text;
+  byId("order-text-copied").textContent = "";
+  const list = byId("order-text");
+  list.hidden = lines.length === 0;
+  // Each line has its indent and its height before the page draws it.
+  const items = lines.map((line) => el("li", lastTick && lastTick.added && lastTick.line === line ? "fresh" : "", line));
+  list.replaceChildren(...items);
+  layYourOrder(items);
+  const fresh = list.querySelector("li.fresh");
+  if (fresh) fresh.scrollIntoView({ block: "nearest" });
+  // The light is for the tick that the person made, one time.
+  lastTick = null;
+}
+
+/** The text of "Your order", one line for each item. */
+// The window measures its text with the library Pretext, without the page (pretext.js).
+const prepared = new Map();
+function preparedText(text, font, spacing) {
+  const key = font + "\n" + spacing + "\n" + text;
+  let made = prepared.get(key);
+  if (!made) {
+    made = window.pretext.prepare(text, font, spacing ? { letterSpacing: spacing } : undefined);
+    prepared.set(key, made);
+  }
+  return made;
+}
+const pixels = (node, name) => Number.parseFloat(getComputedStyle(node).getPropertyValue(name)) || 0;
+
+// The lines of "Your order". For each line the library gives three things before the line is
+// on the page: the width of the part before the name, "1 x ", so that a second row starts
+// below the name; and the height of the line, from its rows in the width of the column. The column
+// has one width at each width of the window, and each line is laid out for it. The line stays one text: a copy by hand gives "1 x Name".
+function layYourOrder(items) {
+  try {
+    layLines(items);
+  } catch (error) {
+    // A type that the library cannot measure: the lines keep the layout of the style sheet.
+    for (const item of items) item.removeAttribute("style");
   }
 }
+function layLines(items) {
+  const lib = window.pretext;
+  const list = byId("order-text");
+  const part = byId("order-yours");
+  if (!lib || items.length === 0) return;
+  const listStyle = getComputedStyle(list);
+  const font = listStyle.font;
+  const rowHeight = Number.parseFloat(listStyle.lineHeight);
+  if (!font || !(rowHeight > 0)) return;
+  const padX = pixels(list, "--line-pad-x");
+  const padY = pixels(list, "--line-pad-y");
+  // What is around the text of a line: the edges of the part, the bar of the scroll, the line.
+  const around = pixels(part, "padding-left") + pixels(part, "padding-right") + pixels(part, "border-left-width")
+    + pixels(part, "border-right-width") + (list.offsetWidth - list.clientWidth) + padX * 2;
+  const room = Math.floor(pixels(part, "--widest") - around);
+  if (!(room > 0)) return;
+  for (const item of items) {
+    const text = item.textContent;
+    const at = text.indexOf(" x ");
+    const name = at < 0 ? text : text.slice(at + 3);
+    const lead = at < 0 ? 0
+      : Math.max(0, lib.measureNaturalWidth(preparedText(text, font, 0)) - lib.measureNaturalWidth(preparedText(name, font, 0)));
+    const rows = lib.measureLineStats(preparedText(name, font, 0), Math.max(1, room - lead));
+    item.style.paddingLeft = (padX + lead) + "px";
+    item.style.textIndent = "-" + lead + "px";
+    item.style.height = (rows.lineCount * rowHeight + padY * 2) + "px";
+  }
+}
+function layYourOrderAgain() {
+  layYourOrder(Array.from(document.querySelectorAll("#order-text li")));
+}
+
+// A button or a chip with one text is as wide as that text, from the library, before the page
+// draws it: its width does not wait for the page, and its text is on one row where the row
+// has the room. A control with more than a text in it keeps the width of the style sheet.
+const LABELLED = ".btn, .chip, .why button, button.tag";
+function fitLabel(node) {
+  const lib = window.pretext;
+  if (!lib) return;
+  const only = node.childNodes.length === 1 ? node.firstChild : null;
+  if (!only || only.nodeType !== Node.TEXT_NODE || !only.data.trim()) {
+    node.style.removeProperty("width");
+    return;
+  }
+  const style = getComputedStyle(node);
+  if (!style.font) return;
+  let width = 0;
+  try {
+    width = labelWidth(only.data, style);
+  } catch (error) {
+    node.style.removeProperty("width");
+    return;
+  }
+  const around = style.boxSizing === "border-box"
+    ? pixels(node, "padding-left") + pixels(node, "padding-right") + pixels(node, "border-left-width") + pixels(node, "border-right-width")
+    : 0;
+  const next = (width + around) + "px";
+  if (node.style.width !== next) node.style.width = next;
+}
+function labelWidth(data, style) {
+  const text = style.textTransform === "uppercase" ? data.toUpperCase() : data;
+  return Math.ceil(window.pretext.measureNaturalWidth(preparedText(text.trim(), style.font, Number.parseFloat(style.letterSpacing) || 0)));
+}
+function fitLabels(root) {
+  if (root.nodeType !== Node.ELEMENT_NODE) return;
+  if (root.matches(LABELLED)) fitLabel(root);
+  for (const node of root.querySelectorAll(LABELLED)) fitLabel(node);
+}
+// The page tells of each new control and of each text that changed, before it draws.
+new MutationObserver((changes) => {
+  for (const change of changes) {
+    const at = change.target.nodeType === Node.ELEMENT_NODE ? change.target : change.target.parentElement;
+    const control = at ? at.closest(LABELLED) : null;
+    if (control) fitLabel(control);
+    for (const node of change.addedNodes) fitLabels(node);
+  }
+}).observe(document.documentElement, { childList: true, subtree: true, characterData: true });
+
+function measureAgain() {
+  fitLabels(document.documentElement);
+  layYourOrderAgain();
+}
+// The library and the type of the window come after the first screen; a width of before is
+// not right for the new type.
+window.addEventListener("pretext-ready", measureAgain);
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(() => {
+    prepared.clear();
+    if (window.pretext) window.pretext.clearCache();
+    measureAgain();
+  });
+}
+
+function yourOrderText() {
+  return yourOrderLines || "";
+}
+
+/** Selects the lines of "Your order", for a person who copies by hand. */
+function selectYourOrder() {
+  const range = document.createRange();
+  range.selectNodeContents(byId("order-text"));
+  const selection = window.getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+// A tick that changes is in "Your order" at once, before the program answers.
+byId("order-lists").addEventListener("change", (event) => {
+  const box = event.target;
+  if (!(box instanceof HTMLInputElement) || box.type !== "checkbox" || !box.dataset.list) return;
+  lastTick = { line: box.dataset.order, added: box.checked };
+  byId("order-changed").textContent = (box.checked ? "Added: " : "Taken off: ") + (box.dataset.line || box.dataset.order || "");
+  renderYourOrder();
+});
+
+/** Copies the text of "Your order". It stores nothing: only "I'm ready to order" stores the
+ *  list. When the window does not let the page write to the clipboard, the lines are
+ *  selected, so that a person can copy them by hand. */
+byId("order-text-copy").addEventListener("click", async () => {
+  const said = byId("order-text-copied");
+  selectYourOrder();
+  said.textContent = "Copy the selected text.";
+  try {
+    await navigator.clipboard.writeText(yourOrderText());
+    said.textContent = "Copied.";
+  } catch (error) {
+    // The selected lines are what the person copies.
+  }
+});
 
 /** Stores the ticked rows as an order list. The page names each row by its list and its
  *  number, and the program writes the lines. The text is shown and selected, so that a
@@ -676,22 +888,21 @@ byId("order-copy").addEventListener("click", async () => {
   for (const box of document.querySelectorAll("#order-lists input[type=checkbox]")) {
     if (box.checked && box.dataset.list) ticked.push({ list: box.dataset.list, key: Number(box.dataset.key) });
   }
-  const text = byId("order-text");
   const said = byId("order-copied");
   if (ticked.length === 0) {
-    text.hidden = true;
     said.textContent = "No item is ticked.";
     return;
   }
   said.textContent = "";
   if (!(await changeOrder("ready_to_order", { ticked }))) return;
-  text.select();
+  byId("order-changed").textContent = "";
+  selectYourOrder();
   said.textContent = "List of " + count(ticked.length, "item", "items") + " saved. Copy the selected text.";
   try {
-    await navigator.clipboard.writeText(text.value);
+    await navigator.clipboard.writeText(yourOrderText());
     said.textContent = "List of " + count(ticked.length, "item", "items") + " saved and copied.";
   } catch (error) {
-    // The text below is what the person copies.
+    // The selected lines of "Your order" are what the person copies.
   }
 });
 
@@ -704,7 +915,6 @@ byId("order-change").addEventListener("click", () => {
 byId("order-warn").addEventListener("close", async () => {
   if (byId("order-warn").returnValue !== "ok") return;
   if (await changeOrder("change_what_i_ordered")) {
-    byId("order-text").hidden = true;
     byId("order-copied").textContent = "Change the ticks, then press \"I'm ready to order\" again. The earlier list is kept.";
   }
 });
@@ -714,7 +924,6 @@ byId("order-another").addEventListener("click", async () => {
     // A new list starts with the ticks of the program, not with the ones of the last list.
     orderTicks.clear();
     loadOrder();
-    byId("order-text").hidden = true;
     byId("order-copied").textContent = "A new list. Your earlier list still waits for its receipt.";
   }
 });

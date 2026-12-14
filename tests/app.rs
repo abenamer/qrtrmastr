@@ -1168,17 +1168,23 @@ async fn the_next_order_is_empty_at_first_and_has_the_products_of_an_order_after
         view["essentials"],
         serde_json::json!([
             { "product": 1, "name": "Lactaid 100% Lactose-Free Whole Milk, Carton", "size": "1/2 gallon",
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "3", "left_out": null },
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "3", "left_out": null,
+              "line": "3 x Lactaid 100% Lactose-Free Whole Milk, Carton (1/2 gallon)" },
             { "product": 2, "name": "Organic Large Brown Eggs", "size": "12 Count",
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1", "left_out": null },
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1", "left_out": null,
+              "line": "1 x Organic Large Brown Eggs (12 Count)" },
             { "product": 3, "name": "Beefsteak Tomatoes, Large", "size": null,
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1.06 lb", "left_out": null },
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1.06 lb", "left_out": null,
+              "line": "1.06 lb x Beefsteak Tomatoes, Large" },
             { "product": 4, "name": "Ark Foods Green Shishito Peppers", "size": "approx. 8oz",
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "2", "left_out": null },
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "2", "left_out": null,
+              "line": "2 x Ark Foods Green Shishito Peppers (approx. 8oz)" },
             { "product": 5, "name": "Lime Seltzer", "size": "6 pk, 12 fl oz",
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1", "left_out": null },
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "1", "left_out": null,
+              "line": "1 x Lime Seltzer (6 pk, 12 fl oz)" },
             { "product": 6, "name": "Oven Roasted Turkey Breast, Sliced", "size": null,
-              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "0.52 lb", "left_out": null },
+              "in_recent": 1, "last_bought": "2026-03-03", "quantity": "0.52 lb", "left_out": null,
+              "line": "0.52 lb x Oven Roasted Turkey Breast, Sliced" },
         ])
     );
 }
@@ -1232,7 +1238,8 @@ async fn an_item_is_added_with_its_reason_and_taken_off_and_what_is_no_item_is_r
     assert_eq!(
         json["additions"],
         serde_json::json!([
-            { "id": id, "item": "oat milk <b>", "reason": "almost running out", "added_on": "2026-03-10" },
+            { "id": id, "item": "oat milk <b>", "reason": "almost running out", "added_on": "2026-03-10",
+              "line": "1 x oat milk <b>" },
         ])
     );
     // The lists of the products are as before.
@@ -2525,6 +2532,50 @@ async fn stored_lists(folder: &std::path::Path) -> Vec<(String, Option<String>)>
         .fetch_all(store.pool())
         .await
         .expect("the lists")
+}
+
+/// "Your order" (ADR 0043): the page shows the line of each ticked row before the person
+/// uses "I'm ready to order". The line of a row is the line that the list then has.
+#[tokio::test]
+async fn the_line_of_each_row_is_the_line_that_the_order_list_gets() {
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, _) = an_app_with_an_order(folder.path()).await;
+    let day = jiff::civil::date(2026, 3, 10);
+    let before = app
+        .add_to_next_order("  miso ", "recipe", day)
+        .await
+        .expect("an addition");
+
+    let mut rows = Vec::new();
+    let mut shown = Vec::new();
+    for row in &before.essentials {
+        rows.push(ticked("essentials", row.product));
+        shown.push(row.line.clone());
+    }
+    for row in &before.extras {
+        rows.push(ticked("extras", row.product));
+        shown.push(row.line.clone());
+    }
+    for row in &before.remember {
+        rows.push(ticked("remember", row.product));
+        shown.push(row.line.clone());
+    }
+    for addition in &before.additions {
+        rows.push(ticked("additions", addition.id));
+        shown.push(addition.line.clone());
+    }
+    // The fixture has a row of each kind but a reminder, so the check is not of one form.
+    assert!(before.essentials.len() >= 3, "{}", before.essentials.len());
+    assert_eq!(before.additions.len(), 1);
+    assert!(shown.contains(&"1 x miso".to_owned()), "{shown:?}");
+    assert!(
+        shown.contains(&"1.06 lb x Beefsteak Tomatoes, Large".to_owned()),
+        "{shown:?}"
+    );
+
+    let after = app.ready_to_order(&rows, day).await.expect("the list");
+
+    assert_eq!(after.order_list.expect("a list").lines, shown);
 }
 
 #[tokio::test]

@@ -4,7 +4,7 @@ title: Files and their authority class
 description: Each committed file of the repository with its authority class, who or what writes it, and how to change it.
 tags: [documentation, repository, files]
 generated: { by: "process:claude-code", at: "2026-11-21T20:50:00Z" }
-updated: 2026-11-30
+updated: 2026-12-14
 sources:
   - id: reas-doc-002
     resource: ../../standards/reas/standard/documentation.md
@@ -50,6 +50,8 @@ A new file at the top of the repository, and a file in a new directory at the to
 | `fuzz/` | Authored | The fuzz targets and their manifest. |
 | `app/src-tauri/Cargo.lock` | Derived, committed | `cargo` writes it: `cargo generate-lockfile` in `app/src-tauri`. The versions of `tauri` and `tauri-build` are pinned in the manifest of the package. |
 | `app/src-tauri/icons/` | Derived, committed | `python3 scripts/app_icon.py` draws the icon, a green square with a pale Q, and writes each size. It needs the Pillow library, and no check runs it. |
+| `app/ui/vendor/pretext/` | Derived, committed | A copy of the library Pretext ([ADR 0044](/decisions/0044-the-window-has-the-type-geist-and-measures-its-text-with-pretext.md)). Its `README.md` names the package, its version and its sum; make the copy again for a new version. |
+| `app/ui/fonts/` | Derived, committed | The type file Geist and its licence, from the package `geist` 1.10.0 of the npm registry (ADR 0044). Copy the file of a new version; do not change it. |
 | `app/` | Authored | The desktop window ([ADR 0033](/decisions/0033-the-desktop-window-is-a-thin-tauri-shell.md)): the screens in `app/ui/`, and the shell package in `app/src-tauri/`. |
 | `src/adapters/cli/snapshots/` | Derived, committed | The snapshot library writes it from the tables that `qm due` prints for the sample reports: `INSTA_UPDATE=always cargo test --lib the_tables_for_the_terminal`. With that setting the test passes whatever the program prints, so read the difference before you commit it: a change of a file is a change of what the user sees. |
 | `src/adapters/receipts/snapshots/` | Derived, committed | The snapshot library writes it from the parser and the synthetic receipt: `INSTA_UPDATE=always cargo test --lib the_parsed_receipt_matches`. With that setting the test passes whatever the parser gives, so read the difference before you commit it: the file is what the test expects. The comment of the test names the command too. |

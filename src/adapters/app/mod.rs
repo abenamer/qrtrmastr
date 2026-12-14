@@ -800,7 +800,13 @@ impl DifferencesView {
 
 /// A line of an order list as the person copies it: `3 x Whole Milk (1/2 gallon)`.
 fn copied_line(line: &OrderLine) -> String {
-    format!("{} x {}", line.quantity(), line.text())
+    line_of(line.quantity(), line.text())
+}
+
+/// A quantity and a text as one line of "Your order" and of the copied list. A row of the
+/// screen and the line that "I'm ready to order" stores for it read the same.
+fn line_of(quantity: &str, text: &str) -> String {
+    format!("{} x {}", quantity.trim(), text.trim())
 }
 
 /// The title of an order list, `Your order on 12/25/2026 at 3 PM`, from the time at which it
@@ -902,6 +908,9 @@ pub struct OrderRowView {
     pub last_bought: String,
     /// The usual quantity: `3`, or `2.63 lb` for a product that is sold by weight.
     pub quantity: String,
+    /// The line of the row in "Your order" (ADR 0043): `3 x Whole Milk (1/2 gallon)`, as an
+    /// order list has it after "I'm ready to order".
+    pub line: String,
     /// The answer of the person who took the tick off; `null` while the tick is on.
     pub left_out: Option<LeftOutView>,
 }
@@ -919,6 +928,8 @@ pub struct RememberRowView {
     pub orders: usize,
     /// The day of the last purchase, `2023-10-14`.
     pub last_bought: String,
+    /// The line of the row in "Your order" (ADR 0043): `1 x Whole Milk (1/2 gallon)`.
+    pub line: String,
 }
 
 /// One item that the person added by hand.
@@ -932,6 +943,8 @@ pub struct AdditionView {
     pub reason: String,
     /// The day it was added, `2026-12-02`.
     pub added_on: String,
+    /// The line of the item in "Your order" (ADR 0043): `1 x miso`.
+    pub line: String,
 }
 
 /// One habitual product that is left out as stocked.
@@ -1038,6 +1051,7 @@ impl OrderRowView {
         // Without zeros at its end: 1.56 and not 1.560.
         let amount = row.recommendation.typical_quantity.as_decimal().normalize();
         Self {
+            line: line_of(&quantity_text(row), &full_name(&row.product)),
             product: id.get(),
             left_out: why.answer(*id).map(|answer| match answer {
                 Answer::NoReasonGiven => LeftOutView {
@@ -1069,6 +1083,7 @@ impl RememberRowView {
             size: row.product.size_text.clone(),
             orders: row.reminder.orders_with_product,
             last_bought: row.reminder.last_bought.to_string(),
+            line: line_of("1", &full_name(&row.product)),
         }
     }
 }
@@ -1080,6 +1095,7 @@ impl AdditionView {
             item: addition.item.as_str().to_owned(),
             reason: addition.reason.phrase().to_owned(),
             added_on: addition.added_on.to_string(),
+            line: line_of("1", addition.item.as_str()),
         }
     }
 }
@@ -2604,12 +2620,15 @@ mod tests {
                 "essentials": [],
                 "extras": [
                     { "product": 1, "name": "Whole Milk", "size": "1/2 gallon", "in_recent": 16,
+                      "line": "3 x Whole Milk (1/2 gallon)",
                       "last_bought": "2026-11-23", "quantity": "3", "left_out": null },
                     { "product": 2, "name": "Pork Chop", "size": null, "in_recent": 7,
+                      "line": "2.63 lb x Pork Chop",
                       "last_bought": "2026-11-23", "quantity": "2.63 lb", "left_out": null },
                 ],
                 "remember": [
                     { "product": 4, "name": "Chunky Salsa", "size": "15.5 oz", "orders": 22,
+                      "line": "1 x Chunky Salsa (15.5 oz)",
                       "last_bought": "2023-10-14" },
                 ],
                 "grocers": [],
