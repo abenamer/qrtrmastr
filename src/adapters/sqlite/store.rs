@@ -45,6 +45,9 @@ use crate::domain::states::{
 };
 use crate::domain::swap::Swap;
 
+/// A line that the receipt does not have: number, text, product, latest answer, the purchase
+/// that the person said it was bought by.
+type NotBoughtRow = (i64, String, Option<i64>, Option<String>, Option<i64>);
 /// A message that waits: id, key, kind of key, kind, DKIM, time, parse state, version.
 type PendingRow = (i64, String, String, String, bool, String, String, i32);
 /// A dish line: order, restaurant, day, dish, options, thousandths, cents.
@@ -879,6 +882,18 @@ impl Comparisons for SqliteStore {
                 .await
                 .map_err(|e| database_error("store how a line was bought", e))?;
             }
+            for (line_no, purchase) in pairing.instead {
+                sqlx::query(
+                    "update order_list_lines set bought_product_id = ?1 \
+                      where list_id = ?2 and line_no = ?3 and bought_by is null",
+                )
+                .bind(purchase.get())
+                .bind(list.get())
+                .bind(line_no)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| database_error("store the purchase that a line was bought by", e))?;
+            }
         }
         sqlx::query(
             "insert into receipt_pairings (order_number, list_id, paired_at) values (?1, ?2, ?3)",
@@ -937,14 +952,14 @@ impl Comparisons for SqliteStore {
         let mut open = Vec::new();
         for (id, saved_on) in lists {
             // The latest answer of a line is the one with the largest number.
-            let rows: Vec<(i64, String, Option<i64>, Option<String>)> = sqlx::query_as(
+            let rows: Vec<NotBoughtRow> = sqlx::query_as(
                 "select n.line_no, n.line_text, n.product_id, \
                         (select a.answer from order_list_answers a \
                           where a.list_id = n.list_id and a.line_no = n.line_no \
-                          order by a.id desc limit 1) \
+                          order by a.id desc limit 1), \
+                        n.bought_product_id \
                    from order_list_lines n \
-                  where n.list_id = ?1 and n.bought_by is null \
-                    and n.bought_product_id is null order by n.line_no",
+                  where n.list_id = ?1 and n.bought_by is null order by n.line_no",
             )
             .bind(id)
             .fetch_all(&self.pool)
@@ -956,7 +971,7 @@ impl Comparisons for SqliteStore {
             let invalid = |e: &dyn std::fmt::Display| invalid_row("order_list_lines", id, e);
             let lines = rows
                 .into_iter()
-                .map(|(line_no, text, product, answer)| {
+                .map(|(line_no, text, product, answer, instead)| {
                     Ok(NotBoughtLine {
                         line_no,
                         text,
@@ -966,6 +981,10 @@ impl Comparisons for SqliteStore {
                             .map_err(|e| invalid(&e))?,
                         answer: answer
                             .map(|text| text.parse::<NotBoughtAnswer>())
+                            .transpose()
+                            .map_err(|e| invalid(&e))?,
+                        bought_instead: instead
+                            .map(ProductId::new)
                             .transpose()
                             .map_err(|e| invalid(&e))?,
                     })
@@ -978,6 +997,20 @@ impl Comparisons for SqliteStore {
             });
         }
         Ok(open)
+    }
+
+    async fn unlisted_of(&self, list: OrderListId) -> Result<Vec<NamedProduct>, StoreError> {
+        let rows: Vec<(i64, String, Option<String>)> = sqlx::query_as(
+            "select p.id, p.display_name, p.size_text from receipt_pairings r \
+               join unlisted_purchases u on u.order_number = r.order_number \
+               join products p on p.id = u.product_id \
+              where r.list_id = ?1 order by p.id",
+        )
+        .bind(list.get())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| database_error("read the purchases on no line of an order list", e))?;
+        rows.into_iter().map(named_product).collect()
     }
 
     async fn answer_not_bought(

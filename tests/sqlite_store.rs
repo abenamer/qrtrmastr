@@ -3772,9 +3772,13 @@ async fn a_yes_is_stored_for_the_pair_and_the_line_and_a_no_after_it_is_the_answ
     };
     let shown = || async {
         let open = store.open_differences(Grocer::FIRST).await.expect("read");
-        open[0].lines.iter().map(|l| l.line_no).collect::<Vec<_>>()
+        open[0]
+            .lines
+            .iter()
+            .map(|l| (l.line_no, l.bought_instead))
+            .collect::<Vec<_>>()
     };
-    assert_eq!(shown().await, [2, 3]);
+    assert_eq!(shown().await, [(2, None), (3, None)]);
 
     // Yes: the pair has the answer, the line has its purchase and is not a line that was
     // not bought any more, so it takes no reason.
@@ -3794,7 +3798,8 @@ async fn a_yes_is_stored_for_the_pair_and_the_line_and_a_no_after_it_is_the_answ
         [verdict(PairAnswer::Yes)]
     );
     assert_eq!(bought_by().await, Some(soy.get()));
-    assert_eq!(shown().await, [3]);
+    // The line stays with the lines of the comparison, with its purchase, for "change".
+    assert_eq!(shown().await, [(2, Some(soy)), (3, None)]);
     assert!(
         !store
             .answer_not_bought(list, 2, NotBoughtAnswer::Forgot)
@@ -3822,7 +3827,7 @@ async fn a_yes_is_stored_for_the_pair_and_the_line_and_a_no_after_it_is_the_answ
         [verdict(PairAnswer::No)]
     );
     assert_eq!(bought_by().await, None);
-    assert_eq!(shown().await, [2, 3]);
+    assert_eq!(shown().await, [(2, None), (3, None)]);
     assert_eq!(
         count(&pool, "select count(*) from product_pair_answers").await,
         2
@@ -3983,6 +3988,64 @@ async fn an_answer_about_a_pair_is_refused_for_each_line_and_purchase_that_takes
             .answer_pair(&a_pair_answer(list, 2, other, PairAnswer::Yes))
             .await
             .expect("refused")
+    );
+}
+
+#[tokio::test]
+async fn a_later_receipt_counts_a_line_as_bought_by_the_purchase_of_a_pair_with_a_yes() {
+    use qrtrmastr::application::ports::Comparisons;
+    use qrtrmastr::domain::states::PairAnswer;
+    let pool = fresh().await;
+    let store = SqliteStore::from_pool(pool.clone());
+    Migrate::new(store.clone()).run().await.expect("migrations");
+    let (list, oat, soy, other) = a_compared_list(&pool, &store).await;
+    // The purchases on no line of the list, with their names, in the order of their numbers.
+    let unlisted = store.unlisted_of(list).await.expect("read");
+    assert!(unlisted.len() >= 2 && unlisted.iter().all(|p| !p.name.is_empty()));
+    assert_eq!((unlisted[0].id, unlisted[1].id), (soy, other));
+    assert!(
+        store
+            .answer_pair(&a_pair_answer(list, 2, soy, PairAnswer::Yes))
+            .await
+            .expect("stored")
+    );
+
+    // A second list with the same line, and a receipt with the same purchase on no line.
+    let rice = a_product(&pool, "Rice Milk").await;
+    let lines = vec![
+        OrderLine::new("Oat Milk", "1", Some(oat), ListOrigin::Remember).expect("a line"),
+        OrderLine::new("Rice Milk", "1", Some(rice), ListOrigin::Extras).expect("a line"),
+    ];
+    let second = store
+        .add_order_list(
+            &NewOrderList::new(Grocer::FIRST, jiff::civil::date(2026, 3, 12), lines)
+                .expect("a list"),
+        )
+        .await
+        .expect("stored");
+    an_order(&store, "12345678903", "Tuesday, March 17, 2026", "r3").await;
+    PairReceipts::new(store.clone())
+        .run()
+        .await
+        .expect("the pairing");
+    let open = store.open_differences(Grocer::FIRST).await.expect("read");
+    let of_second: Vec<_> = open
+        .iter()
+        .filter(|differences| differences.list == second)
+        .flat_map(|differences| &differences.lines)
+        .map(|line| (line.line_no, line.bought_instead))
+        .collect();
+    // The oat milk counts as bought by the purchase of its pair (R8); the rice milk, with
+    // no answer for a pair, does not.
+    assert_eq!(of_second, [(1, Some(soy)), (2, None)]);
+    // The purchase is still stored as a purchase on no line (R22 of ADR 0039).
+    assert!(
+        store
+            .unlisted_of(second)
+            .await
+            .expect("read")
+            .iter()
+            .any(|p| p.id == soy)
     );
 }
 

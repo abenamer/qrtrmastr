@@ -2,6 +2,7 @@
 
 ## 0.1.0 — unreleased
 
+- "Did you buy … instead?" ([ADR 0042](docs/decisions/0042-the-program-asks-if-a-close-product-was-bought-in-place-of-a-line.md), step 4 of 5). When an item of your order list is not on the receipt, and the receipt has an item of the same kind that was not on the list, the screen "Next order" asks if you bought that one instead, with "Yes" and "No". After a "Yes" the line reads "Bought as …", with "change"; the same pair counts as bought on a later receipt with no question. After a "No" the program asks about the next close item, or shows the reasons. A third reason, "I bought something else", lists the items of the receipt that were on no line.
 - Development: the store for the answers to "Did you buy … instead?" ([ADR 0042](docs/decisions/0042-the-program-asks-if-a-close-product-was-bought-in-place-of-a-line.md), step 3 of 5). The database file gets one new table and one new column when the program opens it; nothing is imported again. No screen asks yet.
 - The window opens 1600 pixels wide, in place of 1180. You can still make it narrower or wider.
 - The window has the type Geist, and it measures its text with the library Pretext ([ADR 0044](docs/decisions/0044-the-window-has-the-type-geist-and-measures-its-text-with-pretext.md)). In "Your order" the second row of a long line starts below the name, and each line has its height before it is drawn. A button or a chip is as wide as its text. The type file and the library come with the program; the window asks no server for them.

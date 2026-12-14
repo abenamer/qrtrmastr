@@ -2918,6 +2918,178 @@ async fn a_list_with_no_receipt_is_asked_about_and_each_answer_does_what_it_says
 }
 
 #[tokio::test]
+async fn a_close_purchase_is_asked_about_and_the_answers_are_of_the_pair() {
+    use qrtrmastr::adapters::sqlite::SqliteStore;
+    let folder = tempfile::tempdir().expect("a folder");
+    let (app, milk) = an_app_with_an_order(folder.path()).await;
+    let store = SqliteStore::open(&folder.path().join("qm.sqlite"))
+        .await
+        .expect("open");
+    let day = jiff::civil::date(2026, 3, 10);
+    let with_miso = app
+        .add_to_next_order("miso", "recipe", day)
+        .await
+        .expect("an addition");
+    let miso = with_miso.additions[0].id;
+    app.ready_to_order(
+        &[ticked("essentials", milk), ticked("additions", miso)],
+        day,
+    )
+    .await
+    .expect("the list");
+    // The store as it is after a receipt that has no line of the list and has one milk of
+    // another kind, and a thing of another kind, on no line.
+    sqlx::query("update receipt_pairings set list_id = 1")
+        .execute(store.pool())
+        .await
+        .expect("the pairing");
+    sqlx::query("update order_lists set state = 'received'")
+        .execute(store.pool())
+        .await
+        .expect("the state");
+    let mut made = Vec::new();
+    for (name, size) in [
+        ("Lactaid Reduced Fat Milk, Carton", "1/2 gallon"),
+        ("Paper Towels", "6ct"),
+    ] {
+        let (id,): (i64,) = sqlx::query_as(
+            "insert into products (display_name, size_text, sold_by, created_at) \
+             values (?1, ?2, 'each', 't') returning id",
+        )
+        .bind(name)
+        .bind(size)
+        .fetch_one(store.pool())
+        .await
+        .expect("a product");
+        sqlx::query(
+            "insert into unlisted_purchases (order_number, product_id) \
+             select order_number, ?1 from receipt_pairings",
+        )
+        .bind(id)
+        .execute(store.pool())
+        .await
+        .expect("a purchase on no line");
+        made.push(id);
+    }
+    let (other_milk, towels) = (made[0], made[1]);
+
+    // The line of the milk has a question about the other milk, with its size (R1); the
+    // typed line has none and takes no purchase. The list of R13 has the two purchases.
+    let view = app.next_order(day).await.expect("the screen");
+    let shown = &view.differences[0];
+    let asked = serde_json::json!({ "product": other_milk, "name": "Lactaid Reduced Fat Milk, Carton (1/2 gallon)" });
+    assert_eq!(
+        serde_json::to_value(&shown.lines[0].question).expect("json"),
+        asked
+    );
+    assert_eq!(
+        (
+            shown.lines[0].can_pick,
+            &shown.lines[1].question,
+            shown.lines[1].can_pick
+        ),
+        (true, &None, false)
+    );
+    assert_eq!(
+        shown.unlisted.iter().map(|p| p.product).collect::<Vec<_>>(),
+        [other_milk, towels]
+    );
+
+    // An answer that is none, a product that is no purchase on no line, and a line with no
+    // product are refused, and nothing is stored.
+    for refused in [
+        app.answer_bought_instead(1, 1, other_milk, "maybe", day)
+            .await,
+        app.answer_bought_instead(1, 1, milk, "yes", day).await,
+        app.answer_bought_instead(1, 1, 0, "yes", day).await,
+        app.answer_bought_instead(1, 2, other_milk, "yes", day)
+            .await,
+        app.answer_bought_instead(1, 9, other_milk, "yes", day)
+            .await,
+        app.pick_bought_instead(1, 2, towels, day).await,
+    ] {
+        let error = refused.expect_err("refused");
+        assert!(matches!(error, AppError::NoAnswer), "{error:?}");
+    }
+    let answers = || async {
+        let rows: Vec<(String, String)> =
+            sqlx::query_as("select answer, source from product_pair_answers order by id")
+                .fetch_all(store.pool())
+                .await
+                .expect("the answers");
+        rows
+    };
+    assert!(answers().await.is_empty());
+
+    // "No": the pair is not asked about again, and no other purchase is close (R6, R9).
+    let no = app
+        .answer_bought_instead(1, 1, other_milk, "no", day)
+        .await
+        .expect("no");
+    assert_eq!(no.differences[0].lines[0].question, None);
+    assert_eq!(no.differences[0].lines[0].bought_instead, None);
+
+    // "I bought something else", and the person names the towels (R13): the line has its
+    // purchase, the modal marks it no more, and the list of R13 has the towels no more.
+    let picked = app
+        .pick_bought_instead(1, 1, towels, day)
+        .await
+        .expect("picked");
+    let line = &picked.differences[0].lines[0];
+    assert_eq!(
+        serde_json::to_value(&line.bought_instead).expect("json"),
+        serde_json::json!({ "product": towels, "name": "Paper Towels (6ct)" })
+    );
+    assert_eq!(line.question, None);
+    assert!(!picked.differences[0].all_lines[0].not_on_receipt);
+    assert!(picked.differences[0].all_lines[1].not_on_receipt);
+    assert_eq!(
+        picked.differences[0]
+            .unlisted
+            .iter()
+            .map(|p| p.product)
+            .collect::<Vec<_>>(),
+        [other_milk]
+    );
+
+    // "change", and "No" for the towels (R10): the line is not bought again, and each
+    // answer is kept (R11).
+    let changed = app
+        .answer_bought_instead(1, 1, towels, "no", day)
+        .await
+        .expect("changed");
+    assert_eq!(changed.differences[0].lines[0].bought_instead, None);
+    assert_eq!(
+        answers().await,
+        [
+            ("no".to_owned(), "question".to_owned()),
+            ("yes".to_owned(), "picked".to_owned()),
+            ("no".to_owned(), "question".to_owned()),
+        ]
+    );
+
+    // "Yes" (R5): the line is bought by that purchase and is not a line to add; the latest
+    // answer of the pair of the two milks is the "Yes".
+    let yes = app
+        .answer_bought_instead(1, 1, other_milk, "yes", day)
+        .await
+        .expect("yes");
+    assert_eq!(
+        yes.differences[0].lines[0]
+            .bought_instead
+            .as_ref()
+            .map(|purchase| purchase.product),
+        Some(other_milk)
+    );
+    assert_eq!(answers().await.len(), 4);
+    let error = app
+        .add_not_bought_to_next_order(1, 1, day)
+        .await
+        .expect_err("a line that was bought as another item");
+    assert!(matches!(error, AppError::NoOrderList), "{error:?}");
+}
+
+#[tokio::test]
 async fn the_lines_that_the_receipt_does_not_have_take_two_answers_and_can_be_added() {
     use qrtrmastr::adapters::sqlite::SqliteStore;
     let folder = tempfile::tempdir().expect("a folder");
@@ -2958,9 +3130,11 @@ async fn the_lines_that_the_receipt_does_not_have_take_two_answers_and_can_be_ad
         serde_json::to_value(&shown.lines).expect("json"),
         serde_json::json!([
             { "line_no": 1, "text": "Lactaid 100% Lactose-Free Whole Milk, Carton (1/2 gallon)",
-              "answer": null, "in_next_order": "essential" },
+              "answer": null, "question": null, "bought_instead": null, "can_pick": true,
+              "in_next_order": "essential" },
             // The addition of before the list is still an addition of the next order.
-            { "line_no": 2, "text": "miso", "answer": null, "in_next_order": "added" },
+            { "line_no": 2, "text": "miso", "answer": null, "question": null,
+              "bought_instead": null, "can_pick": false, "in_next_order": "added" },
         ])
     );
     // The modal "See the list" has each line of the list in its order, with a mark on a
