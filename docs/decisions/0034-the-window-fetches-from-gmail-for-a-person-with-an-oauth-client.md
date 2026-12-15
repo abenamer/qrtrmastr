@@ -4,7 +4,7 @@ title: The window fetches from Gmail for a person with an OAuth client of their 
 description: Why the desktop window offers the fetch from the Gmail API to each person as an option for experienced developers, what it warns, how the client secret and the sign-in are kept, what could go wrong, and how each change of it is reviewed.
 tags: [decision, desktop, app, gmail, security]
 generated: { by: "process:claude-code", at: "2026-12-02T10:30:00Z" }
-updated: 2026-12-13
+updated: 2026-12-15
 sources:
   - id: gmail
     resource: ../../src/adapters/mail/gmail.rs
@@ -27,7 +27,7 @@ sources:
 
 ## Status
 
-Accepted by the maintainer on 2026-12-02. He decided each point of the Context on that day, read the record on its branch, asked for one change, to the statement of the risk, and then accepted the record. Nothing of it is built.
+Accepted by the maintainer on 2026-12-02. He decided each point of the Context on that day, read the record on its branch, asked for one change, to the statement of the risk, and then accepted the record. Step 1 is built and step 2 is not. Since 2026-12-15 step 2 is not planned: the maintainer said that the fetch with an OAuth client of the person is a workaround ([ADR 0046](/decisions/0046-the-fetch-from-gmail-is-a-workaround-and-its-open-findings-stay-as-limits.md)).
 
 ## Context
 

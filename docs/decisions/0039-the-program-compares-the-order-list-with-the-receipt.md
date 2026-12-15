@@ -4,7 +4,7 @@ title: The program compares the order list with the receipt
 description: The person says "I'm ready to order" and the ticked rows are stored as an order list; the window records when it is opened and asks the person to read new receipts; the next receipt is compared with the list, and the screen asks about each line of the list that the receipt does not have. What is stored, what is asked, the known limits, and the five steps.
 tags: [decision, recommendation, desktop, app]
 generated: { by: "process:claude-code", at: "2026-12-10T16:40:00Z" }
-updated: 2026-12-14
+updated: 2026-12-15
 sources:
   - id: screen
     resource: ../../app/ui/app.js
@@ -39,7 +39,7 @@ sources:
 
 ## Status
 
-Accepted by the maintainer on 2026-12-10. Nothing is built.
+Accepted by the maintainer on 2026-12-10. Each of its five steps is built.
 
 He decided each point of the Decision in an interview with a session on 2026-12-10, said "yes" to its summary, and accepted the record on the same day with the word "accepted". He asked to see each screen of it before it is built, and answered the mock-up of step 1 on the same day: the page "looks reasaonable", and he took no part out. The points that are still open are in the Open questions, and none of them is a requirement.
 
