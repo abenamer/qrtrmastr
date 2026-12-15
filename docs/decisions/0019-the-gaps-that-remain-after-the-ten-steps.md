@@ -4,7 +4,7 @@ title: The gaps that remain after the ten steps, sorted into work and into limit
 description: Accepted on 2026-11-22 with the changes of ADR 0020. Each gap of each rule of REAS that the self-audit holds as partly met or not met after ADR 0015, and each finding of the design review, sorted into work with an order or into a limit that needs the maintainer's yes.
 tags: [decision, reas, planning]
 generated: { by: "process:claude-code", at: "2026-11-22T04:30:00Z" }
-updated: 2026-11-24
+updated: 2026-12-15
 sources:
   - id: audit
     resource: ../self-audit.md
@@ -146,7 +146,9 @@ Two more answers of that day are not about a line. The sixth answer of REAS-ARCH
 | --- | --- | --- | --- | --- |
 | 23 | Readings | The self-audit in a short form: for each rule its status, what is absent, whether the maintainer accepted the gap and when, and a link to the log or the decision that holds the evidence. The full text stays in the log and in the decisions; a sentence of a long row that is in neither goes there before the row is cut. A review compares the two forms, so that no gap of the long form is absent from the short one. | REAS-FOUND-005 | A session |
 
-Still open: the restore drill of line 5, which the maintainer runs; what stays of line 6 and of line 18; the leftovers of line 19; and the setting of line 15, which the maintainer makes.
+On 2026-12-15 the maintainer accepted each part of line 6 as a limit, and nothing is built for it ([ADR 0046](/decisions/0046-the-fetch-from-gmail-is-a-workaround-and-its-open-findings-stay-as-limits.md)).
+
+Still open on 2026-11-22: the restore drill of line 5, which the maintainer runs; what stays of line 6 and of line 18; the leftovers of line 19; and the setting of line 15, which the maintainer makes.
 
 ### What this record does not decide
 

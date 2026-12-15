@@ -4,7 +4,7 @@ title: The program asks if a close product was bought in place of a line
 description: When an order list has a line that its receipt does not have, and the receipt has a purchase on no line whose name has the same kind word, the screen asks "Did you buy … instead?"; the answer of a pair of products is stored and is not asked again; a third reason, "I bought something else", lets the person name the purchase; after a "yes" the next order suggests both products. The rule without a language model, its trial, the open questions and the five steps.
 tags: [decision, recommendation, desktop, app]
 generated: { by: "process:claude-code", at: "2026-12-14T18:30:00Z" }
-updated: 2026-12-14
+updated: 2026-12-15
 sources:
   - id: rule
     resource: ../../src/domain/close.rs
@@ -39,7 +39,7 @@ sources:
 
 ## Status
 
-Accepted by the maintainer on 2026-12-14, with the word "approved". Step 2 of 5 is done: the rule is a function of the domain, and no screen and no command uses it yet.
+Accepted by the maintainer on 2026-12-14, with the word "approved". Each of its five steps is built.
 
 The maintainer decided the points of the Decision in a conversation with a session on 2026-12-14; his words are with each point. He answered the mock-up of step 1 on the same day: "the mockup looks right". Before he accepted the record he asked if the rule is word matching with no vectors and no model, and the session said what the rule does in three steps: the kind word of each name, a question only for two names with the same kind word, and the score of the shared words to choose among more than one. He said: "that's fine -- approved". The record changes R22 and R24 of [ADR 0039](/decisions/0039-the-program-compares-the-order-list-with-the-receipt.md) and one point of what that record leaves out; the section "What changes in ADR 0039" names them.
 

@@ -4,7 +4,7 @@ title: The program asks why a suggested product is left out
 description: When the person takes the tick off an essential or an extra of the next order, the window asks why and offers nine reasons; what each reason tells the program about a habit, the expected lifetime of a product and the reminder at 80% of it, what is stored, what is left out, and the five steps.
 tags: [decision, recommendation, desktop, app]
 generated: { by: "process:claude-code", at: "2026-12-10T08:41:00Z" }
-updated: 2026-12-11
+updated: 2026-12-15
 sources:
   - id: screen
     resource: ../../app/ui/app.js
@@ -36,7 +36,7 @@ sources:
 
 ## Status
 
-Accepted by the maintainer on 2026-12-10. Nothing is built.
+Accepted by the maintainer on 2026-12-10. Steps 1 to 3 of 5 are built. Steps 4 and 5 are not; the proposal [ADR 0045](/decisions/0045-the-program-says-when-a-product-leaves-the-lists-and-asks-after-three-answers-not-this-time.md) plans them again.
 
 He decided each point of the Decision in an interview with a session on 2026-12-10, said "yes" to its summary, and accepted the record on the same day with the word "accepted". The points that he did not decide are in the Open questions, and none of them is a requirement.
 

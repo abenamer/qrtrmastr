@@ -4,7 +4,7 @@ title: Receipts of Weee, and a next order for each grocer
 description: The program reads the order mail of Weee as the receipt of a second grocer; each order, product and order list belongs to one grocer; the screens "Next order" and "What we eat at home" get one tab for each grocer, with the same parts and the same rule; the fetch from Gmail reads the mail of Weee too. The risks, the open questions and the seven steps.
 tags: [decision, parser, recommendation, desktop, app]
 generated: { by: "process:claude-code", at: "2026-12-12T17:34:00Z" }
-updated: 2026-12-14
+updated: 2026-12-15
 sources:
   - id: weee-parser
     resource: ../../src/adapters/receipts/weee.rs
@@ -45,7 +45,7 @@ sources:
 
 ## Status
 
-Accepted by the maintainer on 2026-12-12, with the word "accepted". Nothing is built.
+Accepted by the maintainer on 2026-12-12, with the word "accepted". Each of its seven steps is done.
 
 He decided each point of the Decision in an interview with a session on 2026-12-12, and said "yes" to its summary after one change, which is R14. Of the words of the record he said: "grocers, shops, restaurants is the right division". What a mail of Weee holds is not known yet: step 3 shows its layout, and a part of the Decision can change with it.
 
