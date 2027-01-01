@@ -3,7 +3,7 @@
 # ./migrations-sqlite and there are no compile-time checked queries (SQLX_OFFLINE is set so
 # that stays true). The build compiles the C source of SQLite that a dependency carries.
 # Base images are pinned by digest; Dependabot proposes the moves.
-FROM rust:1.100-slim-bookworm@sha256:7c7d4eb4d05b7781187a327809466cfddf29753f6defdc3d19a0e291951b7a37 AS builder
+FROM rust:1.100-slim-bookworm@sha256:47145dcd375f5f2a29b245a79009b5a341c6001cf42e9bff5f5e5ab9f4abf16a AS builder
 WORKDIR /build
 ENV SQLX_OFFLINE=true
 COPY Cargo.toml Cargo.lock ./
@@ -11,7 +11,7 @@ COPY src ./src
 COPY migrations-sqlite ./migrations-sqlite
 RUN cargo build --release --locked --bin qm
 
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates tzdata \
  && rm -rf /var/lib/apt/lists/* \
