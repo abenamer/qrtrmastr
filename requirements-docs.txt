@@ -1,4 +1,4 @@
-PyYAML==6.0.4
-markdown-it-py==4.3.0
+PyYAML==6.0.5
+markdown-it-py==4.4.0
 # The one requirement of markdown-it-py, pinned so that an install takes no newer release.
 mdurl==0.1.2
